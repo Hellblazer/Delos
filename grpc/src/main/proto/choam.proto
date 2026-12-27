@@ -236,6 +236,8 @@ message BlockReplication {
 
 message Blocks {
   repeated CertifiedBlock blocks = 1;
+  // If the lowest block asked for is below the head and not kept any more, the height of the lowest one kept above it
+  uint64 lowestKept = 2;
 }
 
 message CheckpointReplication {

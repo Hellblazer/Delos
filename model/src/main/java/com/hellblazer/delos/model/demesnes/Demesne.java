@@ -32,7 +32,17 @@ public interface Demesne {
 
     SelfAddressingIdentifier getId();
 
+    /** The first identity of the demesne. One that has kept an identity refuses this, see {@link #resume()} */
     DelegatedInceptionEvent inception(Ident identifier, Builder<SelfAddressingIdentifier> specification);
+
+    /**
+     * Take up the identity that an earlier run has left in the directory of the demesne. It is started without inception
+     * and commit then.
+     *
+     * @return false if there is none: it has no directory, or this is its first run
+     * @throws IllegalStateException if there is one, and it cannot be used
+     */
+    boolean resume();
 
     DelegatedRotationEvent rotate(RotationSpecification.Builder specification);
 

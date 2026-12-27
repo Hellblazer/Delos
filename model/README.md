@@ -1,6 +1,6 @@
 # Delos Model
 
-Process and subdomain tenant models for multi-tenant distributed systems.
+A node made of the other modules, and unfinished child domains (subdomains in the code).
 
 ## Overview
 
@@ -9,11 +9,13 @@ Process and subdomain tenant models for multi-tenant distributed systems.
 - **ProcessContainerDomain**: a `ProcessDomain` that hosts subdomains, for several tenants
 - **SubDomainHandle**: stops a subdomain that was spawned, and tells its status
 - **Portal routing**: Unix domain sockets between a host and its subdomains
-- **Delegation gossip**: spreads the delegations of the subdomains between hosts
+- **Delegation gossip**: meant to spread the delegations of the subdomains between hosts. There is no route between
+  subdomains of different hosts, so it does not
 
-**Multi-tenancy does not work yet.** A subdomain starts, gets its delegated identifier and stops. The subdomains of
-different hosts form no group, so they have no chain and never become active. See
-[known issues](../docs/known-issues.md). `ProcessDomain` does not depend on any of this.
+**Subdomains are unfinished, and work on them has stopped.** A subdomain starts, gets its delegated identifier and
+stops. The subdomains of different hosts form no group, so they have no chain and never become active.
+[Known issues](../docs/known-issues.md) says why, and what to use for tenants instead. `ProcessDomain` does not depend on
+any of this.
 
 ## Architecture
 
@@ -21,15 +23,14 @@ different hosts form no group, so they have no chain and never become active. Se
 
 Subdomains are meant to be isolated execution environments with:
 - **KERI Identities**: Each subdomain has a delegated KERI identifier
-- **Resource Limits**: Figures for heap, native memory, threads, and file descriptors, see below
+- **Resource Limits**: Figures for heap, native memory, threads, and file descriptors. They are stored, and not enforced
 - **Portal Communication**: gRPC over Unix domain sockets for IPC
 - **Delegation Gossip**: Anti-entropy gossip for delegation state propagation
 
 ### Isolation
 
-- In the process of the host, subdomains are separate `Demesne` instances and share its heap. `ResourceLimits` are
-  advisory
-- In a GraalVM isolate, a subdomain has a heap of its own. See [isolates](../isolates/README.md) and
+- In the process of the host, subdomains are separate `Demesne` instances and share its heap
+- In a GraalVM isolate, a subdomain has a heap of its own, still in the process of the host. See [isolates](../isolates/README.md) and
   [ADR-0008](../docs/adr/0008-subdomain-isolation-strategy.md)
 
 No test has measured how many subdomains a host can take, or how fast they start. The numbers in `PerformanceSLA` are
@@ -38,6 +39,8 @@ targets.
 ## Configuration
 
 ### Resource Limits
+
+Nothing enforces these, in the process of the host or in an isolate:
 
 ```java
 var limits = ResourceLimits.newBuilder()

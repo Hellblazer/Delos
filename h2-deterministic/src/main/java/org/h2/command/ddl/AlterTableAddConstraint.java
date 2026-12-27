@@ -25,6 +25,7 @@ import org.h2.index.Index;
 import org.h2.index.IndexType;
 import org.h2.message.DbException;
 import org.h2.schema.Schema;
+import org.h2.table.CheckedTable;
 import org.h2.table.Column;
 import org.h2.table.IndexColumn;
 import org.h2.table.Table;
@@ -229,13 +230,7 @@ public class AlterTableAddConstraint extends AlterTable {
             int id = getObjectId();
             String name = generateConstraintName(table);
             ConstraintCheck check = new ConstraintCheck(getSchema(), id, name, table);
-            TableFilter filter = alias == null ? new TableFilter(session, table, null, false, null, 0, null)
-                    : new TableFilter(session, table, alias, false, null, 0, null) {
-                        @Override
-                        public String getSchemaName() { // there is none for an alias
-                            return table.getSchema().getName();
-                        }
-                    };
+            TableFilter filter = new CheckedTable(session, table, alias);
             checkExpression.mapColumns(filter, 0, Expression.MAP_INITIAL);
             checkExpression = checkExpression.optimize(session);
             check.setExpression(checkExpression);

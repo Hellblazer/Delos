@@ -142,7 +142,6 @@ public class JoinerResynchronizationTest {
         var builder = Parameters.newBuilder()
                                 .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
                                 .setGossipDuration(Duration.ofMillis(5));
-        // The joiner's gossip rounds, which drive its timers, run at the producer's rate
         builder.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(Duration.ofMillis(5)).build());
         var prefix = UUID.randomUUID().toString();
         var routerById = new HashMap<Digest, Router>();

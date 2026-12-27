@@ -455,6 +455,24 @@ public class CHOAM implements ConsensusEngine {
         return c == null ? OptionalInt.empty() : c.halted();
     }
 
+    /**
+     * Whether this node has state and is behind by more than the others keep. More members than can be faulty have said
+     * that they have dropped the block after the head, and nobody had it. This node cannot go on from its store then. It
+     * goes on asking, and this is empty again as soon as it has the block, from a member that was away.
+     * <p>
+     * Members keep the blocks that begin a view. When the next one needed is one of these, the node gets it, and this is
+     * empty until it has asked for the one after.
+     * <p>
+     * Nothing is changed in the store, and the node does not stop. What to do is for a person to decide: see S-01 in
+     * docs/DISASTER_RECOVERY.md.
+     *
+     * @return empty, or about the height of the lowest block after the head that the others keep. This is only a hint: a
+     * faulty member may have named it, and it can be of a block that begins a view, which is kept without those after it
+     */
+    public Optional<ULong> behindTheStores() {
+        return missedBlocks.lowestKept();
+    }
+
     @Override
     public boolean active() {
         final var c = committeeState.getCommittee();
@@ -685,7 +703,8 @@ public class CHOAM implements ConsensusEngine {
             controlState.stop();
             throw t;
         }
-        combine.start(params.producer().gossipDuration());
+        // not the interval of the ordering, as the waits for a synchronization or a regeneration count these rounds
+        combine.start(params.gossipDuration());
         transitions.fsm().enterStartState();
         transitions.start();
         if (exchange != null) {
@@ -1047,6 +1066,13 @@ public class CHOAM implements ConsensusEngine {
         Blocks.Builder blocks = Blocks.newBuilder();
         store.fetchBlocks(bff, blocks, 100, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()),
                           rep.getLowestFirst());
+        var lowest = ULong.valueOf(rep.getTo());
+        if (currentHeight().compareTo(lowest) >= 0 && !store.containsBlock(lowest)) {
+            var kept = store.lowestFrom(lowest);
+            if (kept != null) {
+                blocks.setLowestKept(kept.longValue());
+            }
+        }
         return blocks.build();
     }
 
@@ -1303,12 +1329,15 @@ public class CHOAM implements ConsensusEngine {
         }
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
         try {
-            return new Associate(this, view, validators, seat.get(),
+            var associate = new Associate(this, view, validators, seat.get(),
                                  last == null ? checkpointManager.currentCheckpoint() : last,
                                  () -> {
                                      var next = stored(view.height().add(1));
                                      return next != null && next.block.hasCheckpoint() ? next : null;
                                  });
+            log.info("Seated in the committee of view: {} height: {} on: {}", view.hash, view.height(),
+                     params.member().getId());
+            return associate;
         } catch (Throwable t) {
             seat.get().journal().close();
             throw t;
@@ -1734,7 +1763,7 @@ public class CHOAM implements ConsensusEngine {
         if (from == null) {
             return SubmitResult.getDefaultInstance();
         }
-        if (params.context().getMember(from) == null) {
+        if (sourceOf(from) == null) { // one that has just joined is in a pending view, until the next reconfiguration
             log.debug("Invalid transaction submission from non member: {} on: {}", from, params.member().getId());
             return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
         }

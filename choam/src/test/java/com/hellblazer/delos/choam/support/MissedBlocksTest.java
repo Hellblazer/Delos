@@ -30,6 +30,7 @@ import org.h2.mvstore.MVStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -37,6 +38,9 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -63,21 +67,29 @@ public class MissedBlocksTest {
                                                                                                            .factory());
     private final AtomicInteger                         otherChain = new AtomicInteger();
     private volatile Function<BlockReplication, Blocks> serve;
+    private final    Map<Member, Function<BlockReplication, Blocks>> by = new ConcurrentHashMap<>(); // in place of serve
+    private final    AtomicInteger                      told      = new AtomicInteger(); // how often one said so
+    private          List<SigningMember>                others;
     private          BlockStore                         store;
     private          TestChain                          chain;
     private          MissedBlocks                       missed;
 
     @BeforeEach
     public void before() throws Exception {
+        group(5, 0.2);
+    }
+
+    private void group(int size, double pByz) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        List<SigningMember> members = IntStream.range(0, 5)
+        List<SigningMember> members = IntStream.range(0, size)
                                                .mapToObj(_ -> stereotomy.newIdentifier())
                                                .map(ControlledIdentifierMember::new)
                                                .map(m -> (SigningMember) m)
                                                .toList();
-        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+        others = members.subList(1, members.size());
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), pByz,
                                                 new ArrayList<Member>(members), 3);
         var params = Parameters.newBuilder()
                                .setGossipDuration(Duration.ofMillis(5))
@@ -95,9 +107,10 @@ public class MissedBlocksTest {
         CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
         when(comms.connect(any())).thenAnswer(connect -> {
             var link = mock(Terminal.class);
-            when(link.getMember()).thenReturn(connect.getArgument(0, Member.class));
+            var member = connect.getArgument(0, Member.class);
+            when(link.getMember()).thenReturn(member);
             when(link.fetchBlocks(any())).thenAnswer(
-            fetch -> serve.apply(fetch.getArgument(0, BlockReplication.class)));
+            fetch -> by.getOrDefault(member, serve).apply(fetch.getArgument(0, BlockReplication.class)));
             return link;
         });
         var committee = mock(Committee.class);
@@ -299,6 +312,87 @@ public class MissedBlocksTest {
 
         serve = _ -> other;
         assertTrue(Utils.waitForCondition(10_000, 5, () -> otherChain.get() > 0));
+    }
+
+    /** One member can be faulty. Two that have dropped the next block are believed, as long as nobody has it */
+    @Test
+    public void tellsWhenTheOthersHaveDroppedTheNextBlock() {
+        chain.userBlocks(2);
+        var genesis = head.get();
+        serve = _ -> Blocks.getDefaultInstance(); // behind themselves, or silent
+        by.put(others.get(0), dropped(7));
+        missed.ask();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> told.get() > 6));
+        assertEquals(Optional.empty(), missed.lowestKept(), "one member said so");
+
+        by.put(others.get(1), dropped(9));
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.lowestKept().isPresent()));
+        assertEquals(ULong.valueOf(9), missed.lowestKept().get(), "the other can be faulty");
+        assertEquals(genesis, head.get());
+
+        // one that was away has it
+        by.put(others.get(3), this::held);
+        assertEquals(ULong.valueOf(1), take().height());
+        assertEquals(Optional.empty(), missed.lowestKept());
+    }
+
+    /** Nobody is told that the store is of no more use while one of the others has the next block */
+    @RepeatedTest(20)
+    public void asksAllBeforeItTells() {
+        chain.userBlocks(1);
+        serve = dropped(7);
+        var early = new AtomicBoolean();
+        by.put(others.get(2), request -> {
+            early.compareAndSet(false, missed.lowestKept().isPresent());
+            return held(request);
+        });
+        missed.ask();
+        assertEquals(ULong.valueOf(1), take().height());
+        assertFalse(early.get());
+    }
+
+    /** In a larger group a round asks some members only. The one with the block is most often not of them */
+    @RepeatedTest(20)
+    public void asksThoseOutsideTheSampleBeforeItTells() throws Exception {
+        group(31, 0.01);
+        chain.userBlocks(1);
+        serve = dropped(7);
+        var early = new AtomicBoolean();
+        by.put(others.get(2), request -> {
+            early.compareAndSet(false, missed.lowestKept().isPresent());
+            return held(request);
+        });
+        missed.ask();
+        assertEquals(ULong.valueOf(1), take().height());
+        assertFalse(early.get());
+    }
+
+    /** Else a faulty member could have all asked for one block after another, though nothing is missing */
+    @Test
+    public void doesNotAskAllWhenSomebodyHasTheBlock() throws Exception {
+        group(31, 0.01);
+        chain.userBlocks(20);
+        var ofAll = new AtomicInteger();
+        var asked = ConcurrentHashMap.<Long>newKeySet();
+        serve = request -> {
+            if (request.getFrom() == request.getTo()) {
+                ofAll.incrementAndGet();
+            }
+            return asked.add(request.getTo()) ? Blocks.newBuilder().setLowestKept(1_000_000).build() // the first one lies
+                                              : held(request.toBuilder().setFrom(request.getTo()).build()); // one block
+        };
+        missed.ask();
+        for (int height = 1; height <= 20; height++) {
+            assertEquals(ULong.valueOf(height), take().height());
+        }
+        assertEquals(0, ofAll.get());
+    }
+
+    private Function<BlockReplication, Blocks> dropped(long lowestKept) {
+        return _ -> {
+            told.incrementAndGet();
+            return Blocks.newBuilder().setLowestKept(lowestKept).build();
+        };
     }
 
     private static void await(CountDownLatch latch) {

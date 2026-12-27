@@ -66,9 +66,11 @@ A member answers `fetchBlocks` and `fetchViewChain` only when it has applied a h
 
 A member answers a block request with at most 100 blocks, the `max` that `CHOAM.fetchBlocks` passes to the store. A running node asks for 100 heights per request, and the joiner's election also asks for 100 heights per round.
 
-A node with state catches up by `MissedBlocks` only from blocks that members still keep. Members keep the blocks since their last checkpoint but one (`BlockDispatcher`, through `BlockStore.gcFrom`), which is 10 to 20 blocks at the default `checkpointBlockDelta` of 10. A node further behind than that does not catch up by this path.
+A node with state catches up by `MissedBlocks` only from blocks that members still keep. Members keep the blocks since their last checkpoint but one (`BlockDispatcher`, through `BlockStore.gcFrom`), which is those of 111 to 222 views at the default `checkpointBlockDelta` of 110. A view ends after a number of rounds of the ordering, also in an idle group. With the defaults and a group of four it takes about 11 seconds, so the blocks of 20 to 40 minutes are kept. Until December 2026 the default was 10, and a view took more than a minute, as the ordering had a gossip duration of one second. A group whose members may be away for longer needs a larger `checkpointBlockDelta`, which is part of its founding. A node further behind than that does not catch up by this path.
 
-The default gossip duration is one second. The election waits at least one gossip duration per round.
+It says so: a member that is asked for a block it has dropped answers with the lowest one it keeps. When a node hears of this and none of its sample has the block, it asks all others in one round, for this block only. If nobody has the block and more than `t` have dropped it, `CHOAM.behindTheStores()` is not empty, and the node logs `Cannot go on from the store`. It goes on asking, since a member that is down may still have the block, and the signal ends when the head advances. That can be for one block only, as members keep all blocks that begin a view. The height in the signal is a hint, since a faulty member may have named it. Nothing is done to the store.
+
+The default gossip duration is one second, which is also that of the broadcast of blocks. The ordering has its own, `ProducerParameters.gossipDuration`, of 100 ms. The election waits at least one gossip duration per round.
 
 ## Consequences
 

@@ -48,9 +48,14 @@ fixed amount of work and takes the best plan it has found.
 `SelectGroups`, the aggregates and window functions, the functions that make or search text, and the values that hold
 text, bytes, arrays and numbers. `StoredWork` counts the length of a check, default or generated value each time that it is
 evaluated. `AlterTableAlterColumn` counts the copy of a table before it changes anything, and is not refused halfway.
+`Table`, `Column` and `CheckedTable` keep what several tables or a renamed table would lose over a restart or a checkpoint:
+a sequence that a column only names is of the schema and stays when the table goes, and a check is kept without the name of
+its table.
 `RightOwner` goes through the roles without calls inside of each other. Nothing may be counted that differs between a member that has executed all transactions and
 one that has restored a checkpoint: not what is read from a file or a cache, nor whether a large object is in its row.
-See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
+See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do). `DROP SCHEMA ... CASCADE` looks for tables and domains
+of other schemas that need something of the schema before it removes anything. A domain that is named in a `CAST`, and what the
+default or the check of a domain names, can't be dropped. The synonyms of a schema go with it.
 
 ## Related Modules
 

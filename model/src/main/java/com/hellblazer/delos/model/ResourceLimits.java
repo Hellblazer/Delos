@@ -11,9 +11,7 @@ package com.hellblazer.delos.model;
  * Resource limits for a subdomain.
  * <p>
  * Configures maximum memory, thread count, and file descriptor usage.
- * Enforcement depends on isolate implementation:
- * - GraalVM isolates: heap limit enforced, native memory limited by OS
- * - In-process (DemesneImpl): limits are advisory, enforcement via monitoring
+ * They are stored and not enforced, in the process of the host or in a GraalVM isolate.
  * <p>
  * Immutable configuration object.
  *

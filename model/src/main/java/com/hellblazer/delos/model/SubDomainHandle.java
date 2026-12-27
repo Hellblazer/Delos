@@ -103,9 +103,9 @@ public interface SubDomainHandle {
      * Set resource limits for this subdomain.
      * <p>
      * Configures maximum memory, thread count, and file descriptor usage.
-     * Enforcement depends on isolate implementation (GraalVM isolates vs in-process).
+     * They are stored and not enforced.
      *
-     * @param limits resource constraints to enforce
+     * @param limits resource constraints
      */
     void setResourceLimits(ResourceLimits limits);
 

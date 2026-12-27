@@ -5,8 +5,10 @@
  */
 package org.h2.command.ddl;
 
+import com.hellblazer.delos.h2.SenderSql;
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 
@@ -222,7 +224,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         for (Sequence sequence : newSequences) {
             // one that has gone with the copy has no name, and one that was only named for the column stays
             if (sequence.getBelongsToTable() && sequence.getName() != null
-                    && sequence.getSchema().findSequence(sequence.getName()) == sequence
+                    && sequence.getSchema().findAnySequence(sequence.getName()) == sequence
                     && db.getDependentTable(sequence, null) == null) {
                 sequence.setBelongsToTable(false);
                 db.removeSchemaObject(session, sequence);
@@ -325,9 +327,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                     if (oldColumn.getSequence() != null) {
                         table.addSequence(oldColumn.getSequence());
                     }
-                    if (sequence != null && sequence.getBelongsToTable()) {
-                        removeSequence(table, sequence);
-                    }
+                    removeSequence(table, sequence);
                 }
                 db.updateMeta(session, table);
             } else {
@@ -476,11 +476,14 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     }
 
     private void removeSequence(Table table, Sequence sequence) {
-        if (sequence != null) {
+        if (sequence != null && sequence.getBelongsToTable()) {
             table.removeSequence(sequence);
             sequence.setBelongsToTable(false);
             Database db = getDatabase();
             db.removeSchemaObject(session, sequence);
+        } else if (sequence != null && Arrays.stream(table.getColumns())
+                .noneMatch(column -> column.getSequence() == sequence)) {
+            table.removeSequence(sequence); // Delos: the column only named it, so it stays in the schema
         }
     }
 
@@ -664,13 +667,6 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     /** Delos: the copy goes, also if the transaction has no work left */
     private void dropCopy(Table newTable) {
         before.restore(); // first, as the copy takes the sequences with it that no other table has
-        for (Column column : newTable.getColumns()) {
-            Sequence sequence = column.getSequence();
-            if (sequence != null && !sequence.getBelongsToTable()) { // not made for a column, and not to go with it
-                newTable.removeSequence(sequence);
-                column.setSequence(null, false);
-            }
-        }
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         newTable.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
         Work work = Work.completing();
@@ -830,7 +826,13 @@ public class AlterTableAlterColumn extends CommandWithColumns {
 
     private void execute(String sql) {
         long parsed = Work.parsed();
-        Prepared command = session.prepare(sql);
+        Prepared command;
+        boolean own = SenderSql.ownStatement(true); // Delos: the copy names the sequences of the columns
+        try {
+            command = session.prepare(sql);
+        } finally {
+            SenderSql.ownStatement(own); // what a sender wrote is evaluated when it is executed
+        }
         CommandContainer commandContainer = new CommandContainer(session, sql, command);
         commandContainer.setText(Work.parsed() - parsed); // Delos
         commandContainer.executeUpdate(null);

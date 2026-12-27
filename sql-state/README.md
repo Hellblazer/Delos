@@ -191,6 +191,12 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
 - `PREPARE`, whose statement would be compiled once and executed uncounted
+- `CREATE SEQUENCE ... BELONGS_TO_TABLE`, which the database writes for itself. A checkpoint does not keep the clause
+- a statement that names the sequence the database made for an identity column (`SYSTEM_SEQUENCE_...`), or makes one with
+  such a name. The sequence has another name on a member that has restored a checkpoint, so it is not found
+- a default, `ON UPDATE` or check of a domain that converts to a domain, the same or another. The domains of a checkpoint
+  are in the order of their parents only
+- `DB_OBJECT_ID` and `DB_OBJECT_SQL`, also in the genesis. The members number what is in the database differently
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
@@ -248,7 +254,7 @@ or reaches what is outside of the database and not the same on all members:
   `STORAGE_TYPE` and `LAST_MODIFICATION`. `SELECT *` from a table with such a column is refused too
 - functions of the process, the files or the session of a member, or of the name and the numbers its database has:
   `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
-  `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
+  `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, and `ESTIMATED_ENVELOPE`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
 - `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
   `IGNORECASE`, `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,

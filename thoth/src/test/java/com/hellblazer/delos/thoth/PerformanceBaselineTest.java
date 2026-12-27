@@ -461,20 +461,16 @@ public class PerformanceBaselineTest extends AbstractDhtTest {
         }
 
         private double measureReadLatency(KerlDHT dht, com.hellblazer.delos.stereotomy.event.proto.Ident ident, boolean withMetrics) {
-            var latencies = new ArrayList<Long>();
-
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
                 dht.getKeyState(ident);
             }
 
+            // not in whole milliseconds: most reads take less than one, and an average of 0 has no overhead
+            var start = System.nanoTime();
             for (int i = 0; i < MEASUREMENT_ITERATIONS; i++) {
-                var start = System.nanoTime();
                 dht.getKeyState(ident);
-                var end = System.nanoTime();
-                latencies.add((end - start) / 1_000_000);
             }
-
-            return calculateStats(latencies).avg;
+            return (System.nanoTime() - start) / 1_000_000.0 / MEASUREMENT_ITERATIONS;
         }
     }
 

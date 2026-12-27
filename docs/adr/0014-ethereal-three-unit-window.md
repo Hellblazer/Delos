@@ -42,7 +42,7 @@ A member which hears a peer name a later epoch asks for the next epoch with noth
 
 ### Epochs kept live
 
-A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, and is to be the same for all members.
+A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, CHOAM sets 30, and it is to be the same for all members.
 
 So a member that lags by fewer epochs than that can get all it lacks from the others, and catches up. In its gossip a member names the two newest epochs and the first it has not wholly ordered (`Ethereal.isNamed`), so a message does not grow with the epochs held. It answers for any epoch it holds.
 
@@ -66,6 +66,14 @@ A bare epoch number opens nothing except epoch 0 (`Ethereal.retreiveEpoch`). An 
 
 The rule rests on the number of distinct members, one of which is honest, and not on the epoch proof.
 
+### Making units of the next epoch
+
+To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A member that halted because an epoch closed orders nothing more, so it goes no further than the epochs it could enter by then. One that is only told that others are too far on may still get what it lacks, order it, and enter epochs again.
+
+An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules lose an epoch, and with it their preblocks, in one view, however long the others are away. This needs a threshold key for which the shares of a quorum are necessary, as the default one is. Without the rule a halted member still helped to end epochs. With its help the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
+
+The price is that a group waits. With four members and one of them halted by a closed epoch, the other three are the quorum. While one of them is away nothing more is ordered. The group goes on when that member is back.
+
 ### Halted members
 
 A member is halted when either of these happens:
@@ -80,7 +88,7 @@ logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordere
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
-keeps taking part in gossip and voting.
+keeps taking part in gossip, and in the epochs it had entered in voting. In a later one it makes no units and votes on the first two of each creator only, until it may enter it.
 
 The next view builds a new `Producer` and a new `Ethereal`, which take the member back. Resynchronisation inside a view is not built, and the member gets the blocks it lacks some other way.
 
@@ -105,6 +113,7 @@ A change must keep these true.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
 6. A halted member signals once. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
+8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
 
 ## Tests that would fail if an invariant broke
 
@@ -123,6 +132,8 @@ Invariant 5: `EpochOrderTest.roundsOfTheNextEpochAreHeldUntilTheLastOfThisOne`, 
 Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne`, and the choam test `HaltedMemberTest`, which shows the refusal and its end at a view change.
 
 Invariant 7: `EpochLeftRoundTest.oneMemberAloneMovesItNoFurtherThanOnePastTheOthers`, `followsTheOthersOnceItMakesNoMore`.
+
+Invariant 8: `EpochKeptLiveTest.aMemberMakesNoUnitsWhereItWouldHaltNext` and `theOthersWaitForAMemberRatherThanHaltASecond`, which fail without the rule, and in `sql-state`, with a committee in processes of its own, `RestartFromStoreTest.aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway`.
 
 Catch-up: `WaitingPerCreatorTest.aDeferredUnitUsesCommitsReceivedBeforeItsParents`, `EpochDealingsTest.aLaggingMemberPullsTheDealingsAndLosesNoUnit`.
 
@@ -174,6 +185,8 @@ Time-based drop of waiting units after five seconds. Removed on the owner's deci
 
 Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
 
+A halted member that goes on making units. Replaced on the owner's decision of 2026-12-27 by the rule under "Making units of the next epoch". Stopping only the members which have halted already was not enough: a second member could still halt in the epoch that the first had helped to end.
+
 Accepting a bare epoch number from gossip, as before. Rejected: any one member can move a receiver on with it.
 
 ## References
@@ -197,6 +210,6 @@ Commits on this branch, oldest first:
 - `357ea0da` `Producer` decides the final preblock on its own queue
 - `d2b051c6` halted member's producer answers `UNAVAILABLE`
 
-Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`), `EpochOrder.java`, `Creator.java` (`epochDone`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
+Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`, `mayEnter`), `EpochOrder.java`, `Creator.java` (`epochDone`, `enter`, `resume`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
 
 Related: ADR-0004 (CHOAM consensus design), ADR-0013 (Thoth BFT integration, format reference).

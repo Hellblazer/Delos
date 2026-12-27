@@ -235,6 +235,13 @@ public class ProcessDomain extends Domain {
         }
         dht.stop();
         foundation.stop();
+        try { // what it still does reads the logs of the members
+            if (!foundation.awaitTermination(STOP_PATIENCE)) {
+                log.warn("The view is still at work after: {} on: {}", STOP_PATIENCE, member.getId());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
 
         // Dispose connection pool to prevent JDBC connection leak
         if (connectionPool != null) {

@@ -156,6 +156,11 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
+    public ULong lowestFrom(ULong from) {
+        return blocks.ceilingKey(from);
+    }
+
+    @Override
     public boolean containsBlock(ULong l) {
         return blocks.containsKey(l);
     }

@@ -138,6 +138,98 @@ public class RestartFromStoreTest {
         }
     }
 
+    /** It cannot go on, as nobody has the next block any more. It must say so, and must not disturb the others */
+    @Test
+    public void aMemberWhichComesBackTooLateSaysSo() throws Exception {
+        try (var committee = committee(true, "before")) {
+            run(committee);
+        }
+        try (var committee = committee(false, "after")) {
+            assertEquals("started", committee.ask("start 0,1,2"));
+            goesOn(committee, 1);
+            assertEquals("loading", committee.ask("load 2000"));
+            // up to three checkpoints, a minute or more apart on a slow host
+            assertTrue(Utils.waitForCondition(300_000, 500, () -> answers(committee, "dropped 3", "true")),
+                       "heights: " + heights(committee));
+            assertEquals("started", committee.ask("start 3"));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> !answers(committee, "behind", "[no, no, no, no]")));
+            var behind = committee.ask("behind");
+            assertTrue(behind.matches("\\[no, no, no, \\d+]"), behind);
+            var kept = Long.parseLong(behind.substring(behind.lastIndexOf(' ') + 1, behind.length() - 1));
+            assertTrue(kept > heights(committee).getLast() + 1, behind + " heights: " + heights(committee));
+            execute(committee, "merge into t values (-2)");
+        }
+
+        // with its keys, and without its stores
+        var home = new File(directory, "member-3");
+        assertTrue(home.renameTo(new File(directory, "aside")));
+        try (var committee = committee(false, "without-its-stores")) {
+            assertEquals("started", committee.ask("start 0,1,2"));
+            goesOn(committee, 3);
+            assertEquals("loading", committee.ask("load 50000"));
+            assertEquals("started", committee.ask("start 3"));
+            awaitActive(committee);
+            execute(committee, "merge into t values (-4)");
+            assertTrue(Utils.waitForCondition(30_000, 100, () -> answers(committee, "query select count(*) from t where id = -4", "[1, 1, 1, 1]")));
+            assertEquals("ok", committee.ask("chains"));
+            assertEquals("[no, no, no, no]", committee.ask("behind"));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> answers(committee, "seated 3", "true")), "no seat");
+        }
+    }
+
+    /**
+     * One of four has been away for longer than the others keep their epochs, and makes no more blocks in this view. While
+     * another is away the group waits for that one, and goes on when it is back: it has not fallen too far behind as well.
+     */
+    @Test
+    public void aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway() throws Exception {
+        try (var committee = longViews(true, "before")) {
+            run(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            // Only just too long. After longer it could get no epoch of the others
+            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
+                assertTrue(away < 20_000, "not halted");
+                assertEquals("ok", committee.ask("cut 3"));
+                Thread.sleep(away);
+                assertEquals("ok", committee.ask("cut"));
+                Thread.sleep(5_000);
+            }
+            assertEquals("ok", committee.ask("cut 2"));
+            Thread.sleep(10_000);
+            var heights = heights(committee);
+            assertEquals("ok", committee.ask("cut"));
+            assertTrue(Utils.waitForCondition(60_000, 500, () -> {
+                try {
+                    return Collections.max(heights(committee)) > Collections.max(heights) + 5;
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }), "from: " + heights + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
+            goesOn(committee, 1);
+            assertEquals("[false, false, false, true]", committee.ask("halted"));
+        }
+        try (var committee = longViews(false, "after")) {
+            assertEquals("started", committee.ask("start"));
+            goesOn(committee, 2);
+        }
+    }
+
+    // with so many epochs that the view does not end
+    private CommitteeProcess longViews(boolean found, String name) throws Exception {
+        var logs = new File("target/restart-from-store");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, found, new File(logs, directory.getName() + "-" + name + ".log"),
+                                    CommitteeProcess.CARDINALITY, 1_000);
+    }
+
+    private boolean answers(CommitteeProcess committee, String command, String answer) {
+        try {
+            return committee.ask(command).equals(answer);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void goesOn(CommitteeProcess committee, int round) throws InterruptedException {
         awaitActive(committee);
         execute(committee, "merge into t values (" + -round + ")");

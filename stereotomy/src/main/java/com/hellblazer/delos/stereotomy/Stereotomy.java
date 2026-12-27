@@ -137,6 +137,8 @@ public interface Stereotomy {
 
     /**
      * Answer the Controllable identifier
+     *
+     * @throws IllegalStateException if the log does not have the identifier
      */
     <D extends Identifier> ControlledIdentifier<D> controlOf(D identifier);
 

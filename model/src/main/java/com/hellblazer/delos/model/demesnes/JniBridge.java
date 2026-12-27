@@ -89,6 +89,8 @@ public class JniBridge implements Demesne, AutoCloseable {
 
     private static native boolean launch(long isolateId, byte[] parameters, int paramLen);
 
+    private static native boolean resume(long isolateId);
+
     private static native byte[] rotate(long isolateId, byte[] spec, int specLen);
 
     private static native void start(long isolateId);
@@ -132,6 +134,11 @@ public class JniBridge implements Demesne, AutoCloseable {
         final var spec = specification.toSpec().toByteArray();
         var bytes = call(() -> inception(isolateId, ident, ident.length, spec, spec.length));
         return (DelegatedInceptionEvent) ProtobufEventFactory.toKeyEvent(bytes, KeyEvent.DELEGATED_INCEPTION_TYPE);
+    }
+
+    @Override
+    public boolean resume() {
+        return call(() -> resume(isolateId));
     }
 
     @Override

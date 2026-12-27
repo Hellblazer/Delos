@@ -330,21 +330,26 @@ public class PerformanceSLATest extends AbstractDhtTest {
     void testMetricsCollectionOverhead() {
         var iterations = 10000;
 
-        // Baseline: operations without metrics
-        var baselineStart = System.nanoTime();
-        for (int i = 0; i < iterations; i++) {
-            DigestAlgorithm.DEFAULT.digest(("test-" + i).getBytes());
-        }
-        var baselineElapsed = System.nanoTime() - baselineStart;
+        // The two in turn, and the best of each: a single run measures the compiler and what else the machine does
+        var baselineElapsed = Long.MAX_VALUE;
+        var metricsElapsed = Long.MAX_VALUE;
+        for (int round = 0; round < 20; round++) {
+            // Baseline: operations without metrics
+            var baselineStart = System.nanoTime();
+            for (int i = 0; i < iterations; i++) {
+                DigestAlgorithm.DEFAULT.digest(("test-" + i).getBytes());
+            }
+            baselineElapsed = Math.min(baselineElapsed, System.nanoTime() - baselineStart);
 
-        // With metrics
-        var metricsStart = System.nanoTime();
-        for (int i = 0; i < iterations; i++) {
-            var opStart = System.nanoTime();
-            DigestAlgorithm.DEFAULT.digest(("test-" + i).getBytes());
-            metrics.recordReadLatency("test", System.nanoTime() - opStart);
+            // With metrics
+            var metricsStart = System.nanoTime();
+            for (int i = 0; i < iterations; i++) {
+                var opStart = System.nanoTime();
+                DigestAlgorithm.DEFAULT.digest(("test-" + i).getBytes());
+                metrics.recordReadLatency("test", System.nanoTime() - opStart);
+            }
+            metricsElapsed = Math.min(metricsElapsed, System.nanoTime() - metricsStart);
         }
-        var metricsElapsed = System.nanoTime() - metricsStart;
 
         var overhead = ((double) (metricsElapsed - baselineElapsed) / baselineElapsed) * 100.0;
 

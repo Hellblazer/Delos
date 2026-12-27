@@ -147,13 +147,13 @@ ls ~/.m2/repository/com/hellblazer/h2-deterministic/
 
 ### Profile: `isolates` (GraalVM Isolates)
 
-**When to use**: For work on the subdomains in GraalVM isolates. Everything else builds without it
+**When to use**: For the child domains in GraalVM isolates, which are [unfinished](known-issues.md). Everything else builds without it
 
 **What builds**:
 - All default profile components
 - GraalVM isolate infrastructure
 - Native image agent configuration
-- Isolate-based multi-tenant enclaves
+- The native library of the child domains, and its tests
 
 **Requirements**:
 - GraalVM distribution (not standard OpenJDK)
@@ -175,11 +175,6 @@ export PATH=$GRAALVM_HOME/bin:$PATH
 ```
 
 **Build time**: 20-40 minutes (includes native image compilation)
-
-**Use cases**:
-- Secure multi-tenant environments
-- Reduced memory footprint (native images)
-- Cold-start time optimization
 
 **Verification**:
 ```bash

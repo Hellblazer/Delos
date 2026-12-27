@@ -27,6 +27,16 @@ message DemesneParameters {
   int32 virtualThreads = 10;
   double falsePositiveRate = 11;
   int32 maxTransfer = 12;
+  // The absolute path of where the demesne keeps its keys, blocks and state. Without it all of them are gone when it stops
+  string directory = 13;
+  // What the keys of the identifier are encrypted with in the directory. The rest in there is not encrypted
+  bytes secret = 14;
+}
+
+// Who the demesne with a directory is
+message DemesneIdentity {
+  stereotomy.Ident identifier = 1;
+  crypto.Digeste context = 2;
 }
 
 message ViewChange {

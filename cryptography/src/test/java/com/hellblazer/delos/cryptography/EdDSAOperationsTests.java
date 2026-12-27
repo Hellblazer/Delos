@@ -13,15 +13,19 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
+import java.security.InvalidKeyException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
+import java.security.Signature;
 import java.security.interfaces.EdECPrivateKey;
 import java.security.interfaces.EdECPublicKey;
 import java.security.spec.EdECPoint;
 import java.security.spec.EdECPrivateKeySpec;
 import java.security.spec.EdECPublicKeySpec;
 import java.security.spec.NamedParameterSpec;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -50,6 +54,59 @@ public class EdDSAOperationsTests {
             assertEquals(signature, received);
             assertTrue(verifier.verify(SigningThreshold.unweighted(3), received, message));
         }
+    }
+
+    /** The signatures are those of the JDK, so whoever checks one with the JDK takes it */
+    @Test
+    public void signaturesAreThoseOfTheJdk() throws GeneralSecurityException {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        for (var algorithm : List.of(SignatureAlgorithm.ED_25519, SignatureAlgorithm.ED_448)) {
+            for (int length : new int[] { 0, 1, 90, 4096 }) {
+                var message = new byte[length];
+                entropy.nextBytes(message);
+                var keys = algorithm.generateKeyPair(entropy);
+                var jdk = Signature.getInstance("EdDSA");
+                jdk.initSign(keys.getPrivate());
+                jdk.update(message);
+                var expected = jdk.sign();
+
+                assertArrayEquals(expected, EdDSAOperations.sign(keys.getPrivate(), message));
+                assertTrue(EdDSAOperations.verify(keys.getPublic(), expected, message));
+                for (int i = 0; i < expected.length; i += 7) {
+                    var altered = expected.clone();
+                    altered[i] ^= 4;
+                    assertFalse(EdDSAOperations.verify(keys.getPublic(), altered, message), algorithm + " byte: " + i);
+                }
+                assertFalse(EdDSAOperations.verify(keys.getPublic(), Arrays.copyOf(expected, expected.length - 1), message));
+                assertFalse(EdDSAOperations.verify(keys.getPublic(), Arrays.copyOf(expected, expected.length + 1), message));
+                assertFalse(EdDSAOperations.verify(keys.getPublic(), new byte[0], message));
+                assertFalse(EdDSAOperations.verify(algorithm.generateKeyPair(entropy).getPublic(), expected, message));
+            }
+        }
+    }
+
+    /** With the neutral point as the key, one signature is right for every message */
+    @Test
+    public void keyThatSignsAnythingIsRefused() throws GeneralSecurityException {
+        var neutral = new byte[32];
+        neutral[0] = 1;
+        var key = SignatureAlgorithm.ED_25519.publicKey(neutral);
+        var signature = Arrays.copyOf(neutral, 64); // R is the neutral point, S is 0
+        for (var message : List.of("one", "another")) {
+            var jdk = Signature.getInstance("EdDSA");
+            jdk.initVerify(key);
+            jdk.update(message.getBytes());
+            assertTrue(jdk.verify(signature), "the JDK takes it");
+            assertFalse(EdDSAOperations.verify(key, signature, message.getBytes()));
+        }
+    }
+
+    @Test
+    public void otherKeysNeitherSignNorCheck() throws GeneralSecurityException {
+        var keys = KeyPairGenerator.getInstance("X25519").generateKeyPair();
+        assertFalse(EdDSAOperations.verify(keys.getPublic(), new byte[64], new byte[1]));
+        assertThrows(InvalidKeyException.class, () -> EdDSAOperations.sign(keys.getPrivate(), new byte[1]));
     }
 
     @Test

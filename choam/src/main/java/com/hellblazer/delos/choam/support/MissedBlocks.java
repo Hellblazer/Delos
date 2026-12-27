@@ -27,7 +27,9 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
@@ -47,7 +49,10 @@ import java.util.function.Supplier;
  * head and is certified by the present committee, so a reply taken advances the head. When a later block of the reply
  * is refused, the rest is dropped and the members are asked again.
  * <p>
- * Members keep the blocks since their last checkpoint but one. A node that is further behind finds nothing here.
+ * Members keep the blocks since their last checkpoint but one. A node that is further behind finds nothing here. When a
+ * member says that it has dropped the block after the head, and none of those asked has it, all others are asked in one
+ * round. If nobody has the block and more than can be faulty have dropped it, {@link #lowestKept()} tells so. A member
+ * that is down may still have it, so the node goes on asking.
  *
  * @author hal.hildebrand
  */
@@ -80,6 +85,10 @@ public class MissedBlocks {
     private       ULong                                     foundTo; // the height of the last block found
     private       boolean                                   told; // that the members are on another chain
     private       Digest                                    apartFrom;
+    private final Map<Digest, ULong>                        dropped = new HashMap<>(); // who, in the present round, and the lowest kept
+    private       boolean                                   everyone; // whether the present round asks all others
+    private       int                                       tolerance; // of the members asked in the present round
+    private       Behind                                    behind;
     private final Set<Digest>                               apart  = new HashSet<>(); // see adopt(Terminal, Blocks)
 
     /**
@@ -196,7 +205,12 @@ public class MissedBlocks {
             return;
         }
         var self = params.member().getId();
-        var sample = members.get().bftSubset(params.digestAlgorithm().random(), m -> !self.equals(m.getId()));
+        var present = members.get();
+        everyone = !dropped.isEmpty() && !everyone;
+        dropped.clear();
+        tolerance = present.toleranceLevel();
+        var sample = everyone ? present.allMembers().filter(m -> !self.equals(m.getId())).toList()
+                              : present.bftSubset(params.digestAlgorithm().random(), m -> !self.equals(m.getId()));
         if (retry != null) {
             retry.cancel(false);
             retry = null;
@@ -207,13 +221,16 @@ public class MissedBlocks {
         }
         asking = true;
         var request = BlockReplication.newBuilder()
-                                      .setFrom(height.longValue() + window)
+                                      .setFrom(height.longValue() + (everyone ? 1 : window))
                                       .setTo(height.longValue() + 1)
                                       .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
                                       .setLowestFirst(true) // the block after the head is of use without the rest
                                       .build();
-        new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler).iterate(
-        link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
+        var slice = new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler);
+        if (everyone) {
+            slice.atOnce(); // one after another would take so long that those behind have the block by the end
+        }
+        slice.iterate(link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
         params.gossipDuration());
     }
 
@@ -227,9 +244,16 @@ public class MissedBlocks {
             found.clear();
         }
         if (found.isEmpty()) {
+            reply.ifPresent(blocks -> {
+                var kept = ULong.valueOf(blocks.getLowestKept());
+                if (kept.compareTo(head.get().height().add(1)) > 0) {
+                    dropped.put(from.getMember().getId(), kept);
+                }
+            });
             return false;
         }
         log.info("Found: {} blocks after: {} on: {}", found.size(), head.get().height(), params.member().getId());
+        dropped.clear(); // somebody has it, so there is no need to ask all others
         asking = false;
         outdated = false;
         offered = null;
@@ -325,12 +349,33 @@ public class MissedBlocks {
             return;
         }
         emptyRounds++;
+        if (everyone && dropped.size() > tolerance) {
+            isBehind(height);
+        }
         // It may be that no member can answer with so many blocks in one message
         window = Math.max(1, window / 2);
         log.debug("No member asked has the block after: {} rounds: {} on: {}", height, emptyRounds,
                   params.member().getId());
         var delay = params.gossipDuration().multipliedBy(1L << Math.min(emptyRounds, 10));
         askAgain(delay.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : delay);
+    }
+
+    private void isBehind(ULong height) {
+        // One of so many is correct, but which is not known: only a hint
+        var kept = dropped.values().stream().sorted().skip(tolerance).findFirst().orElseThrow();
+        if (behind == null || !behind.height.equals(height)) {
+            log.error("Cannot go on from the store: the block after: {} is dropped by: {}, who keep those from: {} on: {}",
+                      height, dropped.keySet(), kept, params.member().getId());
+        }
+        behind = new Behind(height, kept);
+    }
+
+    /**
+     * @return about the lowest block after the head that others keep, if more of them than can be faulty have dropped the one
+     * that this node needs and nobody asked with them had it. Empty again when the head has advanced
+     */
+    public synchronized Optional<ULong> lowestKept() {
+        return behind != null && behind.height.equals(head.get().height()) ? Optional.of(behind.kept) : Optional.empty();
     }
 
     private void askAgain(Duration delay) {
@@ -345,5 +390,8 @@ public class MissedBlocks {
         } catch (RejectedExecutionException e) {
             log.trace("Stopped on: {}", params.member().getId());
         }
+    }
+
+    private record Behind(ULong height, ULong kept) {
     }
 }

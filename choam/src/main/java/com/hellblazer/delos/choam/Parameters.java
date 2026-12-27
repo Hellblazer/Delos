@@ -51,11 +51,12 @@ import java.util.function.Supplier;
 /**
  * @param runtime               runtime parameters including member, communications, processor
  * @param combine               bounded epidemic gossip parameters
- * @param gossipDuration        duration for gossip rounds
+ * @param gossipDuration        duration of a round of the broadcast of blocks, and of what a member asks others for.
+ *                              The ordering has its own, {@link ProducerParameters#gossipDuration()}
  * @param maxCheckpointSegments maximum number of checkpoint segments
  * @param submitTimeout         timeout for transaction submission
  * @param genesisViewId         the id of the genesis view, which is the digest of the {@link Founding} of the group
- * @param checkpointBlockDelta  checkpoint frequency in blocks (1-100000, default: 10)
+ * @param checkpointBlockDelta  how many views there are between checkpoints (1-100000, default: 110)
  * @param crowns                number of crowns for HexBloom
  * @param digestAlgorithm       digest algorithm for hashing
  * @param viewSigAlgorithm      signature algorithm for view consensus keys
@@ -580,14 +581,30 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      Duration batchInterval, int maxBatchCount, Duration maxGossipDelay,
                                      int maxPendingBlocks, int maxPendingValidations) {
 
+        /**
+         * A transaction takes about 30 rounds of the gossip of the ordering, until enough members have signed its block:
+         * half a minute at one second, and 2 to 7 seconds at this, measured at the members of a committee of four. The
+         * others wait for the broadcast of the block as well. A shorter one costs an idle group more, as its units and
+         * votes are signed and checked whether there is anything to order or not: 0.08 cores for these four at one second
+         * and 0.30 at this. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
+         */
+        private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(100);
+
+        /**
+         * A view that ends in time has fewer epochs than this. One that cannot end goes on, and a member that was away
+         * from it for less than about a minute and a half still finds the epochs it lacks. See {@link Config} on what an
+         * epoch takes in memory.
+         */
+        private static final int DEFAULT_EPOCHS_HELD = 30;
+
         public static Builder newBuilder() {
             return new Builder();
         }
 
         public static class Builder {
             private Duration       batchInterval          = Duration.ofMillis(100);
-            private Config.Builder ethereal               = Config.newBuilder();
-            private Duration       gossipDuration         = Duration.ofSeconds(1);
+            private Config.Builder ethereal               = Config.newBuilder().setEpochsHeld(DEFAULT_EPOCHS_HELD);
+            private Duration       gossipDuration         = DEFAULT_GOSSIP_DURATION;
             private int            maxBatchByteSize       = 2 * 1024 * 1024;
             private int            maxBatchCount          = 10_000;
             private Duration       maxGossipDelay         = Duration.ofSeconds(10);
@@ -783,7 +800,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
          * Checkpoint frequency in blocks. Default: 10 (balanced for most workloads).
          * Range: 1-100000. See {@link #setCheckpointBlockDelta(int)} for tuning guidance.
          */
-        private int                              checkpointBlockDelta  = 10;
+        private int                              checkpointBlockDelta  = 110;
         private int                              checkpointSegmentSize = 8192;
         private BoundedEpidemicGossip.Parameters   combine               = BoundedEpidemicGossip.Parameters.newBuilder()
                                                                                                        .build();
@@ -881,7 +898,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
             // Producer parameters based on profile
             var producerBuilder = ProducerParameters.newBuilder()
-                .setGossipDuration(builder.getGossipDuration())
                 .setBatchInterval(profile.isTest() ? Duration.ofMillis(50) : Duration.ofMillis(100))
                 .setMaxGossipDelay(profile.isTest() ? Duration.ofSeconds(5) : Duration.ofSeconds(10));
             builder.setProducer(producerBuilder.build());
@@ -981,38 +997,18 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         }
 
         /**
-         * Sets the checkpoint frequency in blocks.
+         * Set how often a group makes a checkpoint of its state, counted in views: one after each {@code
+         * checkpointBlockDelta + 1} of them.
          * <p>
-         * Controls how often CHOAM creates checkpoints for state recovery. A checkpoint is created
-         * every N blocks where N is the checkpointBlockDelta value. The countdown starts from the
-         * initial value and decrements with each reconfigure block. When it reaches 0, a checkpoint
-         * is created and the counter resets.
+         * Members keep the blocks since their last checkpoint but one. A member that was away catches up from these, so
+         * this and the length of a view say how long it may be away. A view ends after a number of rounds of the
+         * ordering, also when there is nothing to order. With the defaults and a group of four it takes about 11 seconds,
+         * and the blocks of 20 to 40 minutes are kept. Set a larger value for members that may be away for longer. Members
+         * then keep more blocks, and one that joins has more of them to apply.
          * <p>
-         * <b>Tuning Guidance:</b>
-         * <ul>
-         *   <li><b>High Frequency (1-10 blocks):</b> Faster recovery, higher I/O overhead.
-         *       Recommended for high-value transactions or frequent restarts.</li>
-         *   <li><b>Standard (10-100 blocks):</b> Balanced trade-off (default: 10).
-         *       Suitable for most production workloads.</li>
-         *   <li><b>Low Frequency (100-1000 blocks):</b> Lower I/O overhead, slower recovery.
-         *       Suitable for write-heavy workloads with stable clusters.</li>
-         *   <li><b>Very Low Frequency (1000-100000 blocks):</b> Minimal I/O, very slow recovery.
-         *       Only for scenarios where checkpointing is expensive and recovery is rare.</li>
-         * </ul>
-         * <p>
-         * <b>Constraints:</b>
-         * <ul>
-         *   <li>Minimum: 1 (checkpoint every block - high overhead but instant recovery)</li>
-         *   <li>Maximum: 100,000 (prevents excessive memory usage between checkpoints)</li>
-         * </ul>
-         * <p>
-         * <b>Trade-offs:</b>
-         * <ul>
-         *   <li><b>Too Frequent:</b> Increased I/O load, slower block production, higher storage costs</li>
-         *   <li><b>Too Infrequent:</b> Longer recovery time, higher memory usage, larger replay log</li>
-         * </ul>
+         * It is part of the {@link Founding}, so all members of a group have to be given the same.
          *
-         * @param checkpointBlockDelta frequency in blocks (1-100000)
+         * @param checkpointBlockDelta the number of views (1-100000)
          * @return this builder
          * @throws IllegalArgumentException if value is < 1 or > 100000
          */

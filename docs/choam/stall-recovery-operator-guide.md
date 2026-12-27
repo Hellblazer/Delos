@@ -37,7 +37,7 @@ A **stall** occurs when the CHOAM block processor polls for new blocks but recei
 
 Once reported, a stall lasts until a block advances the head, and is reported once.
 
-**An idle group is not stalled.** The committee makes a block only when there is something to put in it. Empty polls do not count while all of these hold:
+**An idle group is not stalled.** The committee makes a block only when there is something to put in it, or when a view ends. Empty polls do not count while all of these hold:
 - the node has processed a block, and holds none that waits for another
 - no transaction submitted through this node is outstanding
 - in the last 3 gossip rounds the node has exchanged gossip with more distinct members than can be faulty (more than f)
