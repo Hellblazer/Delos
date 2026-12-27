@@ -43,8 +43,8 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -331,7 +331,7 @@ public class RotatedMemberTest {
         if (shunned) {
             var field = View.class.getDeclaredField("shunned");
             field.setAccessible(true);
-            ((Collection<Digest>) field.get(views.get(1))).add(rotated.getId());
+            ((Map<Digest, Digest>) field.get(views.get(1))).put(rotated.getId(), views.get(1).currentView());
         }
         assertTrue(known.get(1).learn(id, rotated.kerl()));
         assertTrue(Utils.waitForCondition(30_000, () -> known.stream()

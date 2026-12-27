@@ -1660,6 +1660,66 @@ public class ViewAgreementTest {
         assertFalse(view.hasPendingRebuttals());
     }
 
+    /** Only one has given up on the member when the view changes, and the view keeps it */
+    @Test
+    public void whoeverGaveUpOnAMemberFollowsTheViewThatKeepsIt() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var alone = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var slow = views.stream().filter(v -> v != alone).findFirst().orElseThrow().getNode();
+        giveUp(alone, slow);
+        gossipNote(slow, alone);
+        assertFalse(alone.getContext().isActive(slow.getId()), "that is final in this view");
+
+        oneJoins(views);
+        assertFalse(alone.getContext().isActive(slow.getId()), "it has not said anything since");
+        assertEquals(Set.of(slow.getId()), alone.getShunnedMembers());
+        gossipNote(slow, alone);
+        assertTrue(alone.getContext().isActive(slow.getId()));
+        assertEquals(Set.of(), alone.getShunnedMembers());
+
+        giveUp(alone, slow);
+        slow.nextNote();
+        gossipNote(slow, alone);
+        assertFalse(alone.getContext().isActive(slow.getId()), "given up on again, in this view");
+    }
+
+    /** What a member did is not undone by the others keeping it */
+    @Test
+    public void whoeverIsShunnedForWhatItDidStaysSo() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var alone = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var others = views.stream().filter(v -> v != alone).map(View::getNode).toList();
+        var hostile = others.get(0);
+        var slow = others.get(1);
+        assertTrue(alone.shun(hostile.getId()).join());
+        giveUp(alone, slow);
+        assertFalse(alone.shun(slow.getId()).join(), "whoever is told of all that are shunned says so of this one too");
+
+        oneJoins(views);
+        gossipNote(hostile, alone);
+        gossipNote(slow, alone);
+        assertEquals(Set.of(hostile.getId()), alone.getShunnedMembers());
+        assertFalse(alone.getContext().isActive(hostile.getId()));
+        assertTrue(alone.getContext().isActive(slow.getId()));
+    }
+
+    /** As when the member has not answered an accusation in time */
+    private void giveUp(View on, View.Node of) {
+        on.stable(() -> on.gc(on.getContext().getMember(of.getId())));
+    }
+
+    private void oneJoins(List<View> views) {
+        var before = onlyView(views);
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        views.forEach(this::vote);
+        deliver(observers(views), views);
+        finish(views, views);
+        assertEquals(before + 1, onlyView(views));
+    }
+
     /** As another member passes it on */
     private void gossipNote(View.Node of, View to) {
         var gossip = Gossip.newBuilder()
