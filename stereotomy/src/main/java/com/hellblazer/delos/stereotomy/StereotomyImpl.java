@@ -472,16 +472,16 @@ public class StereotomyImpl implements Stereotomy {
                                             .addAllSeals(List.of(EventSeal.construct(event.getIdentifier(), event.hash(
                                             kerl.getDigestAlgorithm()), event.getSequenceNumber().longValue())));
 
-        // Interaction event with the seal
-        kerl.append(event);
+        // Interaction event with the seal. It comes first: no log takes the inception without it
         delegator.setState(settled(delegator.getState()));
         var interaction = interaction(delegator.getState(), seals);
         // Attachment of the interaction event, verifying the delegated inception
         var attachment = eventFactory.attachment(event, new AttachmentImpl(
         EventSeal.construct(interaction.getIdentifier(), interaction.hash(kerl.getDigestAlgorithm()),
                             interaction.getSequenceNumber().longValue())));
-        delegator.setState(append(delegator.getState(), interaction, Collections.singletonList(attachment)));
-        var delegatedState = kerl.append(event);
+        delegator.setState(append(delegator.getState(), interaction, Collections.emptyList()));
+        var states = kerl.append(Collections.singletonList(event), Collections.singletonList(attachment));
+        var delegatedState = states == null || states.isEmpty() ? null : states.getFirst();
         if (delegatedState == null) {
             throw new IllegalStateException("Unable to append event: " + event.getCoordinates());
         }
@@ -501,8 +501,12 @@ public class StereotomyImpl implements Stereotomy {
 
     private KeyState rotate(KeyState state, RotationSpecification.Builder spec) {
         var delegatingIdentifier = state.getDelegatingIdentifier();
-        return (delegatingIdentifier.isEmpty() || delegatingIdentifier.get().equals(Identifier.NONE))
-               ? rotateUndelegated(state, spec) : rotateDelegated(state, spec);
+        if (delegatingIdentifier.isPresent() && !delegatingIdentifier.get().equals(Identifier.NONE)) {
+            throw new UnsupportedOperationException(
+            "%s is delegated: rotate it with delegateRotate(), the seal of its delegator, and commit()".formatted(
+            state.getIdentifier()));
+        }
+        return rotateUndelegated(state, spec);
     }
 
     private RotationEvent rotate(RotationSpecification.Builder spec, KeyState state, boolean delegated) {
@@ -569,14 +573,6 @@ public class StereotomyImpl implements Stereotomy {
         keyStore.removeNextKey(nextAttempt(establishing));
         keyStore.removeKey(retired);
         keyStore.removeNextKey(retired);
-    }
-
-    private KeyState rotateDelegated(KeyState state, RotationSpecification.Builder spec) {
-        var ks = append(new UnconfirmedRotation(rotate(spec, state, true), Collections.emptyList()), state);
-        var delegator = ks.getDelegatingIdentifier();
-        log.info("Rotated delegated: {} identifier: {} coordinates: {} old coordinates: {}", delegator.get(),
-                 state.getIdentifier(), ks.getCoordinates(), state.getCoordinates());
-        return ks;
     }
 
     private KeyState rotateUndelegated(KeyState state, RotationSpecification.Builder spec) {

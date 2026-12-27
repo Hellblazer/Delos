@@ -38,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -64,6 +65,8 @@ public class ViewAgreementTest {
     private final Map<Digest, ControlledIdentifierMember> members = new HashMap<>();
     /** The logs that each view keeps, if they do not share one */
     private final Map<View, KnownKeys> known  = new HashMap<>();
+    /** The tests count rounds */
+    private Duration rebuttalTime = Duration.ZERO;
     private       boolean         apart;
     private       ExecutorService executor;
     private       MemKERL         kerl;
@@ -1390,6 +1393,119 @@ public class ViewAgreementTest {
                                        .build(), from.getId());
     }
 
+    /** In a small view the rounds are over before the answer of a slow member can be here */
+    @Test
+    public void anAccusedMemberHasItsTimeWhateverTheRounds() {
+        rebuttalTime = Duration.ofMillis(500);
+        var views = formed(4, 0.1);
+        var view = views.getFirst();
+        var slow = view.getContext().getMember(views.getLast().getNode().getId());
+        var began = System.nanoTime();
+        accuse(views, view, slow);
+        assertTrue(view.awaitsRebuttal(slow));
+
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> {
+            view.tick();
+            return view.getShunnedMembers().contains(slow.getId());
+        }), "it never ends");
+        assertTrue(System.nanoTime() - began >= rebuttalTime.toNanos(), "its time was cut short");
+        assertFalse(view.awaitsRebuttal(slow));
+    }
+
+    /** Some members are accused again and again, and answer in time. The others get their next view all the same */
+    @Test
+    public void theVoteDoesNotWaitForAccusedMembersForEver() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var accused = views.stream().filter(v -> v != observer).limit(2).map(View::getNode).toList();
+        assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+        accused.forEach(m -> accuse(views, observer, observer.getContext().getMember(m.getId())));
+        observer.viewManagement.initiateViewChange();
+        assertEquals(-1, observer.viewManagement.votedIn(), "it does not wait at all");
+
+        for (int i = 0; i < 3_000 && observer.viewManagement.votedIn() < 0; i++) {
+            var next = accused.get(i % 2);
+            next.nextNote();
+            gossipNote(next, observer);
+            accuse(views, observer, observer.getContext().getMember(next.getId()));
+            assertTrue(observer.hasPendingRebuttals());
+            observer.tick();
+        }
+        assertEquals(0, observer.viewManagement.votedIn());
+        assertEquals(0, voteOf(observer).getChange().getLeavesCount(), "they have answered");
+    }
+
+    /** It waits for twice the rounds and twice the time that they have, in every attempt */
+    @Test
+    public void theVoteWaitsForAccusedMembers() throws Exception {
+        rebuttalTime = Duration.ofMillis(400);
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var accused = views.stream().filter(v -> v != observer).findFirst().orElseThrow().getNode();
+        assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+        for (int i = 0; i < 300; i++) {
+            observer.tick(); // no other wait is left
+        }
+        observer.viewManagement.initiateViewChange();
+        assertEquals(0, observer.viewManagement.votedIn());
+
+        for (int attempt = 1; attempt < 3; attempt++) {
+            observer.viewManagement.voteAgain(null);
+            assertEquals(-1, observer.viewManagement.votedIn());
+            accuse(views, observer, observer.getContext().getMember(accused.getId()));
+            var began = System.nanoTime();
+            observer.viewManagement.initiateViewChange();
+            var round = observer.currentRound();
+            var ticks = attempt == 1 ? 1 : 20; // few rounds in the time, then many, and never all that the accused has
+            while (observer.viewManagement.votedIn() < 0) {
+                accused.nextNote();
+                gossipNote(accused, observer);
+                accuse(views, observer, observer.getContext().getMember(accused.getId()));
+                for (int i = 0; i < ticks && observer.viewManagement.votedIn() < 0; i++) {
+                    observer.tick();
+                    observer.viewManagement.initiateViewChange();
+                }
+                Thread.sleep(attempt == 1 ? 40 : 1);
+            }
+            var ttl = observer.getContext().timeToLive();
+            assertTrue(System.nanoTime() - began >= 2 * rebuttalTime.toNanos(), "the time was cut short");
+            assertTrue(observer.currentRound() - round >= 2 * ttl * ttl, "the rounds were cut short");
+        }
+    }
+
+    /** An answer that comes after the rounds and within the time counts */
+    @Test
+    public void anAnswerAfterTheRoundsCounts() {
+        rebuttalTime = Duration.ofHours(1);
+        var views = formed(4, 0.1);
+        var view = views.getFirst();
+        var slow = views.getLast().getNode();
+        var held = view.getContext().getMember(slow.getId());
+        accuse(views, view, held);
+        for (int i = 0; i < 10_000; i++) {
+            view.tick();
+        }
+        assertTrue(view.awaitsRebuttal(held));
+
+        slow.nextNote();
+        gossipNote(slow, view);
+        assertFalse(view.awaitsRebuttal(held));
+        assertFalse(held.isAccused());
+        for (int i = 0; i < 10_000; i++) {
+            view.tick();
+        }
+        assertEquals(Set.of(), view.getShunnedMembers());
+        assertFalse(view.hasPendingRebuttals());
+    }
+
+    /** As another member passes it on */
+    private void gossipNote(View.Node of, View to) {
+        var gossip = Gossip.newBuilder()
+                           .setNotes(NoteGossip.newBuilder().addUpdates(of.getNote().getWrapped()))
+                           .build();
+        to.stable(() -> to.processUpdates(gossip, of.getId()));
+    }
+
     /** One of those that have the view for their successor sends it the state */
     private static boolean updates(List<View> views, View to, Function<View, State.Builder> state) {
         for (var from : views) {
@@ -1541,7 +1657,7 @@ public class ViewAgreementTest {
             var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
             var keys = new KnownKeys(new MemKERL(ALGO), (_, _) -> FirstSight.Verdict.REFUSE);
             var verifiers = apart ? keys : Verifiers.from(kerl);
-            var parameters = Parameters.newBuilder().build();
+            var parameters = Parameters.newBuilder().setRebuttalTime(rebuttalTime).build();
             views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 ALGO, null)
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,

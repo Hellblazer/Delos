@@ -1,5 +1,6 @@
 package com.hellblazer.delos.stereotomy.processing;
 
+import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
@@ -23,17 +24,17 @@ public class KeyStateProcessor implements BiFunction<KeyState, KeyEvent, KeyStat
 
     @Override
     public KeyState apply(KeyState currentState, KeyEvent event) {
-        EstablishmentEvent lastEstablishmentEvent;
+        EventCoordinates lastEstablishmentEvent;
         if (event instanceof InceptionEvent) {
             if (currentState != null) {
                 throw new IllegalArgumentException("currentState must not be passed for inception events");
             }
             currentState = KeyStateImpl.initialState((InceptionEvent) event, events.getDigestAlgorithm());
-            lastEstablishmentEvent = (EstablishmentEvent) event;
+            lastEstablishmentEvent = event.getCoordinates();
         } else if (event instanceof EstablishmentEvent) {
-            lastEstablishmentEvent = (EstablishmentEvent) event;
+            lastEstablishmentEvent = event.getCoordinates();
         } else {
-            lastEstablishmentEvent = (EstablishmentEvent) events.getKeyEvent(currentState.getLastEstablishmentEvent());
+            lastEstablishmentEvent = currentState.getLastEstablishmentEvent();
         }
 
         requireNonNull(currentState, "currentState is required");

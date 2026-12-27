@@ -36,9 +36,12 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import liquibase.Liquibase;
 import liquibase.database.core.H2Database;
 import com.google.protobuf.ByteString;
@@ -60,9 +63,11 @@ import org.slf4j.LoggerFactory;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -175,6 +180,38 @@ public class KerlSpaceReconcileTest {
 
         node.space.update(own.stream().map(this::item).toList(), counted);
         assertEquals(source.getKeyState(owner.getIdentifier()), node.kerl.getKeyState(owner.getIdentifier()));
+    }
+
+    /** A rotation of a delegate without its seal gives way to the one that has it, and does not take its place */
+    @Test
+    public void aSealedRotationTakesThePlaceOfAnother() throws Exception {
+        var keys = new MemKeyStore();
+        var source = new MemKERL(ALGORITHM);
+        var delegate = new StereotomyImpl(keys, source, entropy).newIdentifier()
+                                                                .newIdentifier(IdentifierSpecification.newBuilder());
+        var inception = source.getKeyEvent(delegate.getCoordinates());
+        var at = KeyCoordinates.of((EstablishmentEvent) inception, 0);
+        var stolen = new MemKeyStore();
+        stolen.storeKey(at, keys.getKey(at).orElseThrow());
+        stolen.storeNextKey(at, keys.getNextKey(at).orElseThrow());
+        var falseOne = new StereotomyImpl(stolen, source, entropy).controlOf(delegate.getIdentifier())
+                                                                  .delegateRotate(RotationSpecification.newBuilder());
+        var own = delegate.delegateRotate(RotationSpecification.newBuilder());
+        assertEquals(own.getCoordinates(), falseOne.getCoordinates());
+
+        var sealed = new HashSet<>(List.of(inception.hash(ALGORITHM), falseOne.hash(ALGORITHM)));
+        var node = node((_, _, event) -> sealed.contains(event.hash(ALGORITHM)) ? Optional.of(
+        new Delegations.Place(event.getSequenceNumber(), 0)) : Optional.empty());
+        node.hold(List.of(inception, falseOne));
+        assertEquals(falseOne.hash(ALGORITHM), node.kerl.getKeyState(delegate.getIdentifier()).getDigest());
+
+        sealed.remove(falseOne.hash(ALGORITHM));
+        sealed.add(own.hash(ALGORITHM));
+        node.take(List.of(item(own)));
+        assertEquals(own.hash(ALGORITHM), node.kerl.getKeyState(delegate.getIdentifier()).getDigest());
+
+        node.take(List.of(item(falseOne)));
+        assertEquals(own.hash(ALGORITHM), node.kerl.getKeyState(delegate.getIdentifier()).getDigest());
     }
 
     /** An item that cannot be read is dropped, and the rest of the message is taken */
@@ -733,7 +770,11 @@ public class KerlSpaceReconcileTest {
     }
 
     private Node node() throws Exception {
-        var node = new Node();
+        return node(Delegations.NOT_CHECKED);
+    }
+
+    private Node node(Delegations delegations) throws Exception {
+        var node = new Node(delegations);
         nodes.add(node);
         return node;
     }
@@ -744,7 +785,7 @@ public class KerlSpaceReconcileTest {
         private final KerlSpace          space;
         private       Position            cursor = START;
 
-        private Node() throws Exception {
+        private Node(Delegations delegations) throws Exception {
             pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
             try (var connection = pool.getConnection()) {
                 var database = new H2Database();
@@ -754,7 +795,7 @@ public class KerlSpaceReconcileTest {
                     liquibase.update((String) null);
                 }
             }
-            var direct = new UniKERLDirectPooled(pool, ALGORITHM);
+            var direct = new UniKERLDirectPooled(pool, ALGORITHM, delegations);
             kerl = new CachingKERL(f -> {
                 try (var k = direct.create()) {
                     return f.apply(k);

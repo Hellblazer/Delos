@@ -9,6 +9,8 @@ package com.hellblazer.delos.stereotomy;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.cert.BcX500NameDnImpl;
 import com.hellblazer.delos.cryptography.cert.Certificates;
 import com.hellblazer.delos.cryptography.ssl.ReplacedException;
@@ -22,8 +24,11 @@ import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -197,15 +202,49 @@ public class ShownKeysTest {
         assertFalse(refused instanceof UnprovenException);
     }
 
+    /** Only the log of its delegator tells which rotations are those of a delegate, so a certificate does not */
     @Test
-    public void aDelegatedIdentifierShowsItsRotations() throws Exception {
+    public void theRotationsOfADelegateAreNotTakenFromItsCertificate() throws Exception {
         var delegated = owner.id.newIdentifier(IdentifierSpecification.newBuilder());
-        var shown = ShownKeys.in(certificate(delegated));
-        assertEquals(1, shown.size());
-        validator.validate(certificate(delegated));
-        delegated.rotate();
-        validator.validate(certificate(delegated));
-        assertEquals(2, ShownKeys.in(certificate(delegated)).size());
+        var before = certificate(delegated);
+        assertThrows(CertificateException.class, () -> validator.validate(before)); // nothing is known of it
+        var knowing = new StereotomyValidator(new Verifiers.DelegatedVerifiers(new KnownKeys(owner.kerl)));
+        knowing.validate(before);
+
+        var inception = (EstablishmentEvent) owner.kerl.getKeyEvent(delegated.getCoordinates());
+        var rotation = delegated.delegateRotate(RotationSpecification.newBuilder());
+        assertTrue(ShownKeys.last(delegated.getIdentifier(), List.of(inception, (EstablishmentEvent) rotation),
+                                  EstablishmentSeal.of(inception, DigestAlgorithm.DEFAULT), DigestAlgorithm.DEFAULT)
+                            .isEmpty());
+
+        StereotomyTests.rotate(owner.id, delegated, RotationSpecification.newBuilder());
+        knowing.validate(certificate(delegated));
+        assertThrows(CertificateException.class, () -> knowing.validate(before));
+    }
+
+    /** Its log refuses a rotation that is not marked as that of a delegate, and so no certificate shows one */
+    @Test
+    public void aRotationOfADelegateThatIsNotMarkedAsOneIsNotTaken() throws Exception {
+        var delegated = owner.id.newIdentifier(IdentifierSpecification.newBuilder());
+        var identifier = delegated.getIdentifier();
+        var inception = (EstablishmentEvent) owner.kerl.getKeyEvent(delegated.getCoordinates());
+        var next = owner.keys.getNextKey(KeyCoordinates.of(inception, 0)).orElseThrow();
+        var state = owner.kerl.getKeyState(identifier);
+        var rotation = ProtobufEventFactory.INSTANCE.rotation(
+        RotationSpecification.newBuilder()
+                             .setSigningThreshold(SigningThreshold.unweighted(1))
+                             .setIdentifier(identifier)
+                             .setDigestAlgorithm(DigestAlgorithm.DEFAULT)
+                             .setCurrentCoords(state.getCoordinates())
+                             .setCurrentDigest(state.getDigest())
+                             .setKey(next.getPublic())
+                             .setNextKeys(List.of(next.getPublic()))
+                             .setSigner(new SignerImpl(next.getPrivate(), ULong.valueOf(0)))
+                             .build(), false);
+        assertThrows(InvalidKeyEventException.class, () -> owner.kerl.append(rotation));
+        assertTrue(ShownKeys.last(identifier, List.of(inception, rotation),
+                                  EstablishmentSeal.of(inception, DigestAlgorithm.DEFAULT), DigestAlgorithm.DEFAULT)
+                            .isEmpty());
     }
 
     /** The connections stay open, and each call asks */
@@ -276,11 +315,12 @@ public class ShownKeysTest {
         private final SecureRandom                                   entropy;
         private final ControlledIdentifier<SelfAddressingIdentifier> id;
         private final MemKERL                                        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        private final MemKeyStore                                    keys = new MemKeyStore();
 
         private Owner(int seed) throws Exception {
             entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, (byte) seed });
-            id = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+            id = new StereotomyImpl(keys, kerl, entropy).newIdentifier();
         }
 
         private X509Certificate certificate() {

@@ -19,6 +19,7 @@ import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.slf4j.LoggerFactory;
@@ -39,10 +40,17 @@ public class UniKERLDirectPooled {
 
     private final JdbcConnectionPool connectionPool;
     private final DigestAlgorithm    digestAlgorithm;
+    private final Delegations        delegations;
 
     public UniKERLDirectPooled(JdbcConnectionPool connectionPool, DigestAlgorithm digestAlgorithm) {
+        this(connectionPool, digestAlgorithm, Delegations.NOT_CHECKED);
+    }
+
+    public UniKERLDirectPooled(JdbcConnectionPool connectionPool, DigestAlgorithm digestAlgorithm,
+                               Delegations delegations) {
         this.connectionPool = connectionPool;
         this.digestAlgorithm = digestAlgorithm;
+        this.delegations = delegations;
     }
 
     public ClosableKERL create() throws SQLException {
@@ -59,7 +67,7 @@ public class UniKERLDirectPooled {
 
         public ClosableKERL(Connection connection) {
             this.connection = connection;
-            this.kerl = new UniKERLDirect(connection, digestAlgorithm);
+            this.kerl = new UniKERLDirect(connection, digestAlgorithm, delegations);
             try {
                 connection.setAutoCommit(false);
             } catch (SQLException e) {

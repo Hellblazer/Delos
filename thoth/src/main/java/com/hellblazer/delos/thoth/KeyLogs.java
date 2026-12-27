@@ -11,10 +11,12 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -61,7 +63,12 @@ final class KeyLogs {
      *               is not valid counts for nothing
      * @return the current state, or empty as long as the answers do not tell it
      */
-    synchronized Optional<KeyState> add(KERL_ answer) {
+    Optional<KeyState> add(KERL_ answer) {
+        return told(answer).map(Log::state);
+    }
+
+    /** @return the log that the current state is of, see {@link #add} */
+    synchronized Optional<Log> told(KERL_ answer) {
         read.computeIfAbsent(answer, a -> read(identifier, a, algorithm)).ifPresent(answers::add);
         Log furthest = null;
         for (var l : answers) {
@@ -76,15 +83,16 @@ final class KeyLogs {
                 return Optional.empty();
             }
         }
-        return Optional.ofNullable(furthest).map(Log::state);
+        return Optional.ofNullable(furthest);
     }
 
     /** @return the log, if it is one of the identifier and every event in it is valid */
     static Optional<Log> read(Identifier identifier, KERL_ answer, DigestAlgorithm algorithm) {
-        var kerl = new MemKERL(algorithm);
+        var kerl = new MemKERL(algorithm, Delegations.NOT_CHECKED);
         var events = new ArrayList<Digest>();
         var establishments = new ArrayList<Digest>();
-        KeyState state = null;
+        var keyEvents = new ArrayList<KeyEvent>();
+        var states = new ArrayList<KeyState>();
         try {
             for (var e : answer.getEventsList()) {
                 var event = ProtobufEventFactory.from(e).event();
@@ -95,7 +103,8 @@ final class KeyLogs {
                              events.size());
                     return Optional.empty();
                 }
-                state = kerl.append(event);
+                states.add(kerl.append(event));
+                keyEvents.add(event);
                 var hash = event.hash(algorithm);
                 events.add(hash);
                 if (event instanceof EstablishmentEvent) {
@@ -106,17 +115,30 @@ final class KeyLogs {
             log.warn("Invalid log of: {}", identifier, e);
             return Optional.empty();
         }
-        return Optional.of(new Log(events, establishments, state));
+        return Optional.of(new Log(events, establishments, keyEvents, states));
     }
 
     /**
      * @param events         - the hash of each event
      * @param establishments - of these, the establishment events
-     * @param state          - after the last event, null if there is none
+     * @param keyEvents      - the events themselves
+     * @param states         - the state after each event
      */
-    record Log(List<Digest> events, List<Digest> establishments, KeyState state) {
+    record Log(List<Digest> events, List<Digest> establishments, List<KeyEvent> keyEvents, List<KeyState> states) {
         static boolean begins(List<Digest> beginning, List<Digest> all) {
             return beginning.size() <= all.size() && beginning.equals(all.subList(0, beginning.size()));
+        }
+
+        /** @return the state after the last event, null if there is none */
+        KeyState state() {
+            return states.isEmpty() ? null : states.getLast();
+        }
+
+        /** @return the log as it was after so many events */
+        Log first(int count) {
+            var kept = (int) keyEvents.subList(0, count).stream().filter(EstablishmentEvent.class::isInstance).count();
+            return new Log(events.subList(0, count), establishments.subList(0, kept), keyEvents.subList(0, count),
+                           states.subList(0, count));
         }
 
         private boolean endsWithInteraction() {

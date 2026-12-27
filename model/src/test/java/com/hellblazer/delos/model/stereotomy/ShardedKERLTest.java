@@ -17,10 +17,12 @@ import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.state.Emulator;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.DigestSeal;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -135,10 +137,42 @@ public class ShardedKERLTest {
         var event = EventCoordinates.of(kerl.getKeyEvent(identifier.getLastEstablishmentEvent()));
         var seals = List.of(DigestSeal.construct(digest), DigestSeal.construct(digest), Seal.construct(event));
 
-        identifier.rotate();
+        rotate(base, identifier, RotationSpecification.newBuilder());
         identifier.seal(InteractionSpecification.newBuilder());
-        identifier.rotate(RotationSpecification.newBuilder().addAllSeals(seals));
+        rotate(base, identifier, RotationSpecification.newBuilder().addAllSeals(seals));
         identifier.seal(InteractionSpecification.newBuilder().addAllSeals(seals));
+        assertEquals(4, kerl.getKeyState(identifier.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    /** A delegate rotates with the seal of its delegator */
+    private static void rotate(ControlledIdentifier<?> delegator, ControlledIdentifier<?> delegate,
+                               RotationSpecification.Builder specification) {
+        var rotation = delegate.delegateRotate(specification);
+        var sealing = delegator.seal(InteractionSpecification.newBuilder().addAllSeals(List.of(
+        EventSeal.construct(rotation.getIdentifier(), rotation.hash(DigestAlgorithm.DEFAULT),
+                            rotation.getSequenceNumber().longValue()))));
+        delegate.commit(rotation, ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(
+        EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(), sealing.getSequenceNumber().longValue()))));
+    }
+
+    @Test
+    public void aDelegateWithoutASealIsNotTaken() throws Exception {
+        Emulator emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        var kerl = new ShardedKERL(emmy.newConnector(), emmy.getMutator(), Duration.ofSeconds(60),
+                                   DigestAlgorithm.DEFAULT);
+        var delegator = new StereotomyImpl(new MemKeyStore(), kerl, secureRandom).newIdentifier();
+        var claim = new StereotomyImpl(new MemKeyStore(), kerl, secureRandom).newDelegatedIdentifier(
+        delegator.getIdentifier(), IdentifierSpecification.newBuilder());
+
+        assertThrows(RuntimeException.class, () -> kerl.append(claim));
+        assertThrows(RuntimeException.class, () -> kerl.append(List.of(claim), List.of()));
+        assertNull(kerl.getKeyState(claim.getIdentifier()));
+
+        delegator.seal(InteractionSpecification.newBuilder().addAllSeals(List.of(
+        EventSeal.construct(claim.getIdentifier(), claim.hash(DigestAlgorithm.DEFAULT), 0))));
+        assertNotNull(kerl.append(claim));
+        assertNotNull(kerl.getKeyState(claim.getIdentifier()));
     }
 
     // Without idempotency keys, as in a group that has not enabled them
