@@ -108,6 +108,9 @@ public class ViewManagement {
      * Excluded from introductions to prevent circular dependencies during batch joins.
      */
     final            Set<Digest>                                   recentJoins  = ConcurrentHashMap.newKeySet();
+    /** When the present view was installed, and in which round. Under the view change lock */
+    private          long                                          installedAt;
+    private          int                                           installedIn;
     /**
      * Members that joined in the previous view (from the second-most-recent ballot).
      * Deterministically derived from previous ballot to ensure consistency across nodes.
@@ -701,6 +704,8 @@ public class ViewManagement {
         final var installedView = installed.compactWrapped();
         final var installedAs = previous.next(installedView, ballot.observers());
         chained = installedAs;
+        installedAt = System.nanoTime();
+        installedIn = view.currentRound();
         setDiadem(installed);
         listedAnew.keySet().removeIf(id -> installedAs.listed(id) == null);
         anew.stream().filter(id -> installedAs.listed(id) != null).forEach(id -> listedAnew.put(id, view.currentRound()));
@@ -883,8 +888,10 @@ public class ViewManagement {
                          from, thisView, joinView, contains(from), observers.contains(node.getId()), node.getId());
 
                 final var member = contains(from);
-                if (member && !thisView.equals(joinView) && !recentJoins.contains(from)) {
-                    // To the member, an answer for another view than the one it asked for says that it was let in there
+                if (member && !thisView.equals(joinView)
+                && (!recentJoins.contains(from) || view.hasPassed(2, installedAt, installedIn))) {
+                    // To the member, an answer for another view than the one it asked for says that it was let in there.
+                    // Later on some may have said that it is to leave that one, and it has to ask for it
                     responseObserver.onError(new StatusRuntimeException(
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
                     return;

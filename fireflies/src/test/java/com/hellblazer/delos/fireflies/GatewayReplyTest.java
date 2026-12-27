@@ -458,6 +458,14 @@ public class GatewayReplyTest {
         }
     }
 
+    /** Whichever of the two is longer, as for those that wait for the member */
+    @Test
+    public void theAnswersOfARoundCountForAQuarterOfTheTime() {
+        assertEquals(Duration.ofMillis(1250), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(5), 9));
+        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(100), 9));
+        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ZERO, Duration.ofMillis(100), 9));
+    }
+
     @Test
     public void aNewViewNeedsNoMoreAnswersThanBefore() {
         present = 3;

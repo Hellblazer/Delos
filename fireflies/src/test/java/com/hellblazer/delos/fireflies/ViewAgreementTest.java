@@ -76,6 +76,7 @@ public class ViewAgreementTest {
     private final Map<Digest, VoteStore> stores = new HashMap<>();
     /** The tests count rounds */
     private Duration rebuttalTime = Duration.ZERO;
+    private final Map<View, Router> routers = new HashMap<>();
     private       boolean         apart;
     private       ExecutorService executor;
     private       MemKERL         kerl;
@@ -84,6 +85,7 @@ public class ViewAgreementTest {
     @AfterEach
     public void after() {
         all.forEach(View::stop);
+        routers.values().forEach(r -> r.close(Duration.ZERO));
         executor.shutdown();
     }
 
@@ -2344,6 +2346,7 @@ public class ViewAgreementTest {
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 comms, ALGO, null, store, executor, timers.get()));
             known.put(views.getLast(), keys);
+            routers.put(views.getLast(), comms);
         }
         if (apart) {
             views.forEach(view -> views.forEach(other -> learn(view, other)));
@@ -2769,6 +2772,14 @@ public class ViewAgreementTest {
         assertEquals(Set.of(id), observer.getShunnedMembers());
     }
 
+    /** What it asks to join with, handled only now */
+    private static Join lateCallOf(View node, View observer) {
+        return Join.newBuilder()
+                   .setView(observer.currentView().toDigeste())
+                   .setNote(node.getNode().getNote().getWrapped())
+                   .build();
+    }
+
     /** Only one that has joined exchanges anything but joins */
     @Test
     public void aMemberThatIsHeardItselfIsBack() {
@@ -2776,14 +2787,62 @@ public class ViewAgreementTest {
         var observer = observers(views).getFirst();
         var node = other(views);
         var id = node.getNode().getId();
-        var held = observer.getContext().getMember(id).getNote();
-        assertNotNull(ask(observer, Join.newBuilder()
-                                        .setView(observer.currentView().toDigeste())
-                                        .setNote(held.getWrapped())
-                                        .build(), id).gateway);
+        var call = lateCallOf(node, observer);
+        node.getNode().nextNote();
+        assertTrue(observer.addToView(node.getNode().getNote()), "in with the answers of the others");
+        assertNotNull(ask(observer, call, id).gateway);
         reconcile(node, observer);
         ticks(observer, 1_000);
         assertEquals(Set.of(), observer.getShunnedMembers());
+    }
+
+    /** Its later note was here before its call was. It has nothing more to say, so it has to be asked */
+    @Test
+    public void aMemberThatIsInAsItsCallIsHandledIsNotGivenUpOn() throws Exception {
+        rebuttalTime = Duration.ofMillis(800);
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var node = other(views);
+        var id = node.getNode().getId();
+        var call = lateCallOf(node, observer);
+        node.getNode().nextNote();
+        assertTrue(observer.addToView(node.getNode().getNote()));
+        assertNotNull(ask(observer, call, id).gateway);
+        routers.get(observer).start();
+        routers.get(node).start();
+        var end = System.nanoTime() + 2 * rebuttalTime.toNanos();
+        while (System.nanoTime() < end) {
+            observer.tick();
+            Thread.sleep(2);
+        }
+        assertEquals(Set.of(), observer.getShunnedMembers());
+
+        // The same call, but the member is gone
+        routers.get(node).close(Duration.ZERO);
+        assertNotNull(ask(observer, call, id).gateway);
+        assertTrue(Utils.waitForCondition(10_000, 2, () -> {
+            observer.tick();
+            return observer.getShunnedMembers().equals(Set.of(id));
+        }));
+    }
+
+    /** Two of four want it to leave the view that let it in. The other two are t + 1, and know of nothing */
+    @Test
+    public void aCallForTheViewBeforeIsAnsweredForAShortTimeOnly() {
+        var views = formed(8, 0.1);
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst());
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(observers(views), views);
+        finish(views, views);
+        assertEquals(9, onlyView(views));
+        var observer = observers(views).getFirst();
+        assertNotNull(ask(observer, join, joiner.getId()).gateway, "it was let in with this view");
+        ticks(observer, 1_000);
+        var refused = ask(observer, join, joiner.getId());
+        assertNull(refused.gateway);
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(refused.failure).getCode());
     }
 
     /** Two have voted to leave it out, and the others know of nothing. Nobody else comes or goes */

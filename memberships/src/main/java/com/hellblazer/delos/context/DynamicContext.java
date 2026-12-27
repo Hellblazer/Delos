@@ -198,6 +198,11 @@ public interface DynamicContext<T extends Member> extends Context<T> {
     void rebalance();
 
     /**
+     * @return how many rings this context has once it is rebalanced to the cardinality
+     */
+    int ringsOf(int cardinality);
+
+    /**
      * Rebalance the rings to the new cardinality
      */
     void rebalance(int cardinality);

@@ -49,6 +49,7 @@ import java.util.stream.Stream;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.digest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -390,6 +391,66 @@ public class SilentMemberTest {
                                                                  .count() == 1), "not in one view: " + i);
             dieAndBeDropped(member);
         }
+    }
+
+    /** The rounds alone are enough. No view can do without any of the three, so it has to get in again */
+    @Test
+    public void aMemberOfThreeStartsAgain() throws Exception {
+        rebuttalTimes = List.of(Duration.ZERO);
+        var gossip = Duration.ofMillis(10);
+        start(4, gossip);
+        dieAndBeDropped(members.getLast());
+        var before = views.getFirst().currentView();
+        assertTrue(startAgain(views.getLast(), 4, gossip).await(30, TimeUnit.SECONDS), "did not come back");
+        assertEquals(before, views.getLast().currentView());
+    }
+
+    /**
+     * Two of the four observers do not take it back. The other two know of nothing, and are enough for a new view only: the
+     * member does not go on in this one
+     */
+    @Test
+    public void aMemberThatTwoHoldDoesNotGoOnInTheView() throws Exception {
+        var before = startsAgainAndIsHeldBy(2, false);
+        assertNotEquals(before, views.getLast().currentView());
+    }
+
+    /** Else a faulty one could keep an observer out alone */
+    @Test
+    public void anObserverThatOneHoldsGoesOnInTheView() throws Exception {
+        var before = startsAgainAndIsHeldBy(1, true);
+        assertEquals(before, views.getLast().currentView());
+    }
+
+    /** @return the place of the view that it was in. One with the same members has the same id */
+    private Digest startsAgainAndIsHeldBy(int holding, boolean observer) throws Exception {
+        var gossip = Duration.ofMillis(10);
+        start(8, gossip);
+        var observers = views.getFirst().viewManagement.observers();
+        assertEquals(4, observers.size());
+        var again = views.stream()
+                         .skip(1) // the seed
+                         .filter(v -> observers.contains(v.getNode().getId()) == observer)
+                         .findFirst()
+                         .orElseThrow();
+        var id = again.getNode().getId();
+        var before = again.currentView();
+        views.stream()
+             .filter(v -> v != again && observers.contains(v.getNode().getId()))
+             .limit(holding)
+             .forEach(v -> assertTrue(v.shun(id).join()));
+        assertTrue(startAgain(again, 8, gossip).await(90, TimeUnit.SECONDS), "did not come back");
+        return before;
+    }
+
+    /** The process of the member ends, and another one starts. Its view is the last one */
+    private CountDownLatch startAgain(View view, int cardinality, Duration gossip) {
+        var i = views.indexOf(view);
+        var member = members.remove(i);
+        views.remove(i);
+        closing.remove(i).run();
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        return add(member, cardinality, new AtomicBoolean(), gossip, seeds);
     }
 
     /** Stop the last member, and wait until the others have a view without it */

@@ -2483,7 +2483,7 @@ public class View {
                 return;
             }
             final var answer = call.apply(request);
-            if (!stable(() -> hear(answer, with))) {
+            if (!stable(() -> hear(answer, with, true))) {
                 return;
             }
         }
@@ -2507,9 +2507,10 @@ public class View {
      * Take the note of the member itself, as any other. If it has given up on this one, that ends with a note after the one
      * that it holds.
      *
+     * @param answers - whether it was asked just now. Otherwise the call may be one of the run before
      * @return true if this member has made one now
      */
-    private boolean hear(Estranged said, Digest from) {
+    private boolean hear(Estranged said, Digest from, boolean answers) {
         if (!said.hasNote() || !currentView().equals(Digest.from(said.getView())) || banned.contains(from)
         || !viewManagement.takesPart()) {
             return false;
@@ -2523,7 +2524,9 @@ public class View {
             log.debug("Not the note of: {} but of: {} on: {}", from, note.getId(), node.getId());
             return false;
         }
-        isIn(member);
+        if (answers || isOver(member, note)) {
+            isIn(member);
+        }
         addToCurrentView(note, from);
         return said.getShunned() && said.hasHeld() && node.comeBack(new NoteWrapper(said.getHeld(), digestAlgo));
     }
@@ -2535,7 +2538,8 @@ public class View {
      * <p>
      * The others may have said that, while this one knows of nothing. Then the member does not get enough answers, and
      * nobody accuses it, as it answers that it is not in yet. So it has the time that an accused member has. If it is not
-     * back by then it is given up on, which is a reason to vote for a view without it. It counts from the first call, or one
+     * back by then it is given up on, which is a reason to vote for a view without it. First it is asked: it may have been
+     * in before its call was handled here, and then it has nothing more to say by itself. It counts from the first call, or one
      * that asks again and again would hold up the vote. In the second half of that time there is no answer any more: the
      * others have to hear of the member before it is over.
      *
@@ -2562,20 +2566,39 @@ public class View {
             }
             if (asking != null && leaves) {
                 if (asking.late ? shunned.contains(id)
-                                : System.nanoTime() - asking.since >= params.rebuttalTime().toNanos() / 2) {
+                                : hasPassed(2, asking.since, asking.round)) {
                     return false;
                 }
             }
             if (asking == null || asking.late) {
-                asking = new Rejoin(currentView());
+                asking = new Rejoin(currentView(), currentRound());
                 rejoining.put(id, asking);
-                await(member, asking, context.timeToLive());
+                await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
             }
             asking.run = note.getRun();
             asking.epoch = note.getEpoch();
         }
         takeBack(member, note);
         return true;
+    }
+
+    /**
+     * Whether a part of the time has passed that a member has to answer an accusation: {@link Parameters#rebuttalTime()},
+     * and the rounds
+     *
+     * @param part - 1 for all of it, 2 for half
+     */
+    boolean hasPassed(int part, long since, int round) {
+        final var ttl = context.timeToLive();
+        return currentRound() - round >= ttl * ttl / part
+        && System.nanoTime() - since >= params.rebuttalTime().toNanos() / part;
+    }
+
+    private boolean isOver(Participant member, NoteWrapper note) {
+        synchronized (member) {
+            final var asking = rejoining.get(member.getId());
+            return asking != null && asking.isOver(note);
+        }
     }
 
     /** Under the monitor of the member */
@@ -2596,9 +2619,15 @@ public class View {
         }
     }
 
-    /** The rounds are over that the member has to come back. It also has {@link Parameters#rebuttalTime()} */
+    /** Once half of the time has passed that the member has to come back, and again until all of it has */
     private void notIn(Participant member, Rejoin asking) {
         stable(() -> {
+            final var id = member.getId();
+            final var ask = !asking.asked && hasPassed(2, asking.since, asking.round);
+            if (ask) {
+                asking.asked = true;
+                aside(id, id, link -> reconcile(id, link::reconcile));
+            }
             final NoteWrapper about;
             synchronized (member) {
                 if (rejoining.get(member.getId()) != asking) {
@@ -2608,7 +2637,7 @@ public class View {
                     rejoining.remove(member.getId());
                     return;
                 }
-                if (System.nanoTime() - asking.since < params.rebuttalTime().toNanos()) {
+                if (ask || !hasPassed(1, asking.since, asking.round)) {
                     await(member, asking, 1);
                     return;
                 }
@@ -3752,7 +3781,7 @@ public class View {
                 if (!currentView().equals(Digest.from(request.getView()))) {
                     throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("Invalid view"));
                 }
-                hear(request, from);
+                hear(request, from, false);
                 final var answer = estranged(from);
                 if (answer == null) {
                     throw new StatusRuntimeException(Status.PERMISSION_DENIED.withDescription("Not a member"));
@@ -3825,7 +3854,8 @@ public class View {
                 validate(from, request);
 
                 Participant member = context.getActiveMember(from);
-                if (member != null) {
+                if (member != null && rejoining.containsKey(from)
+                && isOver(member, new NoteWrapper(request.getNote(), digestAlgo))) {
                     isIn(member);
                 }
                 if (member == null || member.getNote() == null || !cv.equals(member.getNote().currentView())) {
@@ -3932,9 +3962,12 @@ public class View {
         private long                 epoch;
         private RoundScheduler.Timer timer;
         private boolean              late;  // the time is over
+        private boolean              asked; // whether it is in. By the timer alone
+        private final int            round; // of the first call, too
 
-        private Rejoin(Digest view) {
+        private Rejoin(Digest view, int round) {
             this.view = view;
+            this.round = round;
         }
 
         /** Once it is in it makes a note after the one that it asked with. One of the run before may still be around */

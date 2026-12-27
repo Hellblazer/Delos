@@ -447,7 +447,8 @@ class Binding {
         var majority = redirect.getBootstrap() ? Math.min(quorum, sample.size() / 2 + 1) : quorum;
         final var join = join(v);
         // So that all are asked in half of the time in which their answers count for a member of the view
-        final var inTime = params.rebuttalTime().dividedBy(8L * Math.max(1, sample.size()));
+        final var counted = answersCount(params.rebuttalTime(), duration, this.context.timeToLive());
+        final var inTime = counted.dividedBy(2L * Math.max(1, sample.size()));
         final var spacing = params.retryDelay().compareTo(inTime) < 0 ? params.retryDelay() : inTime;
         regate.set(() -> {
             log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
@@ -457,10 +458,8 @@ class Binding {
             // Of this round only: an answer to an earlier one may still arrive
             // Those that have taken this member back give up on it again if they do not hear of it in time
             final var began = System.nanoTime();
-            final ToIntFunction<Chained> present = in -> System.nanoTime() - began > params.rebuttalTime().toNanos() / 4
-                                                         ? Integer.MAX_VALUE
-                                                         : present(redirect.getRings(), quorum - 1, in.observers().size(),
-                                                                   in.listed(node.getId()) != null);
+            final ToIntFunction<Bootstrapping> present = in -> System.nanoTime() - began > counted.toNanos()
+                                                               ? Integer.MAX_VALUE : present(in);
             final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority));
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
@@ -538,6 +537,25 @@ class Binding {
                                 }, spacing);
         });
         regate.get().run();
+    }
+
+    /**
+     * An observer gives a member that it answers {@link Parameters#rebuttalTime()} and the rounds of a rebuttal to come
+     * back, whichever takes longer, and answers in the first half of that. One that has started again does not hear the
+     * rounds of the others, so it goes by its own.
+     *
+     * @return for how long the answers of a round count: half of what is left then
+     */
+    static Duration answersCount(Duration rebuttalTime, Duration gossip, int timeToLive) {
+        final var rounds = gossip.multipliedBy((long) timeToLive * timeToLive);
+        return (rounds.compareTo(rebuttalTime) > 0 ? rounds : rebuttalTime).dividedBy(4);
+    }
+
+    /** By what the observers agree on. The seed may be lying about the rings */
+    private int present(Bootstrapping in) {
+        final var rings = context.ringsOf(in.crown.getCardinality());
+        return present(rings, Context.minimalQuorum(rings, context.getBias()) - 1, in.chained.observers().size(),
+                       in.chained.listed(node.getId()) != null);
     }
 
     /**
@@ -661,17 +679,17 @@ class Binding {
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
      */
-    record Round(Digest view, int majority, ToIntFunction<Chained> present, AtomicInteger remaining, AtomicInteger abandon,
+    record Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
                  HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds,
                  GatewayLogs logs) {
-        Round(Digest view, int majority, ToIntFunction<Chained> present, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
+        Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
             this(view, majority, present, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
                  HashMultiset.create(), new HashSet<>(), logs);
         }
 
         int needed(Bootstrapping offered) {
-            return offered.chained.link().equals(view) ? Math.max(majority, present.applyAsInt(offered.chained))
+            return offered.chained.link().equals(view) ? Math.max(majority, present.applyAsInt(offered))
                                                        : majority;
         }
     }
