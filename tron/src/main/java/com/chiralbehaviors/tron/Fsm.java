@@ -807,11 +807,11 @@ public final class Fsm<Context, Transitions> {
     private void popTransition() {
         pendingPop = false;
         previous = current;
-        State<Context, Transitions> pop = stack.pop();
         PendingTransition pendingTransition = popTransition;
         popTransition = null;
 
-        executeExitAction();
+        executeExitAction(); // if this fails the state is not left, and the one below it stays
+        State<Context, Transitions> pop = stack.pop();
         if (log.isTraceEnabled()) {
             log.trace(String.format("[%s] State transition:  %s -> %s - Popping(%s)", name, prettyPrint(previous),
                                     prettyPrint(pop), stack.size() + 1));

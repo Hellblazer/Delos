@@ -45,7 +45,10 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     private final    Map<UUID, MembershipListener<T>> membershipListeners = new ConcurrentHashMap<>();
     private final    double                           pByz;
     private final    List<Ring<T>>                    rings               = new CopyOnWriteArrayList<>();
-    /** Held to change which members or rings there are, so that every member is on every ring. Nothing is called under it */
+    /**
+     * Held to change which members or rings there are, so that every member is on every ring when it is let go. Those that
+     * read do not hold it, and can find a member that comes or goes on some of the rings. Nothing is called under it
+     */
     private final    Object                           membership          = new Object();
     private volatile int                              cardinality;
 
@@ -311,7 +314,8 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
         if (tracked == null) {
             return hashFor(m.getId(), ring);
         }
-        return tracked.hash(ring);
+        final var hashes = tracked.hashes;
+        return ring < hashes.length ? hashes[ring] : hashFor(m.getId(), ring); // of a ring from before it came
     }
 
     @Override
@@ -545,23 +549,16 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
         members.values().forEach(t -> t.rebalance(ringCount, this));
         final var currentCount = rings.size();
         if (ringCount < currentCount) {
+            // not cleared: someone may still be reading them
             for (int i = 0; i < currentCount - ringCount; i++) {
-                var removed = rings.removeLast();
-                removed.clear();
+                rings.removeLast();
             }
         } else if (ringCount > currentCount) {
-            final var added = new ArrayList<Ring<T>>();
             for (int i = currentCount; i < ringCount; i++) {
                 final var ring = new Ring<>(i, this);
-                rings.add(ring);
-                added.add(ring);
+                members.values().forEach(t -> ring.insert(t.member));
+                rings.add(ring); // whole, as it is read from now on
             }
-            assert rings.size() == ringCount : "Whoops: " + rings.size() + " != " + ringCount;
-            members.values().forEach(t -> {
-                for (var ring : added) {
-                    ring.insert(t.member);
-                }
-            });
         }
         assert rings.size() == ringCount : "Ring count: " + rings.size() + " does not match: " + ringCount;
         log.debug("Rebalanced: {} from: {} to: {} tolerance: {}", id, currentCount, rings.size(), toleranceLevel());
@@ -617,7 +614,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
      */
     @Override
     public <N extends T> List<T> sample(int range, BitsStreamGenerator entropy, Predicate<T> excluded) {
-        return rings.get(entropy.nextInt(rings.size())).stream().collect(new ReservoirSampler<>(range, excluded));
+        return anyRing(entropy).stream().collect(new ReservoirSampler<>(range, excluded));
     }
 
     /**
@@ -631,7 +628,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     @Override
     public <N extends T> List<T> sample(int range, BitsStreamGenerator entropy, Digest exc) {
         Member excluded = exc == null ? null : getMember(exc);
-        return rings.get(entropy.nextInt(rings.size()))
+        return anyRing(entropy)
                     .stream()
                     .collect(new ReservoirSampler<T>(range, t -> t.equals(excluded)));
     }
@@ -806,10 +803,16 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
      * @return the indexed Ring<T>
      */
     private Ring<T> ring(int index) {
-        if (index < 0 || index >= rings.size()) {
+        try {
+            return rings.get(index);
+        } catch (IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("Not a valid ring #: " + index + " max: " + (rings.size() - 1));
         }
-        return rings.get(index);
+    }
+
+    private Ring<T> anyRing(BitsStreamGenerator entropy) {
+        var present = List.copyOf(rings); // there can be fewer the next moment
+        return present.get(entropy.nextInt(present.size()));
     }
 
     private Tracked<T> tracking(T m) {

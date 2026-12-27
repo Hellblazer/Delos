@@ -46,6 +46,12 @@ public class UnreadableMessageTest {
                                               (_, any) -> any, AgedMessageOrBuilder::getContent));
     }
 
+    @Test
+    public void whoseContentIsNotFound() {
+        othersAreDelivered(new MessageAdapter(_ -> true, UnreadableMessageTest::hash, _ -> List.of(), (_, any) -> any,
+                                              message -> read(message.getContent())));
+    }
+
     private static void othersAreDelivered(MessageAdapter adapter) {
         var delivered = new ArrayList<String>();
         var id = hash(ByteString.copyFromUtf8("id"));

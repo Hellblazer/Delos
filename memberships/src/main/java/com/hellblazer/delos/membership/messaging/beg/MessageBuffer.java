@@ -265,7 +265,8 @@ public class MessageBuffer {
             // Single message - verify inline (no parallelism overhead)
             verified = candidates.stream()
                 .filter(this::verifyAndTrack)
-                .map(s -> new Msg(adapter.source().apply(s.msg.getContent()), adapter.extractor().apply(s.msg), s.hash))
+                .map(this::toDeliver)
+                .filter(Objects::nonNull)
                 .toList();
         } else {
             // Multiple messages - verify in parallel with virtual threads
@@ -279,7 +280,8 @@ public class MessageBuffer {
                         try { return f.join(); } catch (Exception e) { return null; }
                     })
                     .filter(Objects::nonNull)
-                    .map(s -> new Msg(adapter.source().apply(s.msg.getContent()), adapter.extractor().apply(s.msg), s.hash))
+                    .map(this::toDeliver)
+                    .filter(Objects::nonNull)
                     .toList();
             }
         }
@@ -312,6 +314,16 @@ public class MessageBuffer {
             return false;
         }
         return true;
+    }
+
+    /** @return what the handlers get, or null if the message cannot be read. It is not kept then */
+    private Msg toDeliver(State s) {
+        var delivered = read(content -> new Msg(adapter.source().apply(content), adapter.extractor().apply(s.msg), s.hash),
+                             s.msg.getContent());
+        if (delivered == null) {
+            state.remove(s.hash, s);
+        }
+        return delivered;
     }
 
     /**
@@ -406,6 +418,9 @@ public class MessageBuffer {
     public AgedMessage send(ByteString msg, SigningMember member) {
         AgedMessage message = AgedMessage.newBuilder().setContent(adapter.wrapper().apply(member, msg)).build();
         var s = stateOf(message, memberId);
+        if (s == null) {
+            throw new IllegalArgumentException("The adapter cannot read what it has wrapped on: " + memberId);
+        }
         var hash = s.hash;
         state.put(hash, s);
         log.trace("Send message:{} on: {}", hash, member.getId());

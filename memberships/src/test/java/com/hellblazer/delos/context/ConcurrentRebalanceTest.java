@@ -7,12 +7,14 @@
  */
 package com.hellblazer.delos.context;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Entropy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -25,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /** Members come and go while the number of rings changes */
 public class ConcurrentRebalanceTest {
@@ -65,7 +67,7 @@ public class ConcurrentRebalanceTest {
     }
 
     @Test
-    public void successorsAreFoundWhileTheRingsChange() throws Exception {
+    public void readersSeeWholeRingsWhileTheirNumberChanges() throws Exception {
         var context = contextOf(60);
         var done = new AtomicBoolean();
         together(() -> {
@@ -78,7 +80,11 @@ public class ConcurrentRebalanceTest {
             }
         }, () -> {
             while (!done.get()) {
-                assertTrue(context.successors(members.getFirst()).size() > 0);
+                context.rings().forEach(ring -> {
+                    assertEquals(12, ring.stream().count(), "on ring: " + ring.getIndex());
+                    assertNotNull(ring.successor(members.getFirst()));
+                });
+                assertEquals(3, context.sample(3, Entropy.bitsStream(), (Digest) null).size());
             }
         });
     }

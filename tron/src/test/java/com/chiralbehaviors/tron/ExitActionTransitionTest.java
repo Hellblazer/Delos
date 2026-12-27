@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +57,28 @@ public class ExitActionTransitionTest {
         assertEquals(S.A, fsm.getCurrentState());
     }
 
+    /** The state it was to return to is still there to return to */
+    @Test
+    public void refusedPopCanBeRepeated() {
+        var transitions = new AtomicReference<Event>();
+        var refuse = new AtomicBoolean(true);
+        var fsm = Fsm.construct((Listener) event -> {
+            if (event.equals("exit D") && refuse.get()) {
+                transitions.get().finish();
+            }
+        }, Event.class, S.C, true);
+        transitions.set(fsm.getTransitions());
+        fsm.getTransitions().push();
+        assertEquals(S.D, fsm.getCurrentState());
+
+        assertThrows(IllegalStateException.class, () -> fsm.getTransitions().pop());
+        assertEquals(S.D, fsm.getCurrentState());
+        refuse.set(false);
+        fsm.getTransitions().pop();
+
+        assertEquals(S.C, fsm.getCurrentState());
+    }
+
     public enum S implements Event {
         A {
             @Override
@@ -82,7 +105,24 @@ public class ExitActionTransitionTest {
             public Event finish() {
                 return C;
             }
-        }, C
+        }, C {
+            @Override
+            public Event push() {
+                fsm().push(D);
+                return null;
+            }
+        }, D {
+            @Exit
+            public void leave() {
+                context().event("exit D");
+            }
+
+            @Override
+            public Event pop() {
+                fsm().pop();
+                return null;
+            }
+        }
     }
 
     public interface Event extends FsmExecutor<Listener, Event> {
@@ -91,6 +131,14 @@ public class ExitActionTransitionTest {
         }
 
         default Event go() {
+            throw fsm().invalidTransitionOn();
+        }
+
+        default Event pop() {
+            throw fsm().invalidTransitionOn();
+        }
+
+        default Event push() {
             throw fsm().invalidTransitionOn();
         }
     }

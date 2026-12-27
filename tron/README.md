@@ -10,7 +10,7 @@ A simple framework for creating Finite State Machines (FSMs) in Java using Enums
   stay in the present one.
 - **Context** is the application's own type. The states call it to get anything done.
 - **Entry and exit actions** are methods of a state, annotated with `@Entry` and `@Exit`. They have no parameter, or the
-  context.
+  context. An exit action cannot fire a transition of its own state machine.
 - **Push and pop** keep a stack of states: a transition can push another state, with a transition map of its own if
   wanted, and return to the first one later.
 
