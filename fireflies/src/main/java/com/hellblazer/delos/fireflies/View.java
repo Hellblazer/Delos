@@ -2732,7 +2732,7 @@ public class View {
      * <p>
      * One that has only just come in with this view, and asks again for the one before, has no such time unless it is
      * accused or given up on: joiners ask again soon, and one that stalls then would be dropped sooner than any other
-     * member. If it does not hear the answer either, it asks for this view later on.
+     * member. If it does not hear the answer either, it asks for this view later on, once a seed has told it of it.
      *
      * @param letIn - whether the member came in with this view and asks for the one before
      * @return whether it can go on as a member of this view
@@ -2762,17 +2762,15 @@ public class View {
                     return false;
                 }
             }
-            if (asking == null && letIn && !shunned.contains(id) && !member.isAccused()) {
-                takeBack(member, note);
-                return true;
+            if (asking != null || !letIn || shunned.contains(id) || member.isAccused()) {
+                if (asking == null || asking.late) {
+                    asking = new Rejoin(currentView(), currentRound());
+                    rejoining.put(id, asking);
+                    await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
+                }
+                asking.run = note.getRun();
+                asking.epoch = note.getEpoch();
             }
-            if (asking == null || asking.late) {
-                asking = new Rejoin(currentView(), currentRound());
-                rejoining.put(id, asking);
-                await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
-            }
-            asking.run = note.getRun();
-            asking.epoch = note.getEpoch();
         }
         takeBack(member, note);
         return true;
