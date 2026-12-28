@@ -300,3 +300,13 @@ recovery/ResumedFetch  FetchOffered      CatchUp
 recovery/ResumedFetch  FetchOld          CatchUp
 # Shows that a member stops asking in some runs
 recovery/ResumedFetch  FetchReach        NeverStops
+choam/LeftBehind  LeftOnlyLate      holds
+choam/LeftBehind  LeftOnlyLateLiar  holds
+choam/LeftBehind  LeftHeld          holds
+choam/LeftBehind  LeftHeldCrash     NotWhileHeld
+choam/LeftBehind  LeftSampleOnly    OnlyLaggards
+choam/LeftBehind  LeftOneCorrect    holds
+choam/LeftBehind  LeftComes         holds
+choam/LeftBehind  LeftComesLiar     holds
+choam/LeftBehind  LeftTakenBack     holds
+choam/LeftBehind  LeftReach         NeverTold
