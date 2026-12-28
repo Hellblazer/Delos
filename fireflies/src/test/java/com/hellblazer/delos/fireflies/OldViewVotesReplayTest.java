@@ -233,7 +233,7 @@ public class OldViewVotesReplayTest {
                                                                 .build();
             var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
             views.add(new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                               Parameters.newBuilder().build(), ALGO, null));
+                               Parameters.newBuilder().setQuietTime(Duration.ZERO).build(), ALGO, null));
         }
         all.addAll(views);
         for (var view : views) {

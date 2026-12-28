@@ -83,6 +83,7 @@ public class ViewAgreementTest {
     private final Map<Digest, VoteStore> stores = new HashMap<>();
     /** The tests count rounds */
     private Duration rebuttalTime = Duration.ZERO;
+    private Duration quietTime    = Duration.ZERO;
     private final Map<View, Router> routers = new HashMap<>();
     /** Of all views that are formed, or null for none */
     private FireflyMetrics metrics;
@@ -1157,8 +1158,7 @@ public class ViewAgreementTest {
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var itself = views.stream().filter(v -> v.getNode().getId().equals(successor.getId())).findFirst().orElseThrow();
-        var ttl = view.getContext().timeToLive();
-        return new Refusing(view, itself, successor, ring, ttl * ttl,
+        return new Refusing(view, itself, successor, ring, roundsToAnswer(view),
                             org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class));
     }
 
@@ -1184,7 +1184,6 @@ public class ViewAgreementTest {
         var views = formed(8, 0.1);
         var view = views.getFirst();
         var context = view.getContext();
-        var ttl = context.timeToLive();
         var before = view.currentView();
         // those next to it before and after
         var rings = java.util.stream.IntStream.range(0, context.getRingCount()).boxed().toList();
@@ -1203,7 +1202,7 @@ public class ViewAgreementTest {
         finish(views, views);
         assertNotEquals(before, view.currentView());
 
-        for (int i = 0; i < ttl * ttl; i++) {
+        for (int i = 0; i < roundsToAnswer(view); i++) {
             view.tick();
         }
         var still = asked.keySet().stream().filter(id -> ringTo.apply(id).isPresent()).toList();
@@ -1559,13 +1558,13 @@ public class ViewAgreementTest {
 
     /** The wait after a join is counted in rounds, of which one of a timer has several */
     @Test
-    public void theVoteFollowsAHundredRoundsAfterAJoin() {
+    public void theVoteFollowsTwentyRoundsAfterAJoin() {
         var views = formed(8, 0.1);
         var observer = observers(views).getFirst();
         observer.addJoin(joinOf(member(), observer).getNote());
         observer.viewManagement.initiateViewChange();
         assertFalse(observer.hasOngoingViewChange());
-        for (int i = 0; i < 99; i++) {
+        for (int i = 0; i < 19; i++) {
             observer.tick();
         }
         assertFalse(observer.hasOngoingViewChange());
@@ -2031,7 +2030,8 @@ public class ViewAgreementTest {
     }
 
     private static int roundsToAnswer(View view) {
-        return view.getContext().timeToLive() * view.getContext().timeToLive();
+        final var ttl = view.getContext().timeToLive();
+        return Math.min(ttl, 10) * ttl;
     }
 
     private static void tick(View view, int rounds) {
@@ -2141,7 +2141,7 @@ public class ViewAgreementTest {
         var observer = observers(views).getFirst();
         var joins = new ArrayList<Digest>();
         var rounds = roundsToVote(observer, i -> {
-            if (i % 90 == 0) {
+            if (i % 15 == 0) {
                 var note = joinOf(member(), observer).getNote();
                 assertTrue(observer.addJoin(note));
                 joins.add(new NoteWrapper(note, ALGO).getId());
@@ -2242,7 +2242,7 @@ public class ViewAgreementTest {
         others.forEach(v -> assertEquals(ids, v.getMissingVoters()));
     }
 
-    /** The 300 rounds come after the time to answer, however many rounds that took */
+    /** The 60 rounds come after the time to answer, however many rounds that took */
     @Test
     public void theRoundsCountFromTheEndOfTheTimeToAnswer() throws Exception {
         rebuttalTime = Duration.ofMillis(200);
@@ -2265,7 +2265,7 @@ public class ViewAgreementTest {
         }
         var rounds = observer.currentRound() - over;
         assertTrue(over > 300, "too few rounds for this test: " + over);
-        assertTrue(rounds >= 270 && rounds <= 330, rounds + " rounds since");
+        assertTrue(rounds >= 45 && rounds <= 90, rounds + " rounds since");
     }
 
     /** The next view has all its time again, whatever the vote for it has waited for */
@@ -2282,7 +2282,7 @@ public class ViewAgreementTest {
         var next = observers(views).contains(observer) ? observer : null;
         assertNotNull(next, "seeded so that it still votes");
         var rounds = roundsToVote(next, i -> {
-            if (i % 90 == 0) {
+            if (i % 15 == 0) {
                 assertTrue(next.addJoin(joinOf(member(), next).getNote()));
             }
         });
@@ -2304,7 +2304,7 @@ public class ViewAgreementTest {
         }
         observer.viewManagement.maybeViewChange();
         var rounds = roundsToVote(observer, i -> {
-            if (i % 90 == 0) {
+            if (i % 15 == 0) {
                 assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
             }
         });
@@ -2319,7 +2319,7 @@ public class ViewAgreementTest {
         var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
         giveUp(observer, others.get(0));
         var rounds = roundsToVote(observer, i -> {
-            if (i % 150 == 0) {
+            if (i % 30 == 0) {
                 giveUp(observer, others.get(1));
             }
         });
@@ -2336,7 +2336,7 @@ public class ViewAgreementTest {
         giveUp(observer, others.get(0));
         var accused = others.get(1);
         var rounds = roundsToVote(observer, i -> {
-            if (i % 90 == 0) {
+            if (i % 15 == 0) {
                 assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
                 giveUp(observer, others.get(0));
             }
@@ -2364,7 +2364,7 @@ public class ViewAgreementTest {
     /** As long as it may, and no longer */
     private static void assertWaited(View observer, long rounds) {
         var ttl = observer.getContext().timeToLive();
-        var most = 2 * ttl * ttl + 300;
+        var most = 2 * roundsToAnswer(observer) + 60;
         assertTrue(rounds >= most && rounds <= most + 2 * ttl, rounds + " rounds, not " + most);
     }
 
@@ -2402,9 +2402,8 @@ public class ViewAgreementTest {
                 }
                 Thread.sleep(attempt == 1 ? 40 : 1);
             }
-            var ttl = observer.getContext().timeToLive();
             assertTrue(System.nanoTime() - began >= 2 * rebuttalTime.toNanos(), "the time was cut short");
-            assertTrue(observer.currentRound() - round >= 2 * ttl * ttl, "the rounds were cut short");
+            assertTrue(observer.currentRound() - round >= 2 * roundsToAnswer(observer), "the rounds were cut short");
             assertEquals(attempt, observer.viewManagement.votedIn());
             observers.stream().filter(o -> o != observer).forEach(this::voteAgain);
         }
@@ -2513,6 +2512,128 @@ public class ViewAgreementTest {
         assertEquals(Set.of(), alone.getShunnedMembers());
     }
 
+    /** One is dead. Another one is given up on just before the end of all waiting, and may have its answer on the way */
+    @Test
+    public void whoeverWasGivenUpOnAMomentBeforeIsNotLeftOut() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
+        giveUp(observer, others.get(0));
+        var last = 2 * roundsToAnswer(observer) + 60 - 5;
+        var rounds = roundsToVote(observer, i -> {
+            if (i % 15 == 0) {
+                assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+            }
+            if (i == last) {
+                giveUp(observer, others.get(1));
+            }
+        });
+        assertWaited(observer, rounds);
+        assertEquals(Set.of(others.get(0).getId(), others.get(1).getId()), observer.getShunnedMembers());
+        assertEquals(List.of(others.get(0).getId().toDigeste()), voteOf(observer).getChange().getLeavesList());
+    }
+
+    /** There is nothing else to vote on, so the vote comes once the member has had its time, without anything new */
+    @Test
+    public void aVoteOnlyOnWhoWasJustGivenUpOnComesLater() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
+        var accused = others.get(1);
+        // Taken back and given up on again and again, until all waiting is over
+        for (int i = 0; i < 2 * roundsToAnswer(observer) + 100; i++) {
+            if (i % 30 == 0) {
+                accused.nextNote();
+                gossipNote(accused, observer);
+                giveUp(observer, accused);
+            }
+            observer.viewManagement.initiateViewChange();
+            assertNull(voteOf(observer), "left out after rounds: " + i % 30);
+            observer.tick();
+        }
+        observer.viewManagement.initiateViewChange();
+        for (int i = 0; i < 100 && voteOf(observer) == null; i++) {
+            observer.tick();
+        }
+        assertNotNull(voteOf(observer), "it does not vote");
+        assertEquals(List.of(accused.getId().toDigeste()), voteOf(observer).getChange().getLeavesList());
+    }
+
+    /** What it did is known for certain, so nothing it says would keep it */
+    @Test
+    public void whoeverIsShunnedForWhatItDidIsLeftOutAtOnce() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
+        giveUp(observer, others.get(0));
+        assertEquals(List.of(), observer.streamLeaving().toList());
+        assertFalse(observer.viewManagement.knowsOfChange());
+        assertEquals(40, observer.roundsUntilLeaving());
+        assertTrue(observer.shun(others.get(1).getId()).join());
+        assertEquals(List.of(others.get(1).getId()), observer.streamLeaving().toList());
+        tick(observer, 39);
+        assertEquals(1, observer.streamLeaving().count());
+        tick(observer, 1);
+        assertEquals(2, observer.streamLeaving().count());
+    }
+
+    /** The clock counts as well, as the rounds of a fast group are over soon */
+    @Test
+    public void whoeverWasGivenUpOnHasTheQuietTimeToo() throws Exception {
+        quietTime = Duration.ofMillis(300);
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var silent = views.stream().filter(v -> v != observer).findFirst().orElseThrow().getNode();
+        giveUp(observer, silent);
+        var began = System.nanoTime();
+        while (voteOf(observer) == null) {
+            assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(60), "it does not vote");
+            observer.viewManagement.initiateViewChange();
+            observer.tick();
+            Thread.sleep(1);
+        }
+        assertTrue(System.nanoTime() - began >= quietTime.toNanos(), "its time was cut short");
+        assertEquals(1, voteOf(observer).getChange().getLeavesCount());
+    }
+
+    /** All have given up on a member, and vote before they leave it out. It hears of the view that keeps it from them */
+    @Test
+    public void aMemberThatIsKeptHearsOfTheView() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var slow = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var id = slow.getNode().getId();
+        var before = slow.currentView();
+        var rest = views.stream().filter(v -> v != slow).toList();
+        var join = joinOf(member(), slow).getNote();
+        rest.forEach(v -> assertTrue(v.addJoin(join)));
+        rest.forEach(this::vote);
+        rest.forEach(v -> giveUp(v, slow.getNode()));
+        deliver(observers, rest);
+        finish(rest, rest);
+        assertEquals(9, onlyView(rest));
+        rest.forEach(v -> assertEquals(Set.of(id), v.getShunnedMembers()));
+
+        var one = rest.getFirst();
+        var said = SayWhat.newBuilder()
+                          .setView(before.toDigeste())
+                          .setNote(slow.getNode().getNote().getWrapped())
+                          .setRing(0)
+                          .setGossip(slow.commonDigests())
+                          .build();
+        var updates = one.new Service().rumors(said, id).getObservations().getUpdatesList();
+        updates.forEach(slow::add);
+        slow.tick();
+        assertEquals(9, onlyView(views));
+        rest.forEach(v -> gossipNote(slow.getNode(), v));
+        rest.forEach(v -> assertEquals(Set.of(), v.getShunnedMembers()));
+
+        // One that was shunned for what it did is told nothing
+        var other = rest.getLast();
+        assertTrue(other.shun(id).join());
+        assertThrows(StatusRuntimeException.class, () -> other.new Service().rumors(said, id));
+    }
+
     /** The view has just kept the member. This observer does not vote against it before its note can be here */
     @Test
     public void aMemberThatIsKeptHasTimeForItsNote() {
@@ -2531,7 +2652,7 @@ public class ViewAgreementTest {
         onlyView(views);
         assertEquals(Set.of(slow.getId()), alone.getShunnedMembers());
 
-        for (int i = 0; i < 199; i++) {
+        for (int i = 0; i < roundsToAnswer(alone) + 39; i++) {
             alone.viewManagement.initiateViewChange();
             assertEquals(-1, alone.viewManagement.votedIn());
             alone.tick();
@@ -3279,7 +3400,7 @@ public class ViewAgreementTest {
             var verifiers = apart ? keys : Verifiers.from(kerl);
             var store = new Kept();
             stores.put(member.getId(), store);
-            var parameters = Parameters.newBuilder().setRebuttalTime(rebuttalTime).build();
+            var parameters = Parameters.newBuilder().setRebuttalTime(rebuttalTime).setQuietTime(quietTime).build();
             views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 comms, ALGO, metrics, store)
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
