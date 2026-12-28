@@ -42,9 +42,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author hal.hildebrand
@@ -114,6 +112,30 @@ public class TestKerlService {
         keyState = service.getKeyState(i.getCoordinates());
         assertNotNull(keyState);
         assertEquals(kel.getKeyState(i.getIdentifier()), keyState);
+    }
+
+    /** The client gives null for an empty answer */
+    @Test
+    public void whatIsNotThereIsNotAFailure() throws Exception {
+        var known = new StereotomyImpl(ks, kel, secureRandom).newIdentifier().getCoordinates();
+        var unknown = new StereotomyImpl(ks, new MemKERL(DigestAlgorithm.DEFAULT), secureRandom).newIdentifier()
+                                                                                                .getCoordinates();
+        var service = new KERLAdapter(setup(DigestAlgorithm.DEFAULT.getLast().prefix("foo")), DigestAlgorithm.DEFAULT);
+
+        assertNotNull(service.getKeyEvent(known));
+        for (var coordinates : List.of(known, unknown)) {
+            assertTrue(service.getValidations(coordinates).isEmpty());
+            assertTrue(service.getAttachment(coordinates).seals().isEmpty());
+            assertTrue(service.getAttachment(coordinates).endorsements().isEmpty());
+        }
+        assertNull(service.getKeyEvent(unknown));
+        assertNull(service.getKeyState(unknown));
+        assertNull(service.getKeyState(unknown.getIdentifier()));
+        assertNull(service.getKeyStateWithAttachments(unknown));
+        assertNull(service.getKeyStateWithEndorsementsAndValidations(unknown));
+        assertTrue(service.kerl(unknown.getIdentifier()).isEmpty());
+        assertNotNull(service.getKeyStateWithAttachments(known));
+        assertNotNull(service.getKeyStateWithEndorsementsAndValidations(known));
     }
 
     /** Else whoever made the event takes it for one that may be appended, and tries it again for good */

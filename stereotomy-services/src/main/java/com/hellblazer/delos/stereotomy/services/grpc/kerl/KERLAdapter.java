@@ -94,7 +94,9 @@ public class KERLAdapter implements KERL.AppendKERL {
     public Attachment getAttachment(EventCoordinates coordinates) {
         com.hellblazer.delos.stereotomy.event.proto.Attachment attachment = kerl.getAttachment(
         coordinates.toEventCoords());
-        return Attachment.of(attachment);
+        // a client gives null for an empty answer
+        return Attachment.of(attachment == null ? com.hellblazer.delos.stereotomy.event.proto.Attachment.getDefaultInstance()
+                                                : attachment);
     }
 
     @Override
@@ -105,7 +107,7 @@ public class KERLAdapter implements KERL.AppendKERL {
     @Override
     public KeyEvent getKeyEvent(EventCoordinates coordinates) {
         KeyEvent_ event = kerl.getKeyEvent(coordinates.toEventCoords());
-        return ProtobufEventFactory.from(event);
+        return event == null ? null : ProtobufEventFactory.from(event);
     }
 
     @Override
@@ -132,6 +134,9 @@ public class KERLAdapter implements KERL.AppendKERL {
     @Override
     public Map<EventCoordinates, JohnHancock> getValidations(EventCoordinates coordinates) {
         Validations v = kerl.getValidations(coordinates.toEventCoords());
+        if (v == null) {
+            return Collections.emptyMap();
+        }
         return v.getValidationsList()
                 .stream()
                 .collect(Collectors.toMap(val -> EventCoordinates.from(val.getValidator()),
