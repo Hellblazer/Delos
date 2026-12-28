@@ -1189,7 +1189,11 @@ public class View {
         // Capture InstallResult from inside lock for post-lock completion
         var installResult = new AtomicReference<ViewManagement.InstallResult>();
         viewChange(() -> recovering(() -> {
-            removeTimer(View.FINALIZE_VIEW_CHANGE);
+            // The votes may have counted before it was time. Left to itself it would look for votes on the next view
+            final var counting = timers.remove(FINALIZE_VIEW_CHANGE);
+            if (counting != null) {
+                counting.cancel();
+            }
             var won = votes.won();
             while (won == null && confirm()) {
                 won = votes.won();

@@ -244,6 +244,31 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(views));
     }
 
+    /** The timer for the votes on a view ends with them, or it would look for votes on the next one, that nobody casts */
+    @Test
+    public void nobodyIsMissedAfterTheVotesHaveCounted() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        views.forEach(this::vote);
+        views.forEach(v -> assertTrue(v.hasOngoingViewChange()));
+        pass(o, o);
+        o.forEach(View::tick);
+        pass(o, views);
+        views.forEach(View::tick);
+        assertEquals(9, onlyView(views));
+
+        for (int i = 0; i < 300; i++) {
+            views.forEach(v -> {
+                v.tick();
+                assertFalse(v.hasOngoingViewChange(), "counts votes that nobody casts");
+            });
+        }
+        views.forEach(v -> assertEquals(Set.of(), v.getMissingVoters()));
+        assertEquals(9, onlyView(views));
+    }
+
     /** The vote that is missing may decide it, and has as long to come as before */
     @Test
     public void votesThatDifferWaitForTheTimer() {
