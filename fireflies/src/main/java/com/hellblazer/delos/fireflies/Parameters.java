@@ -56,7 +56,7 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
          */
         private int      maximumTxfr            = 1024;
         /**
-         * Maximum pending joins
+         * Maximum pending joins. The first member of a group needs as many as the bias of its context
          */
         private int      maxPending             = 200;
         /**
