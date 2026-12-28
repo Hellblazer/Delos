@@ -711,6 +711,38 @@ public class CheckpointRestoreTest {
         }
     }
 
+    /** A trigger is told the names of its table and schema once, when it is made, and those can change after it */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table s.t rename to s.u", "alter table s.t add column c int",
+                             "alter table s.t alter column n varchar", "alter table s.t drop column n",
+                             "alter schema s rename to z" })
+    public void aTriggerIsToldTheNamesOfItsTable(String change) throws Exception {
+        var into = change.contains("rename to s.u") ? "s.u" : change.contains("rename to z") ? "z.t" : "s.t";
+        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)",
+                                    "create table s.t(id int primary key, n int)",
+                                    "create trigger s.g after insert on s.t for each row call '%s'".formatted(
+                                    SaysNames.class.getName()), "insert into s.t(id) values (1)", change),
+                            List.of("insert into %s(id) values (2)".formatted(into)));
+    }
+
+    public static class SaysNames implements org.h2.api.Trigger {
+        private String names;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) {
+            names = "%s %s %s %s %s".formatted(schema, trigger, table, before, type);
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
+            try (var insert = connection.prepareStatement("insert into told values (?)")) {
+                insert.setString(1, names);
+                insert.execute();
+            }
+        }
+    }
+
     /**
      * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
      * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may

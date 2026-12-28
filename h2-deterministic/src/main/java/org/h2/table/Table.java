@@ -128,6 +128,9 @@ public abstract class Table extends SchemaObject {
                 constraint.rebuild();
             }
         }
+        if (triggers != null) {
+            triggers.forEach(TriggerObject::initAgain); // Delos
+        }
     }
 
     public boolean isView() {
