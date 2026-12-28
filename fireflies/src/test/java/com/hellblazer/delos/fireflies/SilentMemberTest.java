@@ -143,7 +143,8 @@ public class SilentMemberTest {
         parameters.setCallTimeout(Duration.ofSeconds(3));
         start(4, Duration.ofMillis(10));
         var last = views.getLast();
-        var epoch = last.getNode().getEpoch();
+        // It has joined a moment before it makes its note for the view, both under the lock
+        var epoch = last.stable(() -> last.getNode().getEpoch());
         var replaced = closed.get();
         silent.set(true);
         Thread.sleep(1_000);
