@@ -2943,12 +2943,10 @@ public class View {
         }
     }
 
-    /** @return whether the member said this, and not that it has no such view */
+    /** @return whether the view of the member said this. The limits and the keys of its process say nothing of its view */
     private static boolean isAnswer(StatusRuntimeException e) {
-        return switch (e.getStatus().getCode()) {
-            case PERMISSION_DENIED, FAILED_PRECONDITION, UNAUTHENTICATED, RESOURCE_EXHAUSTED -> true;
-            default -> false;
-        };
+        final var code = e.getStatus().getCode();
+        return code == Status.Code.PERMISSION_DENIED || code == Status.Code.FAILED_PRECONDITION;
     }
 
     void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {

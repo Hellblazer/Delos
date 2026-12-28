@@ -1128,6 +1128,23 @@ public class ViewAgreementTest {
         assertFalse(r.view.getShunnedMembers().contains(r.successor.getId()), "it can still rebut");
     }
 
+    /** The process of a stopped view goes on with its limits and its keys. They do not give it more time */
+    @Test
+    public void theProcessOfAMemberWithoutAViewDoesNotSpeakForIt() {
+        for (var status : List.of(io.grpc.Status.RESOURCE_EXHAUSTED, io.grpc.Status.UNAUTHENTICATED,
+                                  io.grpc.Status.CANCELLED)) {
+            var r = refusing();
+            for (int i = 0; i < r.rounds; i++) {
+                r.say(NO_VIEW);
+                r.say(status.asRuntimeException());
+                r.view.tick();
+            }
+            assertFalse(r.successor.isAccused(), "too early: " + status.getCode());
+            r.say(NO_VIEW);
+            assertTrue(r.successor.isAccused(), status.getCode().name());
+        }
+    }
+
     /** The rounds of a fast group are over before the member can have bound its services again */
     @Test
     public void aMemberWithoutAViewHasTheTimeToRebutAsWell() throws Exception {
