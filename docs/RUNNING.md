@@ -36,8 +36,9 @@ What to know before:
 - **Members.** A group of `3f+1` members bears `f` that fail or lie: 4 bear one, 7 bear two.
 - **Founders.** The members that make the first block are named in the configuration of each of them, with the same
   settings and the same data ([ADR-0020](adr/0020-named-founders.md)).
-  There have to be more of them than the tolerance of the context, or nobody else can join: a member believes only what
-  more members say than can be faulty, and at first the founders alone have the chain. The tolerance follows from the
+  There have to be more of them than the tolerance of the context, or nobody can join later: a member believes only what
+  more members say than can be faulty, and at first the founders alone have the chain. Only members that are there from
+  the start, before the second checkpoint, can do without. The tolerance follows from the
   bias, the byzantine probability and the number of members, and CHOAM uses the context of the Fireflies view. For 100
   members and a probability of 0.1 it is 4, so four founders are too few.
 - **Many members that join at once.** A member keeps up to `maxPending` of them waiting (Fireflies `Parameters`, 200
