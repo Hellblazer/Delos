@@ -946,7 +946,7 @@ public class Ethereal {
     private boolean give(int epoch, OrderedEpoch ordered, List<PreUnit_s> units, boolean own) {
         giving.lock();
         try {
-            return stopped || takeAll(epoch, ordered, units, own);
+            return !stopped && takeAll(epoch, ordered, units, own);
         } finally {
             giving.unlock();
         }

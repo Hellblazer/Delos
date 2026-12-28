@@ -310,6 +310,17 @@ public class EpochDealingsTest {
         node.processor().updateFrom(carrying(node.config, 5, dealings(node.members, 5, node.f() + 2)));
         assertEquals(List.of(0), told);
         assertEquals(List.of(0), node.opened);
+
+        // While it is halted it still learns that later ones are lost as well
+        var order = Ethereal.class.getDeclaredField("order");
+        order.setAccessible(true);
+        // of f+1 members the newest seen is of epoch 4 or later with four members, and of 3 or later with seven
+        assertEquals(size == 4 ? 2 : 1, ((EpochOrder) order.get(node.ethereal)).firstWanted());
+        node.processor()
+            .updateFrom(carrying(node.config, 6,
+                                 dealings(node.members, 6, IntStream.rangeClosed(1, node.f() + 1).toArray())));
+        assertEquals(4, ((EpochOrder) order.get(node.ethereal)).firstWanted());
+        assertEquals(List.of(0), told);
     }
 
     /** Peers two epochs on still hold the one this member is in, so it can still be had */

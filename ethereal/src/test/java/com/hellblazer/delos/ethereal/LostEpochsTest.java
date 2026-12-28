@@ -233,13 +233,13 @@ public class LostEpochsTest {
                 if (what != null) {
                     if (what.getUnits()) {
                         asked.merge(i, 1, Integer::sum);
-                        now += i == 1 ? LostEpochs.TIME / 2 : 1_000; // still in time
+                        now += i == 2 ? LostEpochs.TIME / 2 : 1_000; // still in time
                     }
                     honest(i, what);
                 }
             }
         }
-        assertTrue(asked.getOrDefault(1, 0) <= 1, "asked: " + asked);
+        assertTrue(asked.getOrDefault(2, 0) <= 1, "asked: " + asked);
     }
 
     @Test
