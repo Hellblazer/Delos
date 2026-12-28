@@ -216,6 +216,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
                 if (!holds(block)) {
                     discard(block.height());
                     store(block.height(), state, made);
+                    log.info("Stored the state of a checkpoint that others made: {} height: {} on: {}", block.hash,
+                             block.height(), member);
                 }
             }
             return true;

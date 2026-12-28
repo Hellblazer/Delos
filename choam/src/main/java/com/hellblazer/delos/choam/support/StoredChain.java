@@ -145,6 +145,7 @@ public class StoredChain {
             var state = stored(c);
             if (state != null) {
                 checkpointManager.cacheCheckpoint(c.height(), state);
+                store.removeCheckpointsBefore(c.height()); // each is the whole state, and nothing starts from them
                 break;
             }
         }

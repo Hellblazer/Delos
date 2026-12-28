@@ -61,6 +61,7 @@ public class HeldCheckpointTest {
     private BlockDispatcher       dispatcher;
     private Error                 failure;
     private int                   files;
+    private final List<String>    order = new ArrayList<>(); // what is asked of the state machine
     private Parameters            params;
     private String                here = "";  // the state of this member, null if it cannot be written
     private MVStore               mvStore;
@@ -97,14 +98,26 @@ public class HeldCheckpointTest {
                                                    .setContext(new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(),
                                                                                    0.2, members, 3))
                                                    .setMember((SigningMember) members.getFirst())
-                                                   .setCheckpointer(_ -> {
+                                                   .setCheckpointer(height -> {
                                                        written++;
+                                                       order.add("write " + height);
                                                        if (failure != null) {
                                                            throw failure;
                                                        }
                                                        return here == null ? null : file(here);
                                                    })
-                                                   .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                   .setProcessor(new TransactionExecutor() {
+                                                       @Override
+                                                       public void beginBlock(ULong height, Digest hash) {
+                                                           order.add("begin " + height);
+                                                       }
+
+                                                       @Override
+                                                       @SuppressWarnings("rawtypes")
+                                                       public void execute(int index, Digest hash, Transaction tx,
+                                                                           CompletableFuture onComplete) {
+                                                       }
+                                                   })
                                                    .setRestorer(RuntimeParameters.NOOP_RESTORER)
                                                    .build());
         chainState = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100);
@@ -130,6 +143,31 @@ public class HeldCheckpointTest {
         assertGone(2, 4);
         assertEquals(List.of("restore 11", "end 12", "end 13"), startedAgain());
         assertNotNull(checkpoints.getCheckpointState(last.height()), "it can give the state to a member that joins");
+    }
+
+    /** The first thing a state machine does in a block can change its state */
+    @Test
+    public void theStateIsWrittenBeforeTheBlockBegins() {
+        accept("one");                         // 1
+        chain.userBlocks(3).viewChange();      // 2, 3, 4 and view 5
+        accept("two");                         // 6
+
+        assertEquals(List.of("write 0", "begin 1", "write 5", "begin 6"), order);
+    }
+
+    /** Each is the whole state. A member that is started again often must not gather them */
+    @Test
+    public void aStartLeavesTheLastState() {
+        accept("one");                         // 1
+        chain.userBlocks(3).viewChange();      // 2, 3, 4 and view 5
+        checkpoints = new CheckpointManagerImpl(store, params);
+        checkpoints.updateCheckpoint(hashed(1));
+        accept("two");                         // 6
+        assertEquals(Set.of(ULong.valueOf(1), ULong.valueOf(6)), states());
+
+        startedAgain();
+
+        assertEquals(Set.of(ULong.valueOf(6)), states());
     }
 
     @Test
@@ -289,6 +327,10 @@ public class HeldCheckpointTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private HashedCertifiedBlock hashed(int height) {
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, store.getCertifiedBlock(ULong.valueOf(height)));
     }
 
     private boolean has(int height) {

@@ -6,6 +6,7 @@
 package com.hellblazer.delos.state;
 
 import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +33,27 @@ public class RestartFromStoreTest {
 
     @TempDir
     private File directory;
+
+    /** Whoever executes the same blocks has the same database, and writes the same state of it */
+    @AfterEach
+    public void allHadTheStatesOfTheCheckpoints() {
+        var logs = new File("target/restart-from-store").listFiles((_, n) -> n.startsWith(directory.getName()));
+        for (var log : logs == null ? new File[0] : logs) {
+            assertFalse(contains(log.toPath(), "The state here is not that of checkpoint"), "see: " + log);
+        }
+    }
+
+    /** One of the five has no seat in each view, and gets the checkpoint block from the others */
+    @Test
+    public void aMemberWithoutASeatStoresTheStateOfACheckpoint() throws Exception {
+        try (var committee = committee(true, "seats", 5)) {
+            run(committee, 5);
+            assertEquals("loading", committee.ask("load 5000"));
+            var log = new File("target/restart-from-store", directory.getName() + "-seats.log").toPath();
+            assertTrue(Utils.waitForCondition(120_000, 200, () -> contains(log, "a checkpoint that others made")),
+                       "heights: " + heights(committee));
+        }
+    }
 
     @ParameterizedTest(name = "killed: {0}, may form a genesis: {1}")
     @CsvSource({ "false, true", "false, false", "true, true", "true, false" })
