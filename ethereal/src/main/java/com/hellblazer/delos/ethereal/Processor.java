@@ -71,12 +71,22 @@ public interface Processor {
      */
     Update update(Update update);
 
+    /** As {@link #update(Update)}, over a connection that this member made to the partner */
+    default Update update(Update update, Digest partner) {
+        return update(update);
+    }
+
     /**
      * Final phase; update the commit, prevote and unit state from the supplied update
      *
      * @param update - the Update from our partner
      */
     void updateFrom(Update update);
+
+    /** As {@link #updateFrom(Update)}, from the partner itself */
+    default void updateFrom(Update update, Digest partner) {
+        updateFrom(update);
+    }
 
     /** Have what this member has said so far outlast it. Nothing that {@link #whenNews} told may leave before this */
     default void sync() {

@@ -404,13 +404,23 @@ public class Ethereal {
 
             @Override
             public Update update(Update update) {
-                return unlessStopped(() -> open.update(update), Update.getDefaultInstance());
+                return update(update, null);
+            }
+
+            @Override
+            public Update update(Update update, Digest partner) {
+                return unlessStopped(() -> open.update(update, partner), Update.getDefaultInstance());
             }
 
             @Override
             public void updateFrom(Update update) {
+                updateFrom(update, null);
+            }
+
+            @Override
+            public void updateFrom(Update update, Digest partner) {
                 unlessStopped(() -> {
-                    open.updateFrom(update);
+                    open.updateFrom(update, partner);
                     return null;
                 }, null);
             }
@@ -525,6 +535,11 @@ public class Ethereal {
 
             @Override
             public Update update(Update update) {
+                return update(update, null);
+            }
+
+            @Override
+            public Update update(Update update, Digest partner) {
                 final var builder = Update.newBuilder();
                 if (isSilent()) {
                     return builder.build();
@@ -533,7 +548,7 @@ public class Ethereal {
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing);
+                        epoch.adder().updateFrom(missing, seatOf(partner));
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
@@ -544,17 +559,27 @@ public class Ethereal {
 
             @Override
             public void updateFrom(Update update) {
+                updateFrom(update, null);
+            }
+
+            @Override
+            public void updateFrom(Update update, Digest partner) {
                 if (isSilent()) {
                     return;
                 }
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing);
+                        epoch.adder().updateFrom(missing, seatOf(partner));
                     }
                 });
             }
         };
+    }
+
+    /** @return the partner's index in the committee, or -1 if it is unknown or its connection does not prove who it is */
+    private short seatOf(Digest partner) {
+        return partner == null ? -1 : config.seats().getOrDefault(partner, (short) -1);
     }
 
     /** Whether this has nothing to say or hear: it has not caught up with its log yet, or has been stopped */

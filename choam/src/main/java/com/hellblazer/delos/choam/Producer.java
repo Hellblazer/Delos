@@ -190,6 +190,14 @@ public class Producer {
             }
         };
 
+        final var identity = params().communications().getClientIdentityProvider();
+        if (pid != null && identity != null && identity.isProven()) {
+            // Not those without a consensus key, whose votes do not count
+            final var seats = new HashMap<Digest, Short>();
+            view.membership().forEach(m -> seats.put(m.getId(), view.roster().get(m.getId())));
+            config.setSeats(seats);
+        }
+
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         final var etherealConfig = config.build();
         var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,

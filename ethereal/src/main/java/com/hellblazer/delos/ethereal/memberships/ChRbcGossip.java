@@ -432,7 +432,7 @@ public class ChRbcGossip {
             return;
         }
         try {
-            var u = processor.update(update);
+            var u = processor.update(update, link.getMember().getId());
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
                 link.update(ContextUpdate.newBuilder().setUpdate(u).build());
@@ -487,7 +487,7 @@ public class ChRbcGossip {
         public void update(ContextUpdate request, Digest from) {
             log.trace("gossip update with {} on: {}", from, member.getId());
             try {
-                processor.updateFrom(request.getUpdate());
+                processor.updateFrom(request.getUpdate(), from);
             } catch (IllegalStateException e) {
                 // CRITICAL (Delos-sxh3): Equivocation detected by Adder
                 // Log and continue gracefully - do not disrupt RPC or gossip service

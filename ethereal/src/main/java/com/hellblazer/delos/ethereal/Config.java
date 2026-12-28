@@ -8,6 +8,7 @@
 package com.hellblazer.delos.ethereal;
 
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
@@ -18,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -85,6 +87,8 @@ import java.util.Objects;
  * @param gossipCallTimeoutMs How long a gossip call to another member may take (100-300000ms, default 10000ms)
  * @param slowestPaceMs   See {@link Builder#setSlowestPace}
  * @param fastestPaceMs   See {@link Builder#setFastestPace}
+ * @param seats           See {@link Builder#setSeats}
+ * @param passOnAfterMs   See {@link Builder#setPassOnAfter}
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -93,7 +97,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
-                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs, long fastestPaceMs) {
+                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs, long fastestPaceMs,
+                     Map<Digest, Short> seats, long passOnAfterMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -178,6 +183,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
         private long                   slowestPaceMs                = 1_000L;  // Default 1000ms
         private long                   fastestPaceMs                = 10L;     // Default 10ms
+        private Map<Digest, Short>     seats                        = Map.of();
+        private long                   passOnAfterMs                = 250L;    // Default 250ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -271,7 +278,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
-                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs);
+                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs, seats, passOnAfterMs);
         }
 
         @Override
@@ -402,6 +409,38 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException("Not zero, and less than a millisecond: " + fastestPace);
             }
             this.fastestPaceMs = fastestPace.toMillis();
+            return this;
+        }
+
+        public Map<Digest, Short> getSeats() {
+            return seats;
+        }
+
+        /**
+         * The index of each member that may vote, if the connections prove who the other is. A vote that comes from the member
+         * that cast it then counts without a check of its signature, which is made before the vote is passed on. Without
+         * these, the default, each signature is checked before the vote counts.
+         */
+        public Builder setSeats(Map<Digest, Short> seats) {
+            this.seats = Map.copyOf(seats);
+            return this;
+        }
+
+        public Duration getPassOnAfter() {
+            return Duration.ofMillis(passOnAfterMs);
+        }
+
+        /**
+         * How long a vote that came from its own member is held before it is passed on to others that lack it. The default is
+         * 250 milliseconds. Its member sends it to all, so most have it by then, and its signature is never checked. A few
+         * times what a message takes between the members is enough. Two members without a connection between them get each
+         * other's votes this much later.
+         */
+        public Builder setPassOnAfter(Duration passOnAfter) {
+            if (passOnAfter.isNegative() || passOnAfter.toMillis() > 10_000) {
+                throw new IllegalArgumentException("passOnAfter must be between 0 and 10s: " + passOnAfter);
+            }
+            this.passOnAfterMs = passOnAfter.toMillis();
             return this;
         }
 
