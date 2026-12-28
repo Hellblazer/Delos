@@ -16,4 +16,12 @@ public interface ClientIdentity {
 
     Digest getFrom();
 
+    /**
+     * Whether the connection proves who the other is, also to one that makes it: what comes over it from a member was then
+     * said by this member, signed or not
+     */
+    default boolean isProven() {
+        return false;
+    }
+
 }

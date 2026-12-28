@@ -12,7 +12,6 @@ import com.hellblazer.delos.choam.proto.Assemblies;
 import com.hellblazer.delos.choam.proto.SignedJoin;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
-import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -58,6 +57,27 @@ public class TxDataSourceTest {
         assertFalse(ds.hasData());
     }
 
+    /** The next epoch or committee has room for what is refused, and comes only if members go on */
+    @Test
+    public void whatIsRefusedIsAReasonToGoOn() throws Exception {
+        var ds = new TxDataSource(mock(Member.class), 2, null, 1024, Duration.ofMillis(1), 100);
+        var told = new AtomicInteger();
+        ds.whenFilled(told::incrementAndGet);
+        ds.lastEpoch();
+        ds.getData();
+        ds.getData();
+        assertFalse(ds.hasData());
+
+        assertFalse(ds.offer(Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build()));
+        assertEquals(1, told.get());
+        assertTrue(ds.hasData());
+        assertEquals(List.of(), take(ds));
+        assertTrue(ds.hasData(), "nothing waits, and the one who submitted it is not served yet");
+
+        ds.reset();
+        assertFalse(ds.hasData());
+    }
+
     /** What a member that rests goes by: whether there is something to say, and that it is told when there is */
     @Test
     public void tellsWhenThereIsSomethingToSay() {
@@ -77,7 +97,7 @@ public class TxDataSourceTest {
         assertTrue(ds.offer(txn));
         ds.getData();
         assertFalse(ds.hasData());
-        assertTrue(ds.offer(Validate.newBuilder().setHash(DigestAlgorithm.DEFAULT.getLast().toDigeste()).build()));
+        assertTrue(ds.offer(Assemblies.getDefaultInstance()));
         ds.getData();
         assertTrue(ds.offer(Assemblies.getDefaultInstance()));
         ds.getData();
@@ -166,28 +186,21 @@ public class TxDataSourceTest {
     }
 
     @Test
-    public void unitIsWithinTheLimitHoweverManyValidationsWait() throws Exception {
+    public void unitIsWithinTheLimitHoweverManyAssembliesWait() throws Exception {
         var batch = 1024;
         var ds = dataSource(100, 10, batch);
-        var validation = Validate.newBuilder()
-                                 .setHash(DigestAlgorithm.DEFAULT.digest("block").toDigeste())
-                                 .build();
         var assembly = Assemblies.newBuilder().addJoins(SignedJoin.newBuilder().setMember(
         DigestAlgorithm.DEFAULT.digest("member").toDigeste())).build();
         for (int i = 0; i < 10_000; i++) {
-            ds.offer(validation);
             ds.offer(assembly);
         }
-        var validations = 0;
         var assemblies = 0;
         for (int i = 0; i < 20; i++) {
             var data = ds.getData();
             assertTrue(data.size() < TxDataSource.maxUnitSize(batch) - 16 * 1024, "too large: " + data.size());
             var unit = UnitData.parseFrom(data);
-            validations += unit.getValidationsCount();
             assemblies += unit.getAssembliesCount();
         }
-        assertEquals(10_000, validations);
         assertEquals(10_000, assemblies);
     }
 

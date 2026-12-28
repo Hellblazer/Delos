@@ -16,6 +16,14 @@ service TransactionSubmission {
   rpc submit (Transaction) returns (SubmitResult) {}
 }
 
+/* Between the members of a committee: their signatures on the blocks they make */
+service BlockCertifier {
+  /* the sender's own, each sent once it has made the block */
+  rpc certify (Validations) returns (google.protobuf.Empty) {}
+  /* all the receiver has on blocks for which the sender lacks a majority */
+  rpc lacking (Uncertified) returns (Validations) {}
+}
+
 service Terminal {
   /* reconfiguration */
   rpc join (SignedViewMember) returns (google.protobuf.Empty) {}
@@ -119,7 +127,7 @@ message Transaction {
 }
 
 message UnitData {
-  repeated Validate validations = 1;
+  reserved 1;
   repeated Transaction transactions = 2;
   repeated Assemblies assemblies = 3;
 }
@@ -212,6 +220,14 @@ message Validate {
 
 message Validations {
   repeated Validate validations = 1;
+}
+
+message Uncertified {
+  message Made {
+    crypto.Digeste hash = 1;
+    uint64 height = 2;
+  }
+  repeated Made blocks = 1;
 }
 
 message Synchronize {

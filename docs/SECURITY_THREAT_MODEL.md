@@ -66,6 +66,9 @@ and [ADR-0021](adr/0021-ethereal-vote-with-member-values.md).
 
 A block counts with the signatures of a quorum of its committee.
 
+**Votes**: a consensus vote that comes over MTLS from the member that cast it counts before its signature is checked, and
+is passed on only after. See [ADR-0024](adr/0024-direct-votes-count-unchecked.md), also for the limit of this.
+
 **Transaction authentication**: a committee member takes a transaction only from the member that is its source, and only
 with that member's valid signature. It withholds its Ethereal prevote from a unit of another committee member that holds
 a transaction without a valid signature of its source, so with fewer than n/3 Byzantine members no such transaction

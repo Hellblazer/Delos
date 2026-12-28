@@ -35,6 +35,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,7 +61,6 @@ public class Producer {
      */
     static final         int                          MAX_BLOCK_BYTES    = 3 * 1024 * 1024;
     private static final int                          MAX_PENDING_BLOCKS = 10000;  // Max pending block entries (legacy)
-    private static final int                          MAX_PENDING_VALIDATIONS = 100000;  // Max orphan validations (legacy)
     private final ScheduledExecutorService scheduler;
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
     private final        com.hellblazer.delos.choam.consensus.ConsensusOracle consensusOracle;
@@ -68,7 +68,6 @@ public class Producer {
     private final        BooleanSupplier              isBehind;
     private final        TxDataSource                 ds;
     private              Map<Digest, PendingBlock>    pending;  // Either EvictingPendingStore or legacy map
-    private              Map<Digest, List<Validate>>  pendingValidations;  // Either EvictingPendingStore or legacy map
     private final        AtomicReference<HashedBlock> previousBlock      = new AtomicReference<>();
     private final        AtomicBoolean                started            = new AtomicBoolean(false);
     private final        AtomicBoolean                stopped            = new AtomicBoolean(false);
@@ -90,8 +89,8 @@ public class Producer {
     private final        Object                       replay             = new Object();
     private              boolean                      replaying; // guarded by replay
     private final        Set<Digest>                  ordered            = ConcurrentHashMap.newKeySet();
-    private              Set<Digest>                  orphans            = new HashSet<>(); // of this epoch
-    private              Set<Digest>                  formerOrphans      = new HashSet<>(); // of the one before
+    private final        BlockSignatures              signatures;
+    private final        Made                         exchanged = new Made();
 
     public Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock,
                     HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
@@ -133,24 +132,15 @@ public class Producer {
             var maxPendingBlocks = producerParams.maxPendingBlocks() > 0
                 ? producerParams.maxPendingBlocks()
                 : MAX_PENDING_BLOCKS;
-            var maxPendingValidations = producerParams.maxPendingValidations() > 0
-                ? producerParams.maxPendingValidations()
-                : MAX_PENDING_VALIDATIONS;
 
             pending = new EvictingPendingStore<PendingBlock>(maxPendingBlocks, (key, value) -> {
                 log.debug("Evicted pending block: {} height: {} on: {}", key, value.block.height(),
                          params.member().getId());
             });
-            pendingValidations = new EvictingPendingStore<List<Validate>>(maxPendingValidations, (key, value) -> {
-                log.debug("Evicted {} orphan validations for block: {} on: {}", value.size(), key,
-                         params.member().getId());
-            });
-            log.info("Queue eviction enabled - max blocks: {}, max validations: {} on: {}",
-                    maxPendingBlocks, maxPendingValidations, params.member().getId());
+            log.info("Queue eviction enabled - max blocks: {} on: {}", maxPendingBlocks, params.member().getId());
         } else {
             // Legacy unbounded maps (vulnerable to DoS)
             pending = new ConcurrentSkipListMap<>();
-            pendingValidations = new ConcurrentSkipListMap<>();
             log.debug("Using legacy unbounded queues (queue eviction disabled) on: {}", params.member().getId());
         }
         final Builder ep = producerParams.ethereal().clone();
@@ -200,6 +190,14 @@ public class Producer {
             }
         };
 
+        final var identity = params().communications().getClientIdentityProvider();
+        if (pid != null && identity != null && identity.isProven()) {
+            // Not those without a consensus key, whose votes do not count
+            final var seats = new HashMap<Digest, Short>();
+            view.membership().forEach(m -> seats.put(m.getId(), view.roster().get(m.getId())));
+            config.setSeats(seats);
+        }
+
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         final var etherealConfig = config.build();
         var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,
@@ -217,6 +215,8 @@ public class Producer {
         this.consensusOracle = new com.hellblazer.delos.choam.consensus.EtherealConsensusOracle(ethereal, gossip);
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());
+
+        this.signatures = new BlockSignatures(view, scheduler, producerParams.maxPendingValidations(), exchanged);
 
         // Told by consensus, which holds its locks and must not wait for this member to stop
         journal.onFailure(e -> Threads.start(scheduler, Utils.wrapped(() -> {
@@ -287,6 +287,7 @@ public class Producer {
         log.trace("Closing producer for: {} on: {}", getViewId(), params().member().getId());
         serialize.shutdown();
         consensusOracle.stop();  // Stops both ethereal and gossip
+        signatures.stop();
         journal.close();
         ds.close();
         return true;
@@ -364,7 +365,7 @@ public class Producer {
     }
 
     private List<UnitData> aggregate(List<ByteString> preblock) {
-        var aggregate = preblock.stream().map(e -> {
+        return preblock.stream().map(e -> {
             try {
                 return UnitData.parseFrom(e);
             } catch (InvalidProtocolBufferException ex) {
@@ -372,15 +373,6 @@ public class Producer {
                 return null;
             }
         }).filter(Objects::nonNull).toList();
-
-        aggregate.stream()
-                 .flatMap(e -> e.getValidationsList().stream())
-                 .map(v -> view.wellFormed("validation", () -> validate(v)))
-                 .filter(Objects::nonNull)
-                 .filter(p -> !p.published.get())
-                 .filter(p -> p.witnesses.size() >= majority())
-                 .forEach(this::publish);
-        return aggregate;
     }
 
     private void create(List<ByteString> preblock, boolean endsEpoch) {
@@ -435,7 +427,6 @@ public class Producer {
             }
             log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
             assembly.newEpoch();
-            offerAgain();
             forgetPublished(e);
             // Epochs go on after the last one of the view, until the next committee takes over
             var last = e >= maxEpoch && assembled.get() && !finalBlock.isEnding();
@@ -450,7 +441,7 @@ public class Producer {
 
     /**
      * The transactions in units that the epoch ended without. No block will have them, and those who submitted them were
-     * told they are published. The rest of what is in the units, {@link #offerAgain} sees to.
+     * told they are published. The rest of what is in the units, the {@link ViewAssembly} offers again.
      */
     private void submitAgain(List<ByteString> lost) {
         inSequence(() -> {
@@ -481,17 +472,16 @@ public class Producer {
         assembly.assemble(aggs);
     }
 
-    private void processPendingValidations(HashedBlock block, PendingBlock p) {
-        var pending = pendingValidations.get(block.hash);
-        if (pending != null) {
-            // Use batch verification for better performance with BLS signatures
-            var validWitnesses = view.validateBatch(p.block, pending);
-            p.witnesses.putAll(validWitnesses);
-            if (p.witnesses.size() >= majority()) {
-                publish(p);
-                pendingValidations.remove(block.hash);
-            }
+    /** The signatures of members which made the block before this one did */
+    private void processWaiting(PendingBlock p) {
+        p.witnesses.putAll(view.validateBatch(p.block, signatures.waiting(p.block.hash)));
+        if (isCertified(p)) {
+            publish(p);
         }
+    }
+
+    private boolean isCertified(PendingBlock p) {
+        return p.witnesses.size() >= majority();
     }
 
     /**
@@ -550,7 +540,7 @@ public class Producer {
             }
             pending.values()
                    .stream()
-                   .filter(pb -> pb.published.get())
+                   .filter(pb -> pb.published.get() && isCertified(pb))
                    .max(Comparator.comparing(pb -> pb.block.height()))
                    .ifPresentOrElse(pb -> publish(pb, true), () -> view.publish(initialBlock, true));
             return;
@@ -570,7 +560,7 @@ public class Producer {
         final var p = sign(next);
         log.debug("Produced block: {} hash: {} height: {} prev: {} last: {} on: {}", next.block.getBodyCase(),
                   next.hash, next.height(), lb.hash, last, params().member().getId());
-        processPendingValidations(next, p);
+        processWaiting(p);
     }
 
     private void produceAssemble(ViewAssembly.Vue v) {
@@ -588,18 +578,23 @@ public class Producer {
         final var p = sign(assemble);
         log.debug("View assembly: {} block: {} height: {} body: {} from: {} on: {}", nextViewId, assemble.hash,
                   assemble.height(), assemble.block.getBodyCase(), getViewId(), params().member().getId());
-        processPendingValidations(assemble, p);
+        processWaiting(p);
         transitions.assembled();
     }
 
     /** Add a block this member has made to those which need a majority, with its own signature if it may give that */
     private PendingBlock sign(HashedBlock block) {
-        final var p = new PendingBlock(block, new HashMap<>(), new AtomicBoolean(), new AtomicBoolean(), epoch.get());
+        final var p = new PendingBlock(block, new ConcurrentHashMap<>(), new AtomicBoolean(), epoch.get(),
+                                       System.nanoTime());
         addPendingBlock(block.hash, p);
+        if (isReplaying() && block.height().compareTo(restored) <= 0) {
+            exchanged.isInChain(p);
+            p.published.set(true); // before the restart
+        }
         if (notes.maySign(block)) {
             var validation = view.generateValidation(block);
             p.witnesses.put(params().member(), validation);
-            offer(validation);
+            send(validation);
         } else {
             log.error("Not signing: {} hash: {} height: {}: this member signed another block of view: {} before it restarted on: {}",
                       block.block.getBodyCase(), block.hash, block.height(), getViewId(), params().member().getId());
@@ -608,22 +603,9 @@ public class Producer {
     }
 
     /**
-     * Have this member's validations ordered which are still needed and have not been. The last units of an epoch may
-     * never be ordered, and what they carried is lost.
-     */
-    private void offerAgain() {
-        pending.values()
-               .stream()
-               .filter(p -> !p.published.get() && !p.ordered.get())
-               .map(p -> p.witnesses.get(params().member()))
-               .filter(Objects::nonNull)
-               .forEach(this::offer);
-    }
-
-    /**
      * A view goes on for as long as there is no next committee, so what it is done with cannot stay. The last block
      * published stays, as it is published again while there is nothing else to do. So does what is from the last two
-     * epochs, for which there may still be validations. Those of blocks this member does not make are kept as long.
+     * epochs, for which other members may still ask. What they ask for after that comes from the chain.
      */
     private void forgetPublished(int current) {
         var latest = pending.values()
@@ -636,23 +618,21 @@ public class Producer {
                                      .filter(p -> p.published.get() && p.epoch < current - 2
                                      && p.block.height().compareTo(last) < 0)
                                      .forEach(p -> pending.remove(p.block.hash)));
-        formerOrphans.stream().filter(hash -> !orphans.contains(hash)).forEach(pendingValidations::remove);
-        formerOrphans = orphans;
-        orphans = new HashSet<>();
     }
 
-    /** Have this member's validation ordered, unless it may have been already */
-    private void offer(Validate validation) {
-        synchronized (replay) {
-            if (!replaying) {
-                ds.offer(validation);
+    /** Send this member's signature to the others, unless it may have been sent already */
+    private void send(Validate validation) {
+        if (!isReplaying()) {
+            signatures.send(validation);
+            if (params().metrics() != null) {
+                params().metrics().publishedValidation();
             }
         }
     }
 
     /**
-     * This member has gone through all it knew of the view when it stopped. Its validations which had not been ordered
-     * by then were lost with the process. They are among those of the blocks which still lack a majority.
+     * This member has gone through all it knew of the view when it stopped. Its signatures which had not been sent by then
+     * were lost with the process. They are among those of the blocks which still lack a majority.
      */
     private void replayed() {
         synchronized (replay) {
@@ -664,7 +644,12 @@ public class Producer {
             log.info("Resumed view: {} epoch: {} preblocks: {} last block: {} not certified: {} on: {}", getViewId(),
                      epoch, preblocks, previousBlock.get().height(), lacking.size(), params().member().getId());
         }
-        offerAgain();
+        pending.values()
+               .stream()
+               .filter(p -> !p.published.get())
+               .map(p -> p.witnesses.get(params().member()))
+               .filter(Objects::nonNull)
+               .forEach(signatures::send);
         assembly.offerAgain();
     }
 
@@ -684,7 +669,7 @@ public class Producer {
     }
 
     private void publish(PendingBlock p, boolean beacon) {
-        assert p.witnesses.size() >= majority() : "Attempt to publish non majority block";
+        assert isCertified(p) : "Attempt to publish non majority block";
         var publish = p.published.compareAndSet(false, true);
         if (!publish && !beacon) {
             log.trace("Already published: {} hash: {} height: {} witnesses: {} on: {}", p.block.block.getBodyCase(),
@@ -719,7 +704,7 @@ public class Producer {
         log.trace("Produced: {} hash: {} height: {} slate: {} on: {}", reconfiguration.block.getBodyCase(),
                   reconfiguration.hash, reconfiguration.height(), slate.keySet().stream().sorted().toList(),
                   params().member().getId());
-        processPendingValidations(reconfiguration, p);
+        processWaiting(p);
 
         log.trace("Draining on: {}", params().member().getId());
         ds.drain();
@@ -752,49 +737,90 @@ public class Producer {
         }
     }
 
-    private PendingBlock validate(Validate v) {
-        Digest hash = Digest.from(v.getHash());
-        var p = pending.get(hash);
-        if (p == null) {
-            // DoS protection for orphan validations
-            if (!FeatureFlags.QUEUE_EVICTION.isEnabled()) {
-                // Legacy manual bounds checking
-                if (pendingValidations.size() >= MAX_PENDING_VALIDATIONS) {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Rejecting orphan validation - pending validations queue at limit: {} on: {}",
-                                  MAX_PENDING_VALIDATIONS, params().member().getId());
-                    }
-                    return null;
-                }
-            }
-            // EvictingPendingStore handles eviction automatically
-            pendingValidations.computeIfAbsent(hash, _ -> new CopyOnWriteArrayList<>()).add(v);
-            orphans.add(hash);
-            return null;
-        }
-        return validate(v, p, hash);
-    }
-
-    private PendingBlock validate(Validate v, PendingBlock p, Digest hash) {
-        var from = Digest.from(v.getWitness().getId());
-        if (!view.validate(p.block, v)) {
-            log.trace("Invalid validate from: {} for: {} hash: {} on: {}", from, p.block.block.getBodyCase(), hash,
-                      params().member().getId());
-            return null;
-        }
-        p.witnesses.put(view.context().getMember(from), v);
-        if (from.equals(params().member().getId())) {
-            p.ordered.set(true);
-        }
-        return p;
-    }
-
     /**
-     * @param ordered whether this member's own validation has been ordered
-     * @param epoch   in which this member made the block
+     * @param witnesses the valid signatures. Those of others are added when they come, by the thread that brings them
+     * @param published whether it was given to the chain, or came from there
+     * @param epoch     in which this member made the block
+     * @param made      when, by {@link System#nanoTime()}
      */
-    record PendingBlock(HashedBlock block, Map<Member, Validate> witnesses, AtomicBoolean published,
-                        AtomicBoolean ordered, int epoch) {
+    record PendingBlock(HashedBlock block, Map<Member, Validate> witnesses, AtomicBoolean published, int epoch,
+                        long made) {
+    }
+
+    /** The blocks of this member, for the exchange of the signatures on them */
+    private class Made implements BlockSignatures.Blocks {
+
+        @Override
+        public boolean has(Digest hash, Digest signer) {
+            var p = pending.get(hash);
+            var member = view.context().getMember(signer);
+            return p != null && member != null && p.witnesses.containsKey(member);
+        }
+
+        @Override
+        public List<HashedBlock> lacking(Duration patience) {
+            if (isReplaying()) {
+                return List.of();
+            }
+            var now = System.nanoTime();
+            return List.copyOf(pending.values())
+                       .stream()
+                       .filter(p -> !p.published.get() && !isCertified(p) && now - p.made >= patience.toNanos())
+                       .filter(p -> !isInChain(p))
+                       .map(p -> p.block)
+                       .toList();
+        }
+
+        @Override
+        public HashedBlock made(Digest hash) {
+            var p = pending.get(hash);
+            return p == null ? null : p.block;
+        }
+
+        @Override
+        public Collection<Validate> signaturesOf(ULong height, Digest hash) {
+            var p = pending.get(hash);
+            if (p != null && isCertified(p)) {
+                return p.witnesses.values();
+            }
+            var all = new HashMap<Member, Validate>();
+            if (p != null) {
+                all.putAll(p.witnesses);
+            }
+            var stored = view.certified(height, hash);
+            if (stored != null) {
+                stored.forEach(all::putIfAbsent);
+            }
+            return all.values();
+        }
+
+        @Override
+        public void signed(Digest hash, Map<Member, Validate> signatures) {
+            var p = pending.get(hash);
+            if (p == null) {
+                return;
+            }
+            p.witnesses.putAll(signatures);
+            if (isCertified(p) && !p.published.get()) {
+                inSequence(() -> publish(p));
+            }
+        }
+
+        @Override
+        public void sync() {
+            journal.sync();
+        }
+
+        /** The block can have come from another member, with its signatures. This one is then done with it */
+        private boolean isInChain(PendingBlock p) {
+            var stored = view.certified(p.block.height(), p.block.hash);
+            if (stored == null) {
+                return false;
+            }
+            stored.forEach(p.witnesses::putIfAbsent);
+            p.published.set(true);
+            return true;
+        }
     }
 
     /**
@@ -852,7 +878,7 @@ public class Producer {
             assert next.block != null;
             log.info("Produced: {} hash: {} height: {} for: {} on: {}", next.block.getBodyCase(), next.hash,
                      next.height(), getViewId(), params().member().getId());
-            processPendingValidations(next, p);
+            processWaiting(p);
             transitions.checkpointed();
         }
 
@@ -911,6 +937,7 @@ public class Producer {
                 transitions.failed();
                 return;
             }
+            signatures.start();
             // What came before the restart is now in the queue, and this is behind it
             inSequence(Producer.this::replayed);
         }

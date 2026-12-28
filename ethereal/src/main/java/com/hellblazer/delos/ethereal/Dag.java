@@ -8,7 +8,6 @@
 package com.hellblazer.delos.ethereal;
 
 import com.hellblazer.delos.bloomFilters.BloomFilter;
-import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.ethereal.PreUnit.DecodedId;
@@ -76,7 +75,8 @@ public interface Dag {
 
     Unit get(long id);
 
-    void have(DigestBloomFilter biff);
+    /** Tell the units of this epoch, by their hashes */
+    void have(Consumer<Digest> names);
 
     void insert(Unit u);
 
@@ -262,13 +262,13 @@ public interface Dag {
         }
 
         @Override
-        public void have(DigestBloomFilter biff) {
+        public void have(Consumer<Digest> names) {
             read(() -> {
                 units.entrySet()
                      .stream()
                      .filter(e -> e.getValue().epoch() == epoch)
                      .map(e -> e.getKey())
-                     .forEach(d -> biff.add(d));
+                     .forEach(names);
             });
         }
 

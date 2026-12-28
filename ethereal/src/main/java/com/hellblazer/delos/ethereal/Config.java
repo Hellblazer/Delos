@@ -8,6 +8,7 @@
 package com.hellblazer.delos.ethereal;
 
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
@@ -18,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -72,7 +74,9 @@ import java.util.Objects;
  * @param gossipBaseBackoffMs Base backoff delay in milliseconds for gossip retry (50-1000ms, default 100ms)
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
- * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
+ * @param replayCacheSize Most votes of each of the two kinds that an epoch holds (1-1000000). It has to be more than an
+ *                        epoch takes, or members fetch and check the ones they dropped again and again. By default this
+ *                        follows from the number of members, and is at least 10000
  * @param epochsHeld      Number of epochs a member holds, the newest included, before it drops the oldest (2-100,
  *                        default 5). A member which is further behind than that cannot catch up with this consensus, so
  *                        it is to be the same for all members. The units of an epoch, with their data, are in memory as
@@ -81,6 +85,10 @@ import java.util.Objects;
  *                        All members are to have the same kind. The default has no proofs, see
  *                        {@link LevelValues#unproven}
  * @param gossipCallTimeoutMs How long a gossip call to another member may take (100-300000ms, default 10000ms)
+ * @param slowestPaceMs   See {@link Builder#setSlowestPace}
+ * @param fastestPaceMs   See {@link Builder#setFastestPace}
+ * @param seats           See {@link Builder#setSeats}
+ * @param passOnAfterMs   See {@link Builder#setPassOnAfter}
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -89,7 +97,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
-                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs) {
+                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs, long fastestPaceMs,
+                     Map<Digest, Short> seats, long passOnAfterMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -168,11 +177,14 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   gossipBaseBackoffMs          = 100L;   // Default 100ms
         private long                   gossipMaxBackoffMs           = 5000L;  // Default 5000ms
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
-        private int                    replayCacheSize              = 10_000; // Default 10,000 entries
+        private int                    replayCacheSize              = -1; // from the number of members
         private int                    epochsHeld                   = 5;
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
         private long                   slowestPaceMs                = 1_000L;  // Default 1000ms
+        private long                   fastestPaceMs                = 10L;     // Default 10ms
+        private Map<Digest, Short>     seats                        = Map.of();
+        private long                   passOnAfterMs                = 250L;    // Default 250ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -241,6 +253,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "consumerThreadCount must be between 1 and 32: " + consumerThreadCount);
             }
+            final var replayCacheSize = getReplayCacheSize();
             if (replayCacheSize < 1 || replayCacheSize > 1_000_000) {
                 throw new IllegalArgumentException(
                     "replayCacheSize must be between 1 and 1,000,000: " + replayCacheSize);
@@ -252,6 +265,9 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "gossipCallTimeoutMs must be between 100 and 300000 (100ms-5min): " + gossipCallTimeoutMs);
             }
+            if (fastestPaceMs < 0 || fastestPaceMs > 1_000) {
+                throw new IllegalArgumentException("fastestPace must be between 0 and 1s: " + fastestPaceMs);
+            }
             if (slowestPaceMs != 0 && (slowestPaceMs < 100 || slowestPaceMs > 60_000)) {
                 throw new IllegalArgumentException(
                     "slowestPace must be 0, for members that do not rest, or between 100ms and 1min: " + slowestPaceMs);
@@ -262,7 +278,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
-                              gossipCallTimeoutMs, slowestPaceMs);
+                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs, seats, passOnAfterMs);
         }
 
         @Override
@@ -374,6 +390,57 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException("Not zero, and less than a millisecond: " + slowestPace);
             }
             this.slowestPaceMs = slowestPace.toMillis();
+            return this;
+        }
+
+        public Duration getFastestPace() {
+            return Duration.ofMillis(fastestPaceMs);
+        }
+
+        /**
+         * The least time from one unit of a member to its next, while no more others are ahead of it than may be faulty. The default is 10
+         * milliseconds. Units and votes go to all members at once, so where messages take less than this, the committee
+         * would otherwise make units as fast as it can sign and check them, with little in each. The number of signatures of
+         * a level grows with the square of the number of members. This has no effect where members do not rest, see
+         * {@link #setSlowestPace}, or where messages take longer.
+         */
+        public Builder setFastestPace(Duration fastestPace) {
+            if (!fastestPace.isZero() && fastestPace.toMillis() == 0) {
+                throw new IllegalArgumentException("Not zero, and less than a millisecond: " + fastestPace);
+            }
+            this.fastestPaceMs = fastestPace.toMillis();
+            return this;
+        }
+
+        public Map<Digest, Short> getSeats() {
+            return seats;
+        }
+
+        /**
+         * The index of each member that may vote, if the connections prove who the other is. A vote that comes from the member
+         * that cast it then counts without a check of its signature, which is made before the vote is passed on. Without
+         * these, the default, each signature is checked before the vote counts.
+         */
+        public Builder setSeats(Map<Digest, Short> seats) {
+            this.seats = Map.copyOf(seats);
+            return this;
+        }
+
+        public Duration getPassOnAfter() {
+            return Duration.ofMillis(passOnAfterMs);
+        }
+
+        /**
+         * How long a vote that came from its own member is held before it is passed on to others that lack it. The default is
+         * 250 milliseconds. Its member sends it to all, so most have it by then, and its signature is never checked. A few
+         * times what a message takes between the members is enough. Two members without a connection between them get each
+         * other's votes this much later.
+         */
+        public Builder setPassOnAfter(Duration passOnAfter) {
+            if (passOnAfter.isNegative() || passOnAfter.toMillis() > 10_000) {
+                throw new IllegalArgumentException("passOnAfter must be between 0 and 10s: " + passOnAfter);
+            }
+            this.passOnAfterMs = passOnAfter.toMillis();
             return this;
         }
 
@@ -511,8 +578,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             return this;
         }
 
+        /** Unless set, four votes by each member for a unit of each at each level: some epochs have half as many more levels */
         public int getReplayCacheSize() {
-            return replayCacheSize;
+            return replayCacheSize == -1 ? (int) Math.clamp(4L * nProc * nProc * epochLength, 10_000, 1_000_000)
+                                         : replayCacheSize;
         }
 
         public Builder setReplayCacheSize(int replayCacheSize) {

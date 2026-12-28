@@ -85,6 +85,11 @@ public class LocalServer implements RouterSupplier {
             public Digest getFrom() {
                 return Constants.SERVER_CLIENT_ID_KEY.get();
             }
+
+            @Override
+            public boolean isProven() {
+                return true; // all are in this process
+            }
         }, d -> {
         }, validator);
     }

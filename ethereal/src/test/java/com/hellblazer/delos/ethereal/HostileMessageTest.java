@@ -9,6 +9,7 @@ package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
@@ -32,6 +33,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -386,6 +388,46 @@ public class HostileMessageTest {
         var offered = peer.updateFor(adder.have()).getPrevotesCount();
 
         assertTrue(offered >= lacked.size() - 1, "votes this member lacks are held back as had, offered: " + offered);
+    }
+
+    /**
+     * All see the filter that a member keeps, and its seed. One that lies can look for a vote of its own that the filter
+     * hides, and for others that make the sums the same. Nothing else happens here that has the filter replaced
+     */
+    @Test
+    public void aVoteChosenToBeHiddenArrives() {
+        // near what the filter has room for, as one with less in it hides next to nothing
+        var builder = Missing.newBuilder().setEpoch(0);
+        for (int i = 0; i < 150; i++) {
+            var both = dealing(1, "both " + i);
+            builder.addPrevotes(Adder.prevote(both.id(), both.hash(), (short) 1, members.get(1), ALGO).signed());
+        }
+        var known = builder.build();
+        adder.updateFrom(known);
+        var had = BloomFilter.<Digest>from(adder.have().getHavePreVotes());
+        var hidden = IntStream.range(0, 1_000_000)
+                              .mapToObj(i -> dealing(2, "hidden " + i))
+                              .map(u -> Adder.prevote(u.id(), u.hash(), (short) 2, members.get(2), ALGO))
+                              .filter(v -> had.contains(v.hash()))
+                              .findFirst()
+                              .orElseThrow();
+        var peer = new Adder(0, new Dag.DagImpl(config(Config.newBuilder()), 0), 1024 * 1024,
+                             config(Config.newBuilder()), new HashSet<>(), members.toArray(Verifier[]::new),
+                             new BlacklistStore.InMemoryBlacklistStore());
+        peer.updateFrom(known);
+        peer.updateFrom(Missing.newBuilder().setEpoch(0).addPrevotes(hidden.signed()).build());
+        assertTrue(peer.getSignedPrevotes().containsKey(hidden.hash()), "setup");
+
+        var arrived = false;
+        for (int i = 0; i < 10_000 && !arrived; i++) {
+            adder.updateFor(withSumsOf(adder, peer.have()));
+            arrived = peer.updateFor(withSumsOf(peer, adder.have())).getPrevotesCount() > 0;
+        }
+        assertTrue(arrived);
+    }
+
+    private static Have withSumsOf(Adder one, Have other) {
+        return other.toBuilder().clearPrevoteSums().addAllPrevoteSums(one.have().getPrevoteSumsList()).build();
     }
 
     @Test

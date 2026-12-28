@@ -579,11 +579,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      int maxPendingBlocks, int maxPendingValidations) {
 
         /**
-         * A transaction takes 10 to 50 rounds of the gossip of the ordering, until enough members have signed its block:
-         * 1 to 5 seconds at this, and about 1.5 in the median, measured at the members of a committee of four and of seven. The
-         * others wait for the broadcast of the block as well. A shorter one costs an idle group more, as its units and
-         * votes are signed and checked whether there is anything to order or not: at this 0.2 cores for the four together
-         * and 0.7 for the seven, and half as much again if they do not rest. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
+         * The time in which a member gossips once with each of the others. A member sends the units and votes it makes to
+         * all at once, and a block is signed as soon as it is ordered, so a transaction does not wait for the gossip while
+         * all messages arrive. Gossip brings what was lost. A shorter time costs an idle group
+         * more. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
          * <p>
          * In this time each member gossips once with each of the others, so n members gossip n(n - 1) times: 420 times a
          * second for seven at this, and 1560 for thirteen, which has not been measured. A longer one is for larger
@@ -610,7 +609,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             private int            maxBatchCount          = 10_000;
             private Duration       maxGossipDelay         = Duration.ofSeconds(10);
             private int            maxPendingBlocks       = 10_000;  // Default queue capacity
-            private int            maxPendingValidations  = 100_000;  // Default orphan validations capacity
+            private int            maxPendingValidations  = 100_000;  // signatures of blocks not made yet, of all members
 
             public ProducerParameters build() {
                 return new ProducerParameters(ethereal, gossipDuration, maxBatchByteSize, batchInterval, maxBatchCount,

@@ -195,6 +195,11 @@ abstract public class AbstractLifecycleTest {
 
     protected abstract int checkpointBlockSize();
 
+    /** How long members rest while there is nothing to order, which the next view then waits for */
+    protected Duration slowestPace() {
+        return Duration.ofSeconds(1);
+    }
+
     abstract protected byte disc();
 
     protected void post() throws Exception {
@@ -397,6 +402,7 @@ abstract public class AbstractLifecycleTest {
                                .setCheckpointSegmentSize(128);
 
         params.getProducer().ethereal().setNumberOfEpochs(2).setEpochLength(20);
+        params.getProducer().ethereal().setSlowestPace(slowestPace());
 
         return params;
     }

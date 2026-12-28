@@ -53,6 +53,32 @@ public class ViewVotesTest {
                      names(votes.proofOf(won)));
     }
 
+    /** A member looks at every round whether there is something to count, and that must not count it */
+    @Test
+    public void whatHasComeIsLookedAtOnceAndNotCountedByThat() {
+        assertFalse(votes.takeArrived());
+        var said = votes(0, "a", "a", "a", "b");
+        add(said);
+        assertTrue(votes.takeArrived());
+        assertFalse(votes.takeArrived(), "nothing has come since");
+        assertFalse(votes.hasWon());
+        assertFalse(votes.add(said.getFirst()));
+        assertFalse(votes.takeArrived(), "it was here before");
+
+        var confirmed = IntStream.range(0, 3).mapToObj(i -> confirmation(i, 0, said.subList(0, 3))).toList();
+        add(confirmed.subList(0, 2));
+        assertFalse(votes.hasWon());
+        assertFalse(votes.isCounted(), "counted by looking");
+        add(confirmed.subList(2, 3));
+        assertTrue(votes.hasWon());
+        assertTrue(votes.hasWon());
+        assertEquals(said.getFirst().ballot(), votes.won().ballot());
+
+        votes.clear();
+        assertFalse(votes.takeArrived());
+        assertFalse(votes.hasWon());
+    }
+
     /** One attempt has two confirmations of a ballot, and the next one more of it */
     @Test
     public void attemptsAreNotCountedTogether() {

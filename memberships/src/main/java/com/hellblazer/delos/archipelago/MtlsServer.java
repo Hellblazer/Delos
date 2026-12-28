@@ -236,6 +236,11 @@ public class MtlsServer implements RouterSupplier {
                     throw new IllegalStateException("Unable to derive member id from cert", e.getCause());
                 }
             }
+
+            @Override
+            public boolean isProven() {
+                return epProvider.getValidator() != CertificateValidator.NONE;
+            }
         };
         NettyServerBuilder serverBuilder = NettyServerBuilder.forAddress(epProvider.getBindAddress())
                                                              .withOption(ChannelOption.SO_REUSEADDR, true)

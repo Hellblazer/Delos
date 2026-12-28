@@ -27,6 +27,7 @@ import java.security.spec.EdECPublicKeySpec;
 import java.security.spec.NamedParameterSpec;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,6 +54,28 @@ public class EdDSAOperationsTests {
             var received = JohnHancock.from(signature.toSig());
             assertEquals(signature, received);
             assertTrue(verifier.verify(SigningThreshold.unweighted(3), received, message));
+        }
+    }
+
+    /** What is kept of a key to sign with is for that key alone, also with several threads */
+    @Test
+    public void eachKeyMakesItsOwnSignatures() throws GeneralSecurityException {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        for (var algorithm : List.of(SignatureAlgorithm.ED_25519, SignatureAlgorithm.ED_448)) {
+            var keys = Stream.generate(() -> algorithm.generateKeyPair(entropy)).limit(8).toList();
+            var good = IntStream.range(0, 400).parallel().filter(i -> {
+                var pair = keys.get(i % 8);
+                var message = new byte[] { (byte) i, (byte) (i >> 8) };
+                try {
+                    var signature = EdDSAOperations.sign(pair.getPrivate(), message);
+                    return EdDSAOperations.verify(pair.getPublic(), signature, message)
+                    && !EdDSAOperations.verify(keys.get((i + 1) % 8).getPublic(), signature, message);
+                } catch (InvalidKeyException e) {
+                    throw new IllegalStateException(e);
+                }
+            }).count();
+            assertEquals(400, good);
         }
     }
 

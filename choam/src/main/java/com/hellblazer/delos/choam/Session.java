@@ -399,19 +399,16 @@ public class Session {
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
         private          SubmitResult.Result      refusal; // the last answer with which it was not taken
 
-        private Submission(Message content, Entered in) throws InvalidTransaction {
+        private Submission(Message content, Entered in) {
             this.content = content;
             this.in = in;
             this.signed = sign();
         }
 
-        private SubmittedTransaction sign() throws InvalidTransaction {
+        private SubmittedTransaction sign() {
             var id = params.member().getId();
             var transaction = transactionOf(id, firstNonce + nonceTracker.getAndIncrement(id), in.view.hash, content,
                                             params.member());
-            if (!verify(transaction, params.member())) {
-                throw new InvalidTransaction("Transaction signature validation failed");
-            }
             return new SubmittedTransaction(in.view.height(), CHOAM.hashOf(transaction, params.digestAlgorithm()),
                                             transaction, result, startNanos);
         }
@@ -491,7 +488,7 @@ public class Session {
                         next.cancel(false);
                     }
                 }
-            } catch (InvalidTransaction | RuntimeException e) {
+            } catch (RuntimeException e) {
                 result.completeExceptionally(e); // not under the lock: this runs what the sender does then
                 return;
             }
@@ -537,7 +534,7 @@ public class Session {
          *
          * @throws CancellationException if this member has stopped, or cannot tell whether the transaction was executed
          */
-        private boolean isOpen() throws InvalidTransaction {
+        private boolean isOpen() {
             var now = entered.get();
             if (closed || now.gaps != in.gaps) {
                 throw new CancellationException();

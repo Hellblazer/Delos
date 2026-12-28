@@ -56,6 +56,8 @@ message SayWhat {
   SignedNote note = 2;
   int32 ring = 3;
   Digests gossip = 4;
+  // one digest over all that the sender would offer, in place of the filters
+  crypto.Digeste offer = 5;
 }
 
 message State {
@@ -180,6 +182,16 @@ message Digests {
   crypto.Biff receiptBff = 6;
 }
 
+// The answer to an offer
+enum Compared {
+  // not compared: the answer to filters
+  NOT_COMPARED = 0;
+  // the other would offer the same, so neither has anything for the other
+  SAME = 1;
+  // the sender is to ask again, with the filters
+  DIFFERS = 2;
+}
+
 message Gossip {
   SignedNote redirect = 1;
   NoteGossip notes = 3;
@@ -187,6 +199,7 @@ message Gossip {
   ViewChangeGossip observations = 5;
   JoinGossip joins = 6;
   ReceiptGossip receipts = 7;
+  Compared compared = 8;
 }
 
 message Update {

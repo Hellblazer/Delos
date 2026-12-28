@@ -14,6 +14,7 @@ import com.hellblazer.delos.membership.SigningMember;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -194,6 +195,7 @@ public class CreatorAfterShareTest {
                            .setPid((short) 0)
                            .setEpochLength(11)
                            .setNumberOfEpochs(-1)
+                           .setFastestPace(Duration.ZERO) // the test tells when it is their turn
                            .setSigner(members.get(0))
                            .build();
         return new Creator(config, () -> ByteString.copyFromUtf8("data" + asked.incrementAndGet()), lastTiming,
@@ -230,7 +232,8 @@ public class CreatorAfterShareTest {
     public void aShareOfALaterEpochDoesNotEndThisOne() {
         var share = ByteString.copyFromUtf8("share");
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
-                           .setNumberOfEpochs(-1).setSigner(members.get(0)).build();
+                           .setNumberOfEpochs(-1).setFastestPace(Duration.ZERO)
+                           .setSigner(members.get(0)).build();
         var creator = new Creator(config, () -> ByteString.EMPTY, lastTiming, sent::add, _ -> new EpochProofBuilder() {
             @Override
             public ByteString buildShare(Unit lastTimingUnit) {
@@ -258,7 +261,8 @@ public class CreatorAfterShareTest {
     public void saysThatItWaitsUntilItMayEnterTheNextEpoch() {
         var may = new AtomicBoolean();
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
-                           .setNumberOfEpochs(-1).setSigner(members.get(0)).build();
+                           .setNumberOfEpochs(-1).setFastestPace(Duration.ZERO)
+                           .setSigner(members.get(0)).build();
         var creator = new Creator(config, () -> ByteString.EMPTY, lastTiming, sent::add, _ -> new EpochProofBuilder() {
             @Override
             public ByteString buildShare(Unit lastTimingUnit) {

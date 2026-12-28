@@ -1426,12 +1426,12 @@ public class ViewManagement {
         JoinGossip.Builder builder = JoinGossip.newBuilder();
 
         // Add all updates that this view has that aren't reflected in the inbound bff
-        joins.entrySet()
-             .stream()
-             .map(Map.Entry::getValue)
-             .filter(note -> !bff.contains(note.getHash()))
-             .forEach(n -> builder.addUpdates(n.getWrapped()));
+        offeredJoins().filter(note -> !bff.contains(note.getHash())).forEach(n -> builder.addUpdates(n.getWrapped()));
         return builder;
+    }
+
+    Stream<NoteWrapper> offeredJoins() {
+        return joins.values().stream();
     }
 
     /**
