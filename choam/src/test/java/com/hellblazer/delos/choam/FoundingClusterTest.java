@@ -38,6 +38,7 @@ import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,6 +58,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
@@ -244,11 +248,16 @@ public class FoundingClusterTest {
         var back = List.of(new Node(2, FOUNDERS, directory.resolve("empty-2")),
                            new Node(3, FOUNDERS, directory.resolve("empty-3")));
         back.forEach(Node::start);
-        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> nodes.values()
-                                                                   .stream()
-                                                                   .map(n -> n.choam.currentHeight())
-                                                                   .distinct()
-                                                                   .count() == 1), this::states);
+        // Those that have stopped may have signed one more block before that, and the two that are left still publish it
+        var last = new AtomicReference<Set<ULong>>();
+        var since = new AtomicLong();
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> {
+            var heights = nodes.values().stream().map(n -> n.choam.currentHeight()).collect(Collectors.toSet());
+            if (!heights.equals(last.getAndSet(heights))) {
+                since.set(System.nanoTime());
+            }
+            return heights.size() == 1 && System.nanoTime() - since.get() > TimeUnit.SECONDS.toNanos(5);
+        }), this::states);
         assertEquals(1, nodes.values().stream().map(Node::genesis).distinct().count());
 
         var height = left.getFirst().choam.currentHeight();
