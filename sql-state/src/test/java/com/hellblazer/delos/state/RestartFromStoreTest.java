@@ -214,6 +214,67 @@ public class RestartFromStoreTest {
         }
     }
 
+    /**
+     * As above, but the other stays away for good, as a liar would that has worked until then. The two that are left and
+     * the halted one make no block, also after a restart, and the view does not end. With the fourth it does, soon (Delos-lygu)
+     */
+    @Test
+    public void aCommitteeStaysStuckWhenAMemberFallsSilentAfterAnotherHasHalted() throws Exception {
+        List<Long> stuck;
+        String views;
+        try (var committee = views(true, "before", 100)) {
+            run(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
+                assertTrue(away < 20_000, "not halted");
+                assertEquals("ok", committee.ask("cut 3"));
+                Thread.sleep(away);
+                assertEquals("ok", committee.ask("cut"));
+                Thread.sleep(3_000);
+            }
+            views = committee.ask("views");
+            assertEquals("ok", committee.ask("cut 2"));
+            Thread.sleep(20_000);
+            stuck = heights(committee);
+            Thread.sleep(60_000);
+            System.out.println("stuck at: " + stuck + " views: " + views + " halted: " + committee.ask("halted"));
+            assertEquals(stuck, heights(committee));
+            assertEquals(views, committee.ask("views"), "setup: another view");
+        }
+        try (var committee = views(false, "three", 100)) {
+            assertEquals("started", committee.ask("start 0,1,3"));
+            assertEquals("loading", committee.ask("load 50000"));
+            Thread.sleep(90_000);
+            System.out.println("after a restart: " + heights(committee) + " halted: " + committee.ask("halted"));
+            assertEquals(Collections.max(stuck), Collections.max(heights(committee)));
+        }
+        try (var committee = views(false, "four", 100)) {
+            assertEquals("started", committee.ask("start"));
+            assertEquals("loading", committee.ask("load 90000"));
+            var before = System.nanoTime();
+            assertTrue(Utils.waitForCondition(90_000, 200, () -> viewsOf(committee) > Collections.max(stuck)),
+                       "views: " + committee.ask("views") + " heights: " + heights(committee));
+            System.out.println("with the fourth the view ended after ms: " + (System.nanoTime() - before) / 1_000_000);
+        }
+    }
+
+    // the lowest of the views of the members
+    private long viewsOf(CommitteeProcess committee) {
+        try {
+            var views = committee.ask("views");
+            return Arrays.stream(views.replaceAll("[\\[\\] ]", "").split(",")).mapToLong(Long::parseLong).min().orElseThrow();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private CommitteeProcess views(boolean found, String name, int epochs) throws Exception {
+        var logs = new File("target/restart-from-store");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, found, new File(logs, directory.getName() + "-" + name + ".log"),
+                                    CommitteeProcess.CARDINALITY, epochs);
+    }
+
     // with so many epochs that the view does not end
     private CommitteeProcess longViews(boolean found, String name) throws Exception {
         var logs = new File("target/restart-from-store");
