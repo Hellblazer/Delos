@@ -13,8 +13,12 @@ import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 
@@ -53,6 +57,47 @@ class BLSKeyRotationManagerTest {
         assertThat(keyPair).isNotNull();
         assertThat(keyPair.secretKey()).hasSize(32);
         assertThat(keyPair.publicKey()).hasSize(48);
+    }
+
+    /** The seed of any other generator is so short that all of them can be tried */
+    @Test
+    void secretKeysComeOfASecureRandom() {
+        var given = new ArrayList<>();
+        var provider = (BLSProvider) Proxy.newProxyInstance(getClass().getClassLoader(),
+                                                            new Class<?>[] { BLSProvider.class }, (_, _, arguments) -> {
+            given.addAll(List.of(arguments));
+            return null;
+        });
+
+        new BLSKeyRotationManager(provider, "member-1", policy, 7).generateNewKeyPair();
+
+        assertThat(given).singleElement().isInstanceOf(SecureRandom.class);
+    }
+
+    /** Two rotations are begun before the first of them ends */
+    @Test
+    void aReplacedKeyIsNotValidForever() {
+        manager.initiateRotation(manager.generateNewKeyPair());
+        manager.initiateRotation(manager.generateNewKeyPair());
+        manager.activateKeyVersion(1);
+        manager.activateKeyVersion(2);
+
+        var former = manager.getState().keyVersions().get(1);
+        assertThat(former.status()).isEqualTo(KeyStatus.DEPRECATED);
+        assertThat(manager.getValidKeys(former.expiresAt())).containsOnlyKeys(1, 2);
+        assertThat(manager.getValidKeys(former.expiresAt().plus(policy.getGracePeriod()))).containsOnlyKeys(2);
+    }
+
+    @Test
+    void anArchivedKeyIsNotActivated() {
+        for (var version = 1; version <= 2; version++) {
+            manager.initiateRotation(manager.generateNewKeyPair());
+            manager.activateKeyVersion(version);
+        }
+        manager.getState().archiveOldVersions(1);
+
+        assertThatThrownBy(() -> manager.activateKeyVersion(1)).isInstanceOf(IllegalStateException.class);
+        assertThat(manager.getValidKeys(Instant.now())).containsOnlyKeys(2);
     }
 
     @Test

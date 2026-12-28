@@ -12,9 +12,9 @@ import javax.crypto.KEM;
 import javax.crypto.SecretKey;
 import java.math.BigInteger;
 import java.security.*;
-import java.security.interfaces.EdECPrivateKey;
-import java.security.interfaces.EdECPublicKey;
+import java.security.interfaces.XECPrivateKey;
 import java.security.interfaces.XECPublicKey;
+import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.NamedParameterSpec;
 import java.security.spec.XECPublicKeySpec;
@@ -78,28 +78,28 @@ public enum EncryptionAlgorithm {
 
     public static EncryptionAlgorithm lookup(PrivateKey privateKey) {
         return switch (privateKey.getAlgorithm()) {
-            case XDH -> lookupX(((EdECPrivateKey) privateKey).getParams());
-            case "x25519" -> X_25519;
-            case "x448" -> X_448;
+            case XDH -> lookupX(((XECPrivateKey) privateKey).getParams());
+            case "X25519" -> X_25519;
+            case "X448" -> X_448;
             default -> throw new IllegalArgumentException("Unknown algorithm: " + privateKey.getAlgorithm());
         };
     }
 
     public static EncryptionAlgorithm lookup(PublicKey publicKey) {
         return switch (publicKey.getAlgorithm()) {
-            case XDH -> lookupX(((EdECPublicKey) publicKey).getParams());
+            case XDH -> lookupX(((XECPublicKey) publicKey).getParams());
             case "X25519" -> X_25519;
             case "X448" -> X_448;
             default -> throw new IllegalArgumentException("Unknown algorithm: " + publicKey.getAlgorithm());
         };
     }
 
-    private static EncryptionAlgorithm lookupX(NamedParameterSpec params) {
-        var curveName = params.getName();
+    private static EncryptionAlgorithm lookupX(AlgorithmParameterSpec params) {
+        var curveName = ((NamedParameterSpec) params).getName();
         return switch (curveName.toLowerCase()) {
             case "x25519" -> X_25519;
             case "x448" -> X_448;
-            default -> throw new IllegalArgumentException("Unknown edwards curve: " + curveName);
+            default -> throw new IllegalArgumentException("Unknown Montgomery curve: " + curveName);
         };
     }
 

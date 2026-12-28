@@ -13,10 +13,10 @@ import com.hellblazer.delos.cryptography.bls.BLSPublicKey;
 import com.hellblazer.delos.cryptography.bls.BLSSecretKey;
 import com.hellblazer.delos.cryptography.bls.ProofOfPossession;
 
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Random;
 import java.util.UUID;
 
 /**
@@ -42,7 +42,7 @@ public class BLSKeyRotationManager {
     private final RotationPolicy policy;
     private final KeyRotationState state;
     private final int committeeMembersF;
-    private final Random random;
+    private final SecureRandom random;
 
     /**
      * Create a BLS key rotation manager.
@@ -64,7 +64,7 @@ public class BLSKeyRotationManager {
         this.policy = Objects.requireNonNull(policy, "policy cannot be null");
         this.committeeMembersF = committeeMembersF;
         this.state = new KeyRotationState();
-        this.random = new Random();
+        this.random = new SecureRandom();
     }
 
     /**
@@ -85,7 +85,7 @@ public class BLSKeyRotationManager {
      * @param newKeyPair New key pair to activate
      * @return Rotation operation ID for tracking
      */
-    public String initiateRotation(BLSProvider.KeyPair newKeyPair) {
+    public synchronized String initiateRotation(BLSProvider.KeyPair newKeyPair) {
         var rotationId = UUID.randomUUID().toString();
         var now = Instant.now();
 
@@ -125,7 +125,8 @@ public class BLSKeyRotationManager {
     /**
      * Activate a new key version after committee coordination.
      * <p>
-     * Transitions key from GENERATED to ACTIVE.
+     * Transitions key from GENERATED to ACTIVE. The key that was active until now, if it still is, becomes DEPRECATED: a
+     * rotation that was begun before this one ended has not seen it as active.
      * Called after:
      * 1. All committee members confirmed receipt of new public key
      * 2. Majority (2f+1) have validated proof-of-possession
@@ -133,12 +134,22 @@ public class BLSKeyRotationManager {
      *
      * @param versionNumber Version number to activate
      * @throws IllegalArgumentException if version not found
+     * @throws IllegalStateException    if the version is archived
      */
-    public void activateKeyVersion(int versionNumber) {
+    public synchronized void activateKeyVersion(int versionNumber) {
         var version = state.keyVersions().get(versionNumber);
         if (version == null) {
             throw new IllegalArgumentException("Version not found: " + versionNumber);
         }
+
+        if (version.status() == KeyStatus.ARCHIVED) {
+            throw new IllegalStateException("Version is archived: " + versionNumber);
+        }
+        state.getActiveKey()
+             .filter(former -> former.versionNumber() != versionNumber && former.status() == KeyStatus.ACTIVE)
+             .ifPresent(former -> state.updateKeyVersion(
+             new KeyVersion(former.versionNumber(), former.createdAt(), Instant.now(), KeyStatus.DEPRECATED,
+                            former.rotationId(), former.popProof())));
 
         // Create active version
         var activeVersion = new KeyVersion(
