@@ -103,8 +103,8 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
 public class View {
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
-    /** An accused member has so many times the time to live of a message to answer, in rounds */
-    private static final int ANSWER_TIMES = 4;
+    /** An accused member has at most so many times the time to live of a message to answer, in rounds */
+    private static final int MAX_ANSWER_TIMES = 10;
     /** The observers of a view agree on the next one if fewer than one in three of them are faulty */
     public static final int MINIMUM_BIAS = 3;
     /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
@@ -598,7 +598,8 @@ public class View {
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), ANSWER_TIMES));
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since),
+                                             answerTimes(context.timeToLive())));
                 return own.get();
             });
             return true;
@@ -1784,7 +1785,15 @@ public class View {
     }
 
     static int roundsToAnswer(int timeToLive) {
-        return ANSWER_TIMES * timeToLive;
+        return answerTimes(timeToLive) * timeToLive;
+    }
+
+    /**
+     * Over a slow network the rounds go on while the calls are under way, and an answer can take dozens of them in a small
+     * group too. So only large groups have less than the square of the time to live
+     */
+    private static int answerTimes(int timeToLive) {
+        return Math.min(timeToLive, MAX_ANSWER_TIMES);
     }
 
     void tick() {
@@ -2843,7 +2852,7 @@ public class View {
                 if (asking == null || asking.late) {
                     asking = new Rejoin(currentView(), currentRound());
                     rejoining.put(id, asking);
-                    await(member, asking, Math.ceilDiv(ANSWER_TIMES, 2));
+                    await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
                 }
                 asking.run = note.getRun();
                 asking.epoch = note.getEpoch();

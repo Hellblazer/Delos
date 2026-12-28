@@ -2030,7 +2030,8 @@ public class ViewAgreementTest {
     }
 
     private static int roundsToAnswer(View view) {
-        return 4 * view.getContext().timeToLive();
+        final var ttl = view.getContext().timeToLive();
+        return Math.min(ttl, 10) * ttl;
     }
 
     private static void tick(View view, int rounds) {

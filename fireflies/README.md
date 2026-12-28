@@ -121,8 +121,8 @@ Delos Fireflies also differs from the original Fireflies by enforcing the _shunn
 Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
 has left it out it must rejoin the system again.
 
-An accused member has four times the time to live of a message to answer, in rounds, and at least `rebuttalTime`, 5
-seconds by default. Once it is shunned, an observer still does not vote to leave it out before another 40 rounds, and at
+An accused member has the square of the time to live of a message to answer, in rounds, but at most ten times it, and at
+least `rebuttalTime`, 5 seconds by default. Once it is shunned, an observer still does not vote to leave it out before another 40 rounds, and at
 least `quietTime`, 2 seconds by default, have passed. Its answer may be on the way. If a view keeps it nevertheless, it has
 both times again, as it first has to hear of that view. So a process that is killed keeps its place only if it is back
 before both are over. Set `rebuttalTime` higher where a restart or the answers to calls take longer. A dead member is then
