@@ -89,6 +89,7 @@ import java.util.Objects;
  * @param fastestPaceMs   See {@link Builder#setFastestPace}
  * @param seats           See {@link Builder#setSeats}
  * @param passOnAfterMs   See {@link Builder#setPassOnAfter}
+ * @param slowestGossipMs See {@link Builder#setSlowestGossip}
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -98,7 +99,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
                      LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs, long fastestPaceMs,
-                     Map<Digest, Short> seats, long passOnAfterMs) {
+                     Map<Digest, Short> seats, long passOnAfterMs, long slowestGossipMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -185,6 +186,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   fastestPaceMs                = 10L;     // Default 10ms
         private Map<Digest, Short>     seats                        = Map.of();
         private long                   passOnAfterMs                = 250L;    // Default 250ms
+        private long                   slowestGossipMs              = 1_000L;  // Default 1000ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -278,7 +280,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
-                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs, seats, passOnAfterMs);
+                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs, seats, passOnAfterMs,
+                              slowestGossipMs);
         }
 
         @Override
@@ -431,16 +434,35 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         }
 
         /**
-         * How long a vote that came from its own member is held before it is passed on to others that lack it. The default is
-         * 250 milliseconds. Its member sends it to all, so most have it by then, and its signature is never checked. A few
-         * times what a message takes between the members is enough. Two members without a connection between them get each
-         * other's votes this much later.
+         * How long a unit or vote that came from its own member is held before it is passed on to others that lack it. The
+         * default is 250 milliseconds. Its member sends it to all, so most have it by then, and the signature of a vote is
+         * never checked. A few times what a message takes between the members is enough. Two members without a connection
+         * between them get each other's units and votes this much later. The member itself offers what it has sent to all after
+         * half of this.
          */
         public Builder setPassOnAfter(Duration passOnAfter) {
             if (passOnAfter.isNegative() || passOnAfter.toMillis() > 10_000) {
                 throw new IllegalArgumentException("passOnAfter must be between 0 and 10s: " + passOnAfter);
             }
             this.passOnAfterMs = passOnAfter.toMillis();
+            return this;
+        }
+
+        public Duration getSlowestGossip() {
+            return Duration.ofMillis(slowestGossipMs);
+        }
+
+        /**
+         * The longest round of gossip. Members send their units and votes to all others at once, and gossip brings what is lost
+         * on the way. While it finds nothing each round takes twice as long as the one before, up to this. Once it finds
+         * something the next round is as short as it was at first, see {@link com.hellblazer.delos.ethereal.memberships.ChRbcGossip#start}. What is lost is found within
+         * twice this time. The default is a second. With zero all rounds are as short as the first.
+         */
+        public Builder setSlowestGossip(Duration slowestGossip) {
+            if (slowestGossip.isNegative() || slowestGossip.toMillis() > 10_000) {
+                throw new IllegalArgumentException("slowestGossip must be between 0 and 10s: " + slowestGossip);
+            }
+            this.slowestGossipMs = slowestGossip.toMillis();
             return this;
         }
 

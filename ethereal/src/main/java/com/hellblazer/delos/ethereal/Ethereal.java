@@ -103,6 +103,8 @@ public class Ethereal {
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
     private volatile     Consumer<Missing>               news; // null if nobody wants to know
+    private volatile     Runnable                        lacking      = () -> {
+    };
     private volatile     boolean                         stopped;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -393,6 +395,11 @@ public class Ethereal {
             }
 
             @Override
+            public void whenLacking(Runnable listener) {
+                lacking = Objects.requireNonNull(listener);
+            }
+
+            @Override
             public Gossip gossip(Digest context) {
                 return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
             }
@@ -443,12 +450,18 @@ public class Ethereal {
         }
     }
 
-    /** What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later */
-    private void tell(Missing made) {
+    /**
+     * What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later
+     *
+     * @return whether it is sent to them
+     */
+    private boolean tell(Missing made) {
         final var listener = news;
-        if (listener != null && !isSilent()) {
-            listener.accept(made);
+        if (listener == null || isSilent()) {
+            return false;
         }
+        listener.accept(made);
+        return true;
     }
 
     private Processor openProcessor() {
@@ -484,11 +497,15 @@ public class Ethereal {
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
                 if (isSilent()) {
+                    lacking.run();
                     return builder.build();
                 }
                 final var current = currentEpoch.get();
-                epochs.values().stream().filter(e -> isNamed(e.id(), current)).forEach(
-                e -> builder.addHaves(e.adder().have()));
+                final var named = epochs.values().stream().filter(e -> isNamed(e.id(), current)).toList();
+                named.forEach(e -> builder.addHaves(e.adder().have()));
+                if (order.isHalted() || isOvertaken(current) || named.stream().anyMatch(e -> e.adder().isOverdue())) {
+                    lacking.run();
+                }
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
@@ -548,8 +565,12 @@ public class Ethereal {
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing, seatOf(partner));
+                        if (epoch.adder().updateFrom(missing, seatOf(partner))) {
+                            lacking.run();
+                        }
                         haves.put(epoch.adder(), missing.getHaves());
+                    } else {
+                        notTaken(missing);
                     }
                 });
                 answer(haves, List.of(), builder);
@@ -571,10 +592,19 @@ public class Ethereal {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
                         epoch.adder().updateFrom(missing, seatOf(partner));
+                    } else {
+                        notTaken(missing);
                     }
                 });
             }
         };
+    }
+
+    /** What is of an epoch that is not open here yet is lost, and so has to come again */
+    private void notTaken(Missing missing) {
+        if (missing.getEpoch() > currentEpoch.get()) {
+            lacking.run();
+        }
     }
 
     /** @return the partner's index in the committee, or -1 if it is unknown or its connection does not prove who it is */

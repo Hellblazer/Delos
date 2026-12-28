@@ -32,6 +32,7 @@ public class Waiting implements Comparable<Waiting> {
     private final    List<Waiting>          children       = new ArrayList<>();
     private final    PreUnit                pu;
     private final    PreUnit_s              serialized;
+    private final    long                   came           = System.nanoTime();
     private volatile Unit                   decoded;
     private volatile int                    missingParents = 0;
     private          AtomicReference<State> state          = new AtomicReference<>(State.PROPOSED);
@@ -80,6 +81,11 @@ public class Waiting implements Comparable<Waiting> {
         }
         return Integer.compare(height(), o.height());
 
+    }
+
+    /** Whether the unit has been here for longer than this */
+    boolean isOlderThan(long nanos) {
+        return System.nanoTime() - came > nanos;
     }
 
     public short creator() {

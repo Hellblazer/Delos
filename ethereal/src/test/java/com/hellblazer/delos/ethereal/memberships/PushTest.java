@@ -37,6 +37,7 @@ public class PushTest {
     private final ScheduledExecutorService     scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
     private final Member                       slow      = new MockMember(id.prefix(2));
     private final AtomicInteger                syncs     = new AtomicInteger();
+    private final AtomicInteger                lacks     = new AtomicInteger();
     private       Push                         push;
 
     private static Missing vote(int epoch, long unit) {
@@ -144,8 +145,13 @@ public class PushTest {
         });
         push.tell(vote(1, 1));
         eventually(() -> calls.get() == 1);
+        assertEquals(0, lacks.get(), "as long as it takes nothing there is nothing to bring it");
         push.tell(vote(1, 2));
         eventually(() -> votes(slow) == 1);
+        eventually(() -> lacks.get() == 1);
+        push.tell(vote(1, 3));
+        eventually(() -> votes(slow) == 2);
+        assertEquals(1, lacks.get());
         assertEquals(2, got(slow).peek().getMissings(0).getPrevotes(0).getVote().getUnit());
     }
 
@@ -191,7 +197,8 @@ public class PushTest {
     }
 
     private Push push(Push.Sender sender) {
-        return new Push(id, id, List.of(slow, fast), sender, syncs::incrementAndGet, scheduler);
+        return new Push(id, id, List.of(slow, fast), sender, syncs::incrementAndGet, lacks::incrementAndGet,
+                        scheduler);
     }
 
     private int votes(Member member) {
