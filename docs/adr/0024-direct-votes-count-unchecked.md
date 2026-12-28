@@ -28,6 +28,8 @@ Two members without a connection between them get the votes of each other throug
 
 Faulty members can make one honest member output a unit with votes that no other member can be shown. The others get there with the votes of the honest members, which each of them can show: an honest member commits a unit once more than f have.
 
+A vote with a signature that is not valid stays named in what a member says it has. The sums over the votes of its level (`Have`) then stay different from those of members that lack it, so a faulty member can take away what the sums save there. That costs time only.
+
 There is a limit to that. An epoch is dropped after `epochsHeld` later ones. If up to f members have dropped an epoch, the commit of one of them for some unit never reached any member that still holds the epoch, and these do not have a quorum of prevotes for the unit either, then members that are behind in that epoch lack one commit. It takes someone that keeps the messages of one honest member from all that are behind, for all these epochs, and f faulty members besides. Once more than f members are past the epoch by as much, those behind take its order from them. Until then they wait.
 
 An identity key is now enough to cast the vote of its member at whoever it connects to, where the consensus key was needed before. That holds too for a key that was replaced, as long as the other has not learned of it.
