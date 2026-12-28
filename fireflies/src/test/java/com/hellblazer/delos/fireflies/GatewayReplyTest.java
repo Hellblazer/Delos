@@ -488,8 +488,8 @@ public class GatewayReplyTest {
     @Test
     public void theAnswersOfARoundCountForAQuarterOfTheTime() {
         assertEquals(Duration.ofMillis(1250), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(5), 9));
-        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(100), 9));
-        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ZERO, Duration.ofMillis(100), 9));
+        assertEquals(Duration.ofMillis(2250), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(250), 9));
+        assertEquals(Duration.ofMillis(900), Binding.answersCount(Duration.ZERO, Duration.ofMillis(100), 9));
     }
 
     @Test

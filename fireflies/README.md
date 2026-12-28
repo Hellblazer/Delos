@@ -108,8 +108,8 @@ using a clever windowing proxy for stability as Rapid does, Delos reuses the Acc
 protocol. Member  _instability_  is defined as existing  _rebuttal timers_  when the vote is proposed. If there are no
 rebuttal timers, the View is considered to be in a  _stable_  state for the member. As some member may always be
 accused, a member also counts as stable once it has waited for twice the time that an accused member has to answer. Those
-that may still answer stay in the view. The vote also waits until no join has come for 100 rounds and nobody was shunned
-for 200, but for 300 rounds more in all, whatever comes meanwhile. When a member is stable, and if
+that may still answer stay in the view. The vote also waits until no join has come for 20 rounds and nobody was shunned
+for 40 and for `quietTime`, but for 60 rounds and `quietTime` more in all, whatever comes meanwhile. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
 consensus on the membership. A majority of equal votes is confirmed, and a majority of equal confirmations installs the
@@ -120,6 +120,13 @@ view, in the gossip round in which it is there. A timer is only for votes that d
 Delos Fireflies also differs from the original Fireflies by enforcing the _shunning_ of members that have failed. In
 Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
 has left it out it must rejoin the system again.
+
+An accused member has four times the time to live of a message to answer, in rounds, and at least `rebuttalTime`, 5
+seconds by default. Once it is shunned, an observer still does not vote to leave it out before another 40 rounds, and at
+least `quietTime`, 2 seconds by default, have passed. Its answer may be on the way. If a view keeps it nevertheless, it has
+both times again, as it first has to hear of that view. So a process that is killed keeps its place only if it is back
+before both are over. Set `rebuttalTime` higher where a restart or the answers to calls take longer. A dead member is then
+kept for as much longer. All members should have the same settings.
 
 Until then a member that was only silent can come back, as in the original protocol: whoever has shunned it takes it back
 with a note for the present view that comes after the one held. Every ten rounds a member asks one of those it has shunned

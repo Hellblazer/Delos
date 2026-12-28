@@ -103,6 +103,8 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
 public class View {
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
+    /** An accused member has so many times the time to live of a message to answer, in rounds */
+    private static final int ANSWER_TIMES = 4;
     /** The observers of a view agree on the next one if fewer than one in three of them are faulty */
     public static final int MINIMUM_BIAS = 3;
     /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
@@ -164,6 +166,8 @@ public class View {
     private final    NavigableSet<Digest>                        shunned             = new ConcurrentSkipListSet<>();
     /** Those of them that were shunned for what they did. No later note of theirs counts */
     private final    Set<Digest>                                 banned              = new ConcurrentSkipListSet<>();
+    /** Since when they are shunned */
+    private final    Map<Digest, GivenUp>                        givenUp             = new ConcurrentHashMap<>();
     /** The member of the shunned that was asked last */
     private volatile Digest                                      asked;
     /** The members that have asked to join the view that they are in, and are not back yet. Under the monitor of each */
@@ -594,7 +598,7 @@ public class View {
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), ANSWER_TIMES));
                 return own.get();
             });
             return true;
@@ -850,7 +854,7 @@ public class View {
                     accusers = member.getAccusations().map(AccusationWrapper::getAccuser).collect(Collectors.toSet());
                 }
                 stopRebuttalTimer(member);
-                kept = isBack(note) && shunned.remove(member.getId());
+                kept = isBack(note) && takeOff(member.getId());
                 member.setNote(note);
                 final var asking = rejoining.get(member.getId());
                 if (asking != null && asking.isOver(note)) {
@@ -1610,7 +1614,7 @@ public class View {
                  context.isActive(digest) ? "active" : "failed", digest, context.getId(), currentView(), node.getId());
         context.remove(digest);
         withoutView.remove(digest);
-        shunned.remove(digest);
+        takeOff(digest);
         banned.remove(digest);
         if (metrics != null) {
             metrics.recordLeave();
@@ -1736,6 +1740,51 @@ public class View {
 
     Stream<Digest> streamShunned() {
         return shunned.stream();
+    }
+
+    /**
+     * Those of the shunned that a vote of this member leaves out. One that was only silent, and was given up on a moment
+     * before, may have its answer on the way. The end of all waiting for a vote can come at just that moment.
+     */
+    Stream<Digest> streamLeaving() {
+        return shunned.stream().filter(id -> banned.contains(id) || roundsUntilLeaving(id) == 0);
+    }
+
+    /** @return the rounds until the vote may leave out the first of those that are shunned, or 0 if there is one or none */
+    long roundsUntilLeaving() {
+        return shunned.stream().mapToLong(id -> banned.contains(id) ? 0 : roundsUntilLeaving(id)).min().orElse(0);
+    }
+
+    private long roundsUntilLeaving(Digest id) {
+        final var since = givenUp.get(id);
+        if (since == null) {
+            return 1; // it is being taken back
+        }
+        final var young = ViewManagement.SHUN_QUIESCENCE_ROUNDS + (since.kept ? roundsToAnswer() : 0);
+        final var nanos = params.quietTime().toNanos() + (since.kept ? params.rebuttalTime().toNanos() : 0);
+        final var rounds = young - (currentRound() - since.round);
+        return rounds > 0 ? rounds : System.nanoTime() - since.nanos < nanos ? 1 : 0;
+    }
+
+    /** A new view keeps those that are shunned. They have to hear of it and make a note for it, so their time begins anew */
+    void keepShunned() {
+        givenUp.replaceAll((_, _) -> new GivenUp(System.nanoTime(), currentRound(), true));
+    }
+
+    /** @return whether the member was shunned */
+    private boolean takeOff(Digest id) {
+        final var was = shunned.remove(id);
+        givenUp.remove(id);
+        return was;
+    }
+
+    /** @return the rounds that an accused member has to answer. It also has {@link Parameters#rebuttalTime()} */
+    int roundsToAnswer() {
+        return roundsToAnswer(context.timeToLive());
+    }
+
+    static int roundsToAnswer(int timeToLive) {
+        return ANSWER_TIMES * timeToLive;
     }
 
     void tick() {
@@ -2519,6 +2568,7 @@ public class View {
             if (about != null && member.getNote() != about) {
                 return;
             }
+            givenUp.putIfAbsent(member.getId(), new GivenUp(System.nanoTime(), currentRound(), false));
             shunned.add(member.getId());
             // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
             var pending = pendingRebuttals.remove(member.getId());
@@ -2793,7 +2843,7 @@ public class View {
                 if (asking == null || asking.late) {
                     asking = new Rejoin(currentView(), currentRound());
                     rejoining.put(id, asking);
-                    await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
+                    await(member, asking, Math.ceilDiv(ANSWER_TIMES, 2));
                 }
                 asking.run = note.getRun();
                 asking.epoch = note.getEpoch();
@@ -2810,8 +2860,7 @@ public class View {
      * @param part - 1 for all of it, 2 for half
      */
     boolean hasPassed(int part, long since, int round) {
-        final var ttl = context.timeToLive();
-        return currentRound() - round >= ttl * ttl / part
+        return currentRound() - round >= roundsToAnswer() / part
         && System.nanoTime() - since >= params.rebuttalTime().toNanos() / part;
     }
 
@@ -2892,7 +2941,7 @@ public class View {
             }
             accused = member.isAccused();
             stopRebuttalTimer(member); // and the accusations, or nobody could accuse it again
-            shunned.remove(member.getId());
+            takeOff(member.getId());
             // Another run may count its epochs from the start. It makes a later note once it hears of the one from before
             if (usable && member.getNote() != null && !note.getRun().equals(member.getNote().getRun())) {
                 member.setNote(note);
@@ -3253,14 +3302,15 @@ public class View {
     /**
      * The member has not installed the present view yet, and those that have do not vote on the one before any more. It
      * gets what has installed it here. So does one that this has voted out, which would not hear of it otherwise: it is
-     * refused in all else.
+     * refused in all else. One that was only silent, and that the present view has kept, may not have heard of it either, and
+     * is back once it has.
      *
      * @return the reply, or null if the member is not one that is just behind
      */
     private Gossip handOn(Digest from, SayWhat request) {
         final var last = handedOn;
         if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
-        || shunned.contains(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
+        || banned.contains(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
             return null;
         }
         final var updates = within(MAX_VOTE_BYTES,
@@ -3400,6 +3450,14 @@ public class View {
     private boolean verify(SelfAddressingIdentifier id, SigningThreshold threshold, JohnHancock signature,
                            InputStream message) {
         return verifiers.verifierFor(id).map(value -> value.verify(threshold, signature, message)).orElse(false);
+    }
+
+    /**
+     * When a member was shunned
+     *
+     * @param kept - whether that was in an earlier view, and this is when the present one was installed
+     */
+    private record GivenUp(long nanos, int round, boolean kept) {
     }
 
     /** Too few observers have said something on this level since then. Times is by how much the next warning is later */
@@ -3966,7 +4024,7 @@ public class View {
         synchronized int countRebuttal() {
             final var now = System.nanoTime();
             final var round = currentRound();
-            if (round - rebuttalRound > 4 * context.timeToLive() * context.timeToLive()
+            if (round - rebuttalRound > 4 * roundsToAnswer()
             && now - rebuttalTime > 4 * params.rebuttalTime().toNanos()) {
                 rebuttals = 0;
             }
