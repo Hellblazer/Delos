@@ -88,6 +88,7 @@ public class ViewAssembly {
     private              boolean                       voted;
     private              boolean                       electing      = true; // the proposals of this attempt count
     private              int                           attempt;
+    private              int                           unchosen; // epochs in which there was no committee to choose
     /* New attempts since this member last knew of another view, and the newest it knew then. For its pace only */
     private volatile     int                           vain;
     private volatile     Digest                        newest;
@@ -290,6 +291,9 @@ public class ViewAssembly {
             if (again) {
                 vote();
             }
+            if (selected == null && ++unchosen % LONGEST_WAIT == 0) {
+                countInVain(); // as good as an attempt
+            }
         } else if (isElecting()) {
             if (viewProposals.size() >= majority()) {
                 vote();
@@ -307,14 +311,15 @@ public class ViewAssembly {
     }
 
     /**
-     * Whether nothing is left but to wait for members to come: the committees of several attempts had too few. Epochs that
+     * Whether nothing is left but to wait for members to come: the committees of several attempts had too few, or no view
+     * known for as long has enough members for a committee. Epochs that
      * follow each other fast bring none, and all are kept until the next view is entered. The joins of members that come
      * are something to say, so they are not held up by a rest, and with enough of them there is none. Once this member
      * knows of another view there are as many attempts in haste again: those who came may be in none of the committees
      * chosen so far, nor in the next.
      */
     boolean isWaitingLong() {
-        return vain > LAST_IN_HASTE && lacksKeys() && Objects.equals(newest, newest());
+        return vain > LAST_IN_HASTE && (selected == null || lacksKeys()) && Objects.equals(newest, newest());
     }
 
     private void countInVain() {
@@ -396,6 +401,7 @@ public class ViewAssembly {
         log.debug("Selected: {} attempt: {} on: {}", chosen, attempt, params().member().getId());
         onConsensus.accept(chosen);
         if (previous == null) {
+            vain = 0; // these have not been waited for yet
             transitions.viewAcquired();
         } else {
             transitions.checkAssembly();
