@@ -109,19 +109,19 @@ final class LostEpochs {
             lost.accept(gone);
         }
         if (complete) {
-            var taken = false;
             try {
-                taken = give.take(asked.getEpoch(), believed, List.copyOf(units));
-            } finally {
+                final var taken = give.take(asked.getEpoch(), believed, List.copyOf(units));
                 synchronized (this) {
-                    giving = false;
                     if (taken) {
                         last = server;
-                        want(-1);
                     } else {
                         refused = asked.getEpoch();
-                        want(-1);
                     }
+                }
+            } finally { // if it failed, it asks again
+                synchronized (this) {
+                    giving = false;
+                    want(-1);
                 }
             }
         }

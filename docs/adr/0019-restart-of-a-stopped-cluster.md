@@ -69,7 +69,7 @@ More than f members without their log cannot be seated. If the seated ones are t
 
 A cluster that is stopped seconds after its genesis, when only one or two members hold the genesis block, does not resume. It has to start again with empty stores (Delos-wwke).
 
-A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) or more behind the others gets the epochs they have dropped from their logs, and goes on in the same view (see ADR-0014, "Handing over lost epochs"). For that every log names the units of each epoch that was ordered, 32 bytes for a unit.
+A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) or more behind the others gets the epochs they have dropped from the logs of the others, and goes on in the same view, if f+1 correct members which have ordered them keep a log on disk (see ADR-0014, "Handing over lost epochs"). For that every log names the units of each epoch that was ordered, 32 bytes for a unit.
 
 ### Invariants a change must not break
 

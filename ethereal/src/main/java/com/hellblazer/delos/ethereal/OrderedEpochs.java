@@ -21,8 +21,8 @@ import java.util.*;
  * @author hal.hildebrand
  */
 final class OrderedEpochs {
-    // the epochs whose units were looked for last. Those who ask are few, and ask for one epoch at a time
-    private static final int REMEMBERED = 8;
+    // the epochs whose units were looked for last. Of each it is some kilobytes, and to look costs reading all its units
+    private static final int REMEMBERED = 256;
 
     private final DigestAlgorithm      algorithm;
     private final ConsensusLog         journal;

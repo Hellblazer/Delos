@@ -104,7 +104,7 @@ A halted member asks each partner it gossips with (`Gossiper.ordered`, `LostEpoc
 2. It asks one of these for the units, in parts of the largest size of a message. Each unit is checked against its hash. If the partner sends something else, does not answer, or has not sent all within 20 seconds, another one is asked for the rest. The time doubles when all have failed.
 3. It writes the units (`LogEntry.taken`) and then the order (`LogEntry.given`) to its own log, syncs it, and hands the rounds on. Those it had handed on before are left out. The epoch counts as ordered here from then on.
 
-It goes on with the next epoch as long as that one is lost too. An epoch is lost if it closed here, if f+1 members have dealt units `epochsHeld` or more after it, or if f+1 members answer that they no longer hold it. A later epoch is got from the others by gossip as usual.
+It goes on with the next epoch as long as that one is lost too. An epoch is lost if it closed here, if f+1 members have dealt units `epochsHeld` or more after it, or if f+1 members answer that they no longer hold it. Both go on counting while the member is halted. A later epoch is got from the others by gossip as usual.
 
 The hash of a unit does not cover its signature, so a partner can send a unit with another signature. That does no harm. The f+1 members vouch for the content, and nothing is decided from the signature of a unit in an epoch that is over.
 
@@ -114,7 +114,7 @@ If what f+1 members say contradicts what the member itself has handed on of that
 
 It makes its first unit there long after the others have made theirs, which is what any slow member does. It contradicts nothing it had said, because it had made no unit of that epoch.
 
-**Limits.** Only members of the committee are answered. Each gets one answer at a time, and over some time no more than 16 MB a second (`Allowance`). Over that the answer is "later". A member serves from a file handle of its own and does not hold the lock of the log meanwhile. The one that asks does so for at most 200 ms in one round of gossip.
+**Limits.** Only members of the committee are answered. Each gets one answer at a time, over some time no more than 16 MB a second, and no more than a quarter of the time of one thread (`Allowance`). Over that the answer is "later". A member serves from a file handle of its own and does not hold the lock of the log meanwhile. The one that asks does so for at most 200 ms in one round of gossip.
 
 ### Memory bounds
 
@@ -133,7 +133,7 @@ A change must keep these true.
 1. A unit at or beyond `firstMissing[c] + WINDOW` is not stored, not voted on, and not marked failed.
 2. `firstMissing[c]` never decreases within an epoch.
 3. At most `epochsHeld` epochs are held: the current one and those just before it.
-4. A member opens `e+1` only by its own first unit after finishing `e`, by more than f verified first units of `e+1` from distinct, non-blacklisted creators, or after it was given all epochs that are lost to it, by the word of f+1 members, up to the first that is not.
+4. A member opens `e+1` only by its own first unit after finishing `e`, by more than f verified first units of `e+1` from distinct, non-blacklisted creators, or after it was given `e` as f+1 members have ordered it. `e` was lost here and has ended then, so there is an `e+1`.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
 6. A halted member signals once for an epoch. After an epoch that closed unordered it produces no preblock of that epoch or of a later one before it has that epoch from f+1 others.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.

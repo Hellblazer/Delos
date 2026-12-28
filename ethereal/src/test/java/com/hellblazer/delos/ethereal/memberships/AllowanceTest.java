@@ -48,6 +48,21 @@ public class AllowanceTest {
     }
 
     @Test
+    public void anAnswerThatTakesLongCountsForMore() {
+        var one = DigestAlgorithm.DEFAULT.digest("one");
+        long busy = 0;
+        for (var i = 0; i < 10_000; i++, now += TimeUnit.MILLISECONDS.toNanos(1)) {
+            if (given.begin(one)) {
+                now += TimeUnit.MILLISECONDS.toNanos(3);
+                i += 3;
+                given.end(one, 10);
+                busy += 3;
+            }
+        }
+        assertTrue(busy > 2_400 && busy < 2_600, "busy for ms: " + busy);
+    }
+
+    @Test
     public void smallAnswersFollowOneAnother() {
         var one = DigestAlgorithm.DEFAULT.digest("one");
         for (var i = 0; i < 100; i++) {

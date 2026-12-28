@@ -144,6 +144,11 @@ final class EpochOrder {
         return epoch <= lost ? -1 : lost + 1;
     }
 
+    /** The first epoch that is neither wholly ordered here nor known to be lost */
+    synchronized int firstWanted() {
+        return Math.max(epoch, lost + 1);
+    }
+
     /** This epoch, and those before it, are not to be had any more, except from those who have ordered them */
     void lost(int newest) {
         final int at;

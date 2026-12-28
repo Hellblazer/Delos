@@ -945,7 +945,7 @@ public class Ethereal {
         final var rounds = OrderedEpochs.rounds(ordered, units, config.digestAlgorithm(), config.nProc());
         openUntil(epoch);
         if (!order.give(epoch, rounds)) {
-            return false;
+            return true; // it is ordered already
         }
         log.info("Epoch: {} taken from {} on: {}", epoch, own ? "the log" : "others", config.logLabel());
         if (!restoring) {
@@ -1072,9 +1072,12 @@ public class Ethereal {
         return epoch >= current - 1 || epoch == order.epoch();
     }
 
-    /** Whether one who has opened the far epoch no longer holds the first which is not wholly ordered here */
+    /**
+     * Whether one who has opened the far epoch no longer holds the first which is neither wholly ordered here nor known
+     * to be lost
+     */
     private boolean isOutOfReach(int far) {
-        return currentEpoch.get() >= 0 && far >= order.epoch() + config.epochsHeld() && !isHalted();
+        return currentEpoch.get() >= 0 && far >= order.firstWanted() + config.epochsHeld();
     }
 
     /**

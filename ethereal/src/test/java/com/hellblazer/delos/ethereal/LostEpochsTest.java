@@ -37,6 +37,7 @@ public class LostEpochsTest {
     private final Set<Integer>                  own     = new HashSet<>();
     private final List<List<PreUnit_s>>         taken   = new ArrayList<>();
     private       boolean                       agrees  = true;
+    private       boolean                       fails   = false; // once
     private       int                           lacking = 0;
     private       int                           newest  = 0; // that is lost
     private       long                          now     = 42;
@@ -52,6 +53,10 @@ public class LostEpochsTest {
         assertEquals(lacking, epoch);
         if (!agrees) {
             return false;
+        }
+        if (fails) {
+            fails = false;
+            throw new IllegalStateException("full");
         }
         assertEquals(ordered(epoch), ordered);
         taken.add(units);
@@ -318,6 +323,22 @@ public class LostEpochsTest {
         for (var i = 1; i < 4; i++) {
             assertNull(asker.asks(id(i)));
         }
+    }
+
+    @Test
+    public void asksAgainWhenTakingItFailed() {
+        fails = true;
+        say(1, ordered(0));
+        say(2, ordered(0));
+        assertThrows(IllegalStateException.class, () -> {
+            honest(1);
+            honest(2);
+        });
+        assertEquals(List.of(), taken);
+        for (var i = 0; i < 10 && taken.isEmpty(); i++) {
+            honest(1 + i % 3);
+        }
+        assertEquals(List.of(units(0)), taken);
     }
 
     @Test

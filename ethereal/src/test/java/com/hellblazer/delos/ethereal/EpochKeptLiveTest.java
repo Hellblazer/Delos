@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -48,6 +49,7 @@ public class EpochKeptLiveTest {
     private static List<SigningMember> members;
 
     private final List<Member> started = new ArrayList<>();
+    private       int          withheld = -1; // the epoch of which the third member keeps its share of the end
     private       boolean      asking; // whether those that have lost epochs ask for them
 
     @BeforeAll
@@ -480,6 +482,113 @@ public class EpochKeptLiveTest {
         goOn(again(left, dir), 4);
     }
 
+    /** The liar works until the others have ordered an epoch, keeps its share of the end of it, and falls silent then */
+    @Test
+    public void aLiarKeepsItsShareAndFallsSilent(@TempDir Path dir) throws Exception {
+        var all = halted(3, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(all, null, 1, new AtomicInteger());
+        var newest = all.stream().mapToInt(m -> m.opened.getLast()).max().orElseThrow() + 1;
+        withheld = newest;
+        rounds(all, null, 60, new AtomicInteger());
+        assertTrue(all.get(2).creatorEpoch() > newest, "setup: the liar has the shares of the others");
+        rounds(left, null, 20, new AtomicInteger());
+        assertEquals(newest, all.get(0).creatorEpoch(), "setup");
+        assertEquals(newest, all.get(1).creatorEpoch(), "setup");
+        assertTrue(all.get(3).ethereal.isHalted(), "setup");
+
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** The liar makes no units any more, but answers with what is wrong: first another order, or the right one and other units */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void aLiarGivesWhatIsWrong(boolean order, @TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+        var late = all.get(3);
+        var liar = all.get(2).ethereal.processor();
+        var id = members.get(2).getId();
+        var lies = 0;
+        asking = true;
+        for (var i = 0; i < 1000 && late.ethereal.isHalted(); i++) {
+            for (var asked = late.ethereal.processor().asks(id); asked != null; asked = late.ethereal.processor().asks(id)) {
+                var answer = liar.ordered(asked).toBuilder();
+                if (asked.getUnits()) {
+                    lies++;
+                    answer.setUnits(0, answer.getUnits(0).toBuilder().setData(ByteString.copyFromUtf8("a lie")));
+                } else if (order) {
+                    lies++;
+                    var rounds = new ArrayList<>(answer.getOrdered().getRoundsList());
+                    Collections.reverse(rounds);
+                    answer.getOrderedBuilder().clearRounds().addAllRounds(rounds);
+                }
+                late.ethereal.processor().answered(id, asked, answer.build());
+            }
+            ask(late, all.get(i % 2));
+        }
+        assertTrue(lies > 0, "setup");
+        goOn(left, 4);
+        goOn(again(left, dir), 4);
+    }
+
+    /** The member had voted for the other of two first units of a liar in the epoch that it is given, and starts again */
+    @Test
+    public void aMemberThatVotedForAnotherUnitTakesWhatWasOrdered(@TempDir Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        var late = all.get(3);
+        var other = dealings(members, 0, 2);
+        late.ethereal.processor().updateFrom(carrying(late.config, 0, List.copyOf(other)));
+        late.quiesce();
+        var others = all.subList(0, 3);
+        for (var i = 0; i < 600 && others.stream().anyMatch(m -> !m.out.contains("begins|8")); i++) {
+            rounds(others, null, 1, new AtomicInteger());
+        }
+        for (var i = 0; i < 100 && !late.ethereal.isHalted(); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertTrue(late.ethereal.isHalted(), "setup");
+        var left = List.of(all.get(0), all.get(1), late);
+
+        asking = true;
+        goOn(left, 4);
+        goOn(again(left, dir), 4);
+        var hash = latin(other.getFirst().hash().toDigeste().toByteString());
+        var voted = FileConsensusLog.read(Files.copy(dir.resolve("log-3"), dir.resolve("copy")))
+                                    .stream()
+                                    .anyMatch(e -> latin(e.toByteString()).contains(hash));
+        assertTrue(voted, "setup: no vote for the other unit");
+    }
+
+    private static String latin(ByteString bytes) {
+        return bytes.toString(StandardCharsets.ISO_8859_1);
+    }
+
+    /** Without the share of this member of the end of the epoch it withholds, and all that shows it to others */
+    private Update from(Member member, Update update) {
+        if (withheld < 0 || member.config.pid() != 2) {
+            return update;
+        }
+        var all = Update.newBuilder();
+        for (var missing : update.getMissingsList()) {
+            if (missing.getEpoch() <= withheld) {
+                var some = missing.toBuilder().clearUnits();
+                missing.getUnitsList()
+                       .stream()
+                       .filter(u -> PreUnit.decode(u.getId()).creator() != 2 || missing.getEpoch() < withheld
+                       || PreUnit.decode(u.getId()).height() <= member.config.lastLevel() || u.getData().isEmpty())
+                       .forEach(some::addUnits);
+                all.addMissings(some);
+            }
+        }
+        return all.build();
+    }
+
     /** They stop while it is halted. Of what is open again after the start it has nothing but its log */
     @ParameterizedTest
     @ValueSource(ints = { 3, 4, 8 })
@@ -783,7 +892,9 @@ public class EpochKeptLiveTest {
                     var reply = to.ethereal.processor()
                                            .gossip(from.ethereal.processor()
                                                                 .gossip(DigestAlgorithm.DEFAULT.getOrigin()));
-                    var back = from.ethereal.processor().update(from == late ? withoutFirstEpoch(reply) : reply);
+                    reply = from(to, reply);
+                    var back = from(from, from.ethereal.processor()
+                                                       .update(from == late ? withoutFirstEpoch(reply) : reply));
                     to.ethereal.processor().updateFrom(to == late ? withoutFirstEpoch(back) : back);
                     if (asking) {
                         ask(from, to);
