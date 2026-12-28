@@ -117,6 +117,10 @@ The naming reflects what the protocol provides:
 - Byzantine defenses: rate limiting, signature verification, equivocation detection
 - Bloom filter-based set reconciliation for efficient synchronization
 - Bounded memory usage even under Byzantine attack
+- A member exchanges once in a round with each member that follows it, however many rings it follows on. One that was late
+  to answer is asked on each of them
+- Where messages have an order, a member can say up to which position it needs none, and is not sent those. It passes on
+  only what it was sent
 
 ### Implementation
 
