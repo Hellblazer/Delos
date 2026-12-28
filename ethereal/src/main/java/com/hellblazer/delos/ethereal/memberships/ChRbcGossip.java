@@ -155,7 +155,7 @@ public class ChRbcGossip {
 
     /**
      * Start the receiver's gossip. While it finds nothing that is lacking here or there, each round takes twice as long as the
-     * one before, up to {@link Config#slowestGossipMs}. After a round in which it did, the next is as short as the first.
+     * one before, up to {@link Config#slowestGossipMs}. Once it does, the rest of that round and the next go as fast as the first.
      *
      * @param duration of the first round, in which this member gossips once with each of the others
      */
@@ -272,9 +272,11 @@ public class ChRbcGossip {
         if (others.isEmpty()) {
             return;
         }
+        final var shortest = calculateAdaptiveInterval(interval).toNanos();
+        if (asked != 0 && lacking.get()) {
+            round = shortest; // the rest of it. Each of the others still has its turn, and the next round is short too
+        }
         if (asked == 0) {
-            // Only here: a round cut short would leave some of the others without their turn
-            final var shortest = calculateAdaptiveInterval(interval).toNanos();
             round = lacking.getAndSet(false) ? shortest : Math.max(shortest, Math.min(slowest, 2 * round));
             Entropy.secureShuffle(others);
         }
@@ -291,13 +293,13 @@ public class ChRbcGossip {
         }
     }
 
-    /** Something was lost, so the next round is a short one. One that merely does not answer is not a reason */
+    /** Something was lost, so gossip goes faster again. One that merely does not answer is not a reason */
     private void lacking() {
         lacking.set(true);
     }
 
-    // Test seam
-    Duration round() {
+    /** How long a round of gossip takes now */
+    public Duration round() {
         return Duration.ofNanos(round);
     }
 
@@ -458,12 +460,12 @@ public class ChRbcGossip {
             var u = processor.update(update, link.getMember().getId());
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
+                link.update(ContextUpdate.newBuilder().setUpdate(u).build());
                 if (u.getMissingsList()
                      .stream()
                      .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0)) {
                     lacking(); // there, and so perhaps at others
                 }
-                link.update(ContextUpdate.newBuilder().setUpdate(u).build());
             }
         } catch (StatusRuntimeException e) {
             log.debug("gossiping[{}] failed: {} with: {} with {} on: {}", id, e.getMessage(), member.getId(),

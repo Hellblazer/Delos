@@ -1412,7 +1412,7 @@ public class Adder {
 
     /**
      * Whether others get this from its own member about now. It is not offered to them meanwhile, as most would get it twice.
-     * Gossip then brings only what is lost, and so can tell whether there is any
+     * What gossip brings is then mostly what was lost, and that tells it how fast to go
      */
     private boolean isOnItsWay(Digest name, long now) {
         final var until = onItsWay.get(name);

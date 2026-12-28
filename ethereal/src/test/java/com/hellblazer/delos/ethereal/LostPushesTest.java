@@ -21,6 +21,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,13 +30,14 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Nothing that the others send to the last member at once arrives, and none of them is told. It has only what gossip brings,
- * while they go on at full speed, and orders the same as they do.
+ * Gossip brings what is lost, and is slow while nothing is. In most of these nothing that the others send to the last member at
+ * once arrives, and none of them is told. It has only what gossip brings, while they go on at full speed.
  *
  * @author hal.hildebrand
  */
@@ -60,6 +62,28 @@ public class LostPushesTest {
     @ValueSource(ints = { 4, 13 })
     @Timeout(240)
     public void gossipBringsAllOfIt(int size) throws Exception {
+        start(size, true, Numbers::new);
+
+        assertTrue(Utils.waitForCondition(200_000, 10, () -> ordered.stream().allMatch(o -> o.size() >= WRITES)),
+                   () -> "ordered: " + ordered.stream().map(List::size).toList());
+        for (var o : ordered) {
+            assertEquals(ordered.getFirst().subList(0, WRITES), o.subList(0, WRITES));
+        }
+    }
+
+    /** Nothing keeps gossip at its full rate where there is nothing to say and nothing is lost */
+    @Test
+    @Timeout(120)
+    public void gossipOfAnIdleCommitteeGetsSlow() throws Exception {
+        start(4, false, _ -> new Nothing());
+        for (var gossip : gossipers) {
+            assertTrue(Utils.waitForCondition(60_000, 10, () -> gossip.round().equals(Duration.ofSeconds(1))),
+                       () -> "rounds: " + gossipers.stream().map(ChRbcGossip::round).toList());
+        }
+    }
+
+    /** @param lost - whether the last member hears only gossip */
+    private void start(int size, boolean lost, IntFunction<DataSource> sources) throws Exception {
         List<SigningMember> members = TestMembers.of(size);
         var verifiers = members.stream().map(m -> (Verifier) m).toArray(Verifier[]::new);
         var seats = new HashMap<Digest, Short>();
@@ -77,7 +101,7 @@ public class LostPushesTest {
             comms.add(com);
             var mine = new CopyOnWriteArrayList<String>();
             ordered.add(mine);
-            var source = new Numbers(pid);
+            var source = sources.apply(pid);
             var controller = new Ethereal(config, 1024 * 1024, source,
                                           (data, _) -> data.stream()
                                                            .filter(d -> !d.isEmpty())
@@ -87,18 +111,28 @@ public class LostPushesTest {
             controllers.add(controller);
             var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
             schedulers.add(scheduler);
-            var processor = pid == size - 1 ? new OnlyGossip(controller.processor()) : controller.processor();
+            var processor = lost && pid == size - 1 ? new OnlyGossip(controller.processor()) : controller.processor();
             gossipers.add(new ChRbcGossip(DigestAlgorithm.DEFAULT.getOrigin(), members.get(pid),
                                           List.<Member>copyOf(members), processor, com, null, scheduler, config));
         }
         controllers.forEach(Ethereal::start);
         comms.forEach(Router::start);
         gossipers.forEach(g -> g.start(Duration.ofMillis(100)));
+    }
 
-        assertTrue(Utils.waitForCondition(200_000, 10, () -> ordered.stream().allMatch(o -> o.size() >= WRITES)),
-                   () -> "ordered: " + ordered.stream().map(List::size).toList());
-        for (var o : ordered) {
-            assertEquals(ordered.getFirst().subList(0, WRITES), o.subList(0, WRITES));
+    private static class Nothing implements DataSource {
+        @Override
+        public ByteString getData() {
+            return ByteString.EMPTY;
+        }
+
+        @Override
+        public boolean hasData() {
+            return false;
+        }
+
+        @Override
+        public void whenFilled(Runnable wake) {
         }
     }
 

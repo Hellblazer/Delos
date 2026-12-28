@@ -455,8 +455,9 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         /**
          * The longest round of gossip. Members send their units and votes to all others at once, and gossip brings what is lost
          * on the way. While it finds nothing each round takes twice as long as the one before, up to this. Once it finds
-         * something the next round is as short as it was at first, see {@link com.hellblazer.delos.ethereal.memberships.ChRbcGossip#start}. What is lost is found within
-         * twice this time. The default is a second. With zero all rounds are as short as the first.
+         * something it goes on as fast as at first, see {@link com.hellblazer.delos.ethereal.memberships.ChRbcGossip#start}.
+         * What is lost is found within twice this time and {@link #setPassOnAfter}, as a rule. The default is a second. With
+         * zero all rounds are as short as the first.
          */
         public Builder setSlowestGossip(Duration slowestGossip) {
             if (slowestGossip.isNegative() || slowestGossip.toMillis() > 10_000) {

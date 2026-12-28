@@ -62,6 +62,7 @@ public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
     private static final int                             MOST_FAR     = 3; // the epochs out of reach asked of a peer
+    private static final int                             MOST_EARLY   = 64 * 1024; // bytes of a message kept in early
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -69,6 +70,8 @@ public class Ethereal {
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
+    // by member, its first message of the epoch after the current one, which is not open yet; guarded by epochs
+    private final        Map<Short, Missing>             early        = new HashMap<>();
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
     // by member, the newest epoch out of reach it was seen to have dealt; guarded by epochs
@@ -563,14 +566,12 @@ public class Ethereal {
                 }
                 final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = epochFor(missing);
+                    var epoch = epochFor(missing, seatOf(partner));
                     if (epoch != null) {
                         if (epoch.adder().updateFrom(missing, seatOf(partner))) {
                             lacking.run();
                         }
                         haves.put(epoch.adder(), missing.getHaves());
-                    } else {
-                        notTaken(missing);
                     }
                 });
                 answer(haves, List.of(), builder);
@@ -589,22 +590,13 @@ public class Ethereal {
                     return;
                 }
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = epochFor(missing);
+                    var epoch = epochFor(missing, seatOf(partner));
                     if (epoch != null) {
                         epoch.adder().updateFrom(missing, seatOf(partner));
-                    } else {
-                        notTaken(missing);
                     }
                 });
             }
         };
-    }
-
-    /** What is of an epoch that is not open here yet is lost, and so has to come again */
-    private void notTaken(Missing missing) {
-        if (missing.getEpoch() > currentEpoch.get()) {
-            lacking.run();
-        }
     }
 
     /** @return the partner's index in the committee, or -1 if it is unknown or its connection does not prove who it is */
@@ -1070,6 +1062,7 @@ public class Ethereal {
     private epoch newEpoch(int epoch) {
         final epoch e;
         final epoch prev;
+        final Map<Short, Missing> first;
         synchronized (epochs) {
             if (closed || epoch != currentEpoch.get() + 1) {
                 return epochs.get(epoch);
@@ -1079,6 +1072,8 @@ public class Ethereal {
             prev = epochs.remove(epoch - config.epochsHeld());
             currentEpoch.set(epoch);
             dealers.clear();
+            first = Map.copyOf(early);
+            early.clear();
         }
         log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
         if (prev != null) {
@@ -1091,6 +1086,7 @@ public class Ethereal {
         if (newEpochAction != null) {
             newEpochAction.accept(epoch);
         }
+        first.forEach((member, missing) -> e.adder().updateFrom(missing, member));
         return e;
     }
 
@@ -1117,11 +1113,12 @@ public class Ethereal {
     /**
      * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
      * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
-     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again. If
+     * Until then nothing of it is kept but who dealt, and the first small message with units from each member:
+     * that is taken once the epoch opens. Nothing is marked failed, and gossip brings the rest again. If
      * that drops an epoch not wholly ordered here, an honest member among them has dropped it too, and
      * {@link #countFarDealers} has said that this member has halted.
      */
-    private epoch epochFor(Missing missing) {
+    private epoch epochFor(Missing missing, short partner) {
         final var id = missing.getEpoch();
         final var open = retreiveEpoch(id);
         if (open != null) {
@@ -1131,6 +1128,9 @@ public class Ethereal {
             countFarDealers(missing, id);
         }
         if (id != currentEpoch.get() + 1) {
+            if (id > currentEpoch.get()) {
+                lacking.run();
+            }
             return null;
         }
         final var counted = new BitSet();
@@ -1154,6 +1154,10 @@ public class Ethereal {
             }
             dealers.or(counted);
             if (dealers.cardinality() <= config.toleranceLevel()) {
+                if (partner < 0 || missing.getUnitsCount() == 0 || missing.getSerializedSize() > MOST_EARLY
+                || early.putIfAbsent(partner, missing) != null) {
+                    lacking.run();
+                }
                 return null;
             }
         }

@@ -19,6 +19,7 @@ import com.hellblazer.delos.ethereal.proto.Missing;
 import com.hellblazer.delos.ethereal.proto.Proof;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
@@ -29,8 +30,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.ethereal.TestMembers.carrying;
@@ -117,6 +120,76 @@ public class EpochDealingsTest {
         // What was dropped was not marked failed: it is taken when gossip brings it again
         node.processor().updateFrom(carrying(node.config, 1, first));
         assertTrue(node.holds(1, units));
+    }
+
+    /** Each sends its first unit once, and those that come before the epoch opens are not lost */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void whatEachDealerSaidFirstIsTakenOnceTheEpochOpens(int size) throws Exception {
+        var node = new Node(size, 0);
+        var lacks = new AtomicInteger();
+        node.processor().whenLacking(lacks::incrementAndGet);
+        var units = dealings(node.members, 1, IntStream.rangeClosed(1, node.f() + 1).toArray());
+
+        for (var unit : units) {
+            node.processor()
+                .updateFrom(carrying(node.config, 1, List.of(unit)), node.members.get(unit.creator()).getId());
+        }
+
+        assertEquals(List.of(0, 1), node.opened);
+        assertTrue(node.holds(1, units));
+        assertEquals(0, lacks.get(), "nothing was lost");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void whatEachDealerSaidFirstIsTakenAlsoWhenThisMemberOpensTheEpoch(int size) throws Exception {
+        var node = new Node(size, 0);
+        var units = dealings(node.members, 1, 1);
+        node.processor().updateFrom(carrying(node.config, 1, units), node.members.get(1).getId());
+
+        node.finishEpoch(0);
+
+        assertEquals(List.of(0, 1), node.opened);
+        assertTrue(node.holds(1, units));
+    }
+
+    /** Gossip goes fast again when something was lost, and only then */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void tellsWhenItLacksSomething(int size) throws Exception {
+        var node = new Node(size, 0);
+        var lacks = new AtomicInteger();
+        node.processor().whenLacking(lacks::incrementAndGet);
+        var from = node.members.get(1).getId();
+
+        node.processor().gossip(DigestAlgorithm.DEFAULT.getOrigin());
+        node.processor().update(carrying(node.config, 0, List.of()), from);
+        assertEquals(0, lacks.get());
+
+        var first = carrying(node.config, 0, List.of(dealing(size, 1, 0, ByteString.EMPTY, node.members.get(1))));
+        node.processor().update(first, from);
+        assertEquals(1, lacks.get(), "gossip has brought it a unit");
+        node.processor().update(first, from);
+        assertEquals(1, lacks.get(), "it was here already");
+        node.processor().gossip(DigestAlgorithm.DEFAULT.getOrigin());
+        assertEquals(1, lacks.get());
+
+        // one of the next is kept until that opens, and any other is lost
+        var next = carrying(node.config, 1, dealings(node.members, 1, 1));
+        node.processor().updateFrom(next, from);
+        assertEquals(1, lacks.get());
+        node.processor().updateFrom(next, from);
+        assertEquals(2, lacks.get());
+        node.processor().updateFrom(carrying(node.config, 2, dealings(node.members, 2, 1)), from);
+        assertEquals(3, lacks.get());
+
+        // nobody votes for the unit
+        assertTrue(Utils.waitForCondition(10_000, 20, () -> {
+            var before = lacks.get();
+            node.processor().gossip(DigestAlgorithm.DEFAULT.getOrigin());
+            return lacks.get() > before;
+        }));
     }
 
     /** The other road a unit comes by: the answer to this node's own request */
@@ -573,6 +646,9 @@ public class EpochDealingsTest {
                            .setPid((short) pid)
                            .setEpochsHeld(3)
                            .setSigner(members.get(pid))
+                           .setSeats(IntStream.range(0, size)
+                                              .boxed()
+                                              .collect(Collectors.toMap(i -> members.get(i).getId(), Integer::shortValue)))
                            .build();
             verifiers = members.stream()
                                .map(m -> mock(Verifier.class, delegatesTo(m)))

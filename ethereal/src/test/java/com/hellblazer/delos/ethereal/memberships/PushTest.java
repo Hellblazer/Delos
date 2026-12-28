@@ -151,6 +151,8 @@ public class PushTest {
         eventually(() -> lacks.get() == 1);
         push.tell(vote(1, 3));
         eventually(() -> votes(slow) == 2);
+        push.tell(vote(1, 4));
+        eventually(() -> votes(slow) == 3); // so the one before has been seen to have arrived
         assertEquals(1, lacks.get());
         assertEquals(2, got(slow).peek().getMissings(0).getPrevotes(0).getVote().getUnit());
     }
