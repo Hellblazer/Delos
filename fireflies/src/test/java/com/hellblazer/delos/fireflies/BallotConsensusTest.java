@@ -114,7 +114,8 @@ public class BallotConsensusTest {
         // Wait for seeds to stabilize
         assertTrue(Utils.waitForCondition(30_000, 1_000, () -> {
             return views.subList(0, SEED_COUNT).stream()
-                        .allMatch(v -> v.getContext().activeCount() == SEED_COUNT);
+                        .allMatch(v -> v.getContext().activeCount() == SEED_COUNT)
+                && sameView(views.subList(0, SEED_COUNT));
         }), "Seeds did not stabilize with " + SEED_COUNT + " members");
 
         System.out.println("Seeds stabilized. Checking view consistency...");
@@ -144,7 +145,7 @@ public class BallotConsensusTest {
             return views.stream().allMatch(v -> {
                 return v.getContext().size() == CARDINALITY &&
                        v.getContext().activeCount() == CARDINALITY;
-            });
+            }) && sameView(views);
         });
 
         // Report final state
@@ -165,6 +166,11 @@ public class BallotConsensusTest {
 
         assertTrue(converged, "Cluster did not converge to " + CARDINALITY + " members");
         assertEquals(1, allViews.size(), "All nodes should have the same view");
+    }
+
+    /** Members count the joiners a moment before they install the view, and not all at the same time */
+    private static boolean sameView(List<View> views) {
+        return views.stream().map(View::currentView).distinct().count() == 1;
     }
 
     private void initialize() {
