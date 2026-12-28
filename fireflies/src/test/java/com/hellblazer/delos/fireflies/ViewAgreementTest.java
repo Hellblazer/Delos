@@ -3915,6 +3915,29 @@ public class ViewAgreementTest {
         }
     }
 
+    /** Its vote stands, but nobody owes it another */
+    @Test
+    public void aVoterMissesNobodyOnceTheChangeIsGone() {
+        var views = formed(8, 0.1);
+        var voter = observers(views).getFirst();
+        var node = other(views);
+        giveUp(voter, node.getNode());
+        vote(voter);
+        voter.viewManagement.maybeViewChange();
+        var rounds = (int) (2 * voter.viewManagement.mostRoundsToWait() + 100);
+        ticks(voter, rounds);
+        assertEquals(3, voter.getMissingVoters().size());
+
+        node.getNode().nextNote();
+        voter.addToView(node.getNode().getNote());
+        assertTrue(takesPart(voter, node));
+        ticks(voter, 2 * voter.getContext().timeToLive());
+        for (int i = 0; i < rounds; i++) {
+            voter.tick();
+            assertEquals(Set.of(), voter.getMissingVoters());
+        }
+    }
+
     @Test
     public void aMemberThatGossipsIsBack() {
         var views = formed(8, 0.1);
