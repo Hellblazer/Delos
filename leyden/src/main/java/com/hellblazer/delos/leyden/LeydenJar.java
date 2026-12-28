@@ -593,7 +593,6 @@ public class LeydenJar {
                 return Update.getDefaultInstance();
             }
             var builder = LeydenJar.this.reconcile(intervals.getHave(), from);
-            builder.setHave(populate(Entropy.nextBitsStreamLong()));
             log.trace("Reconcile for: {} count: {} on: {}", from, builder.getBindingsCount(), member.getId());
             return builder.build();
         }

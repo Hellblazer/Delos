@@ -12,7 +12,11 @@ import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,6 +48,44 @@ public class ReplayCacheAuthenticationTest {
 
             assertNotNull(admissions.register(credentials, TIMEOUT));
             assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+        }
+    }
+
+    /** One that is refused has not used the nonce, and does not give it back */
+    @Test
+    public void credentialsInUseAreRefusedEachTime() throws Exception {
+        var calls = new AtomicInteger();
+        var begun = new CountDownLatch(1);
+        var goOn = new CountDownLatch(1);
+        try (var harness = new GorgoneionHarness(1, 7, UnaryOperator.identity(), _ -> {
+            if (calls.incrementAndGet() == 1) {
+                begun.countDown();
+                try {
+                    return goOn.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    return false;
+                }
+            }
+            return true;
+        }); var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var client = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+            var admissions = harness.admissionsFor(client);
+            var credentials = GorgoneionHarness.credentials(admissions.apply(client.kerl(), TIMEOUT), client.kerl(),
+                                                            client.getIdentifier().getSigner());
+            var first = executor.submit(() -> admissions.register(credentials, TIMEOUT));
+            try {
+                assertTrue(begun.await(30, TimeUnit.SECONDS), "not begun");
+                for (var i = 0; i < 3; i++) {
+                    assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+                }
+            } finally {
+                goOn.countDown();
+            }
+            assertNotNull(first.get(30, TimeUnit.SECONDS));
+            for (var i = 0; i < 3; i++) {
+                assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+            }
+            assertEquals(1, calls.get());
         }
     }
 
