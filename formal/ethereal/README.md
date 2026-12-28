@@ -159,3 +159,27 @@ Java at `0149f59e`: Room is `Adder.beyondWindow`, Offered is `Adder.missing`, Ou
 | FarReachTold | | shows that a member is told |
 
 Java at `0149f59e`, in `Ethereal`: Tell is `countFarDealers`, Pulled is `epochFor`, and Holds is `newEpoch`, which drops the epoch before the last. Fairness of Tell is gossip that names the far epoch and brings its first units. `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne` is the Java test. What a member can still do after it was told is not in this result.
+
+# May a member rest while there is nothing to order?
+
+[Resting.tla](Resting.tla) has three correct members and a faulty one, epochs with an end, and writes that come at any time. A member that could make a unit makes it only if it has a write to send, if it has a unit with a write that is not ordered yet, if any other member is on a higher level, or if its last unit is old. The first unit of an epoch is never held back.
+
+**Result.** Wherever the members come to a stop, every write is ordered at every correct member (NoStop). Without the slowest pace they do stop once there is nothing left to order.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| RestHolds | two writes, the faulty member is silent | NoStop holds |
+| RestDeeper | a write is ordered two levels up, not one | NoStop holds |
+| RestAgain | one write misses the order of its epoch and is sent again | NoStop holds |
+| RestPace | two units are made only because the last one is old | NoStop holds |
+| RestLiar | the faulty member makes only the first unit of each epoch | NoStop holds |
+| RestOwn | a member makes units only for writes of its own | NoStop is violated |
+| RestSeen | it also does so while a write it has is not ordered, but does not follow a member that is ahead | NoStop is violated |
+| RestMany | it follows only if more than f members are ahead | NoStop is violated |
+| RestReachNext | | shows a member in the next epoch |
+
+A faulty member that makes units on two levels of every epoch (LiarUnits and LiarLater 2) was checked once by hand: NoStop holds, with 10,264,880 states. That run is too long for the build.
+
+Java at `1210decf`: Wants is the opposite of `Creator.mayRest`, whose reasons are `DataSource.hasData`, the units in `Ethereal.carrying`, a candidate above the own level, and `Config.slowestPaceMs` (Tick). Leave is `Creator.update` with `newEpoch`, and Again is `Ethereal.whenLost`. `RestingCreatorTest` and `RestingCommitteeTest` test the rule in Java.
+
+Assumed: every step possible at a correct member is taken in the end, and what one correct member has output the others get. Not in the model: the leader vote, so a write is ordered a fixed number of levels up; epochs that are dropped or that a member may not enter yet; restarts; more than four members; and how long anything takes.
