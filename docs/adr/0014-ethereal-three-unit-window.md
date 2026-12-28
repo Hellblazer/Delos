@@ -4,7 +4,7 @@
 
 Implemented; provisionally accepted by the owner on 2026-12-25, review to come.
 
-The owner decided the epoch rules in the Decision section on 2026-12-24: opening the next epoch on f+1 members' dealings, keeping an epoch live after a member has finished it, and what a halted member does. The owner asked for the three-height window to be built. The records do not show a separate acceptance of its final form.
+The owner decided the epoch rules in the Decision section on 2026-12-24: opening the next epoch on f+1 members' dealings, keeping an epoch live after a member has finished it, and what a halted member does. On 2026-12-28 the owner decided that a member which was told that it is too far behind, and has caught up, takes transactions again before the view changes. The owner asked for the three-height window to be built. The records do not show a separate acceptance of its final form.
 
 ## Context
 
@@ -183,7 +183,7 @@ The value 3 follows the `Extender`, which decides a round at the earliest three 
 
 Time-based drop of waiting units after five seconds. Removed on the owner's decision, following Aleph. In every measured run zero units were dropped by time. The time limit is no longer enforced, and `unitTimeoutMillis` is deprecated and has no effect.
 
-Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
+Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Since 2026-12-28 this holds for a member that lacks an epoch for good. One that was told so by others, and orders the epoch after all, takes transactions again from then on. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
 
 A halted member that goes on making units. Replaced on the owner's decision of 2026-12-27 by the rule under "Making units of the next epoch". Stopping only the members which have halted already was not enough: a second member could still halt in the epoch that the first had helped to end.
 
