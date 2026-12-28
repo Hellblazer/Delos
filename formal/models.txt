@@ -320,3 +320,15 @@ ethereal/Resting  RestOwn        NoStop
 ethereal/Resting  RestSeen       NoStop
 ethereal/Resting  RestMany       NoStop
 ethereal/Resting  RestReachNext  NoneLeaves
+
+ethereal/Handover  GiveHolds         holds
+ethereal/Handover  GiveOne           NoneWrong
+ethereal/Handover  GiveThree         GoesOn
+ethereal/Handover  GiveKeepThree     GoesOn
+ethereal/LostEpochs  LostHolds         holds
+ethereal/LostEpochs  LostOwnUnits      holds
+ethereal/LostEpochs  LostFirst         NeverStuck
+ethereal/LostEpochs  LostNewest        NeverStuck
+ethereal/LostEpochs  LostNext          NeverStuck
+ethereal/LostEpochs  LostReachHalt     SomeoneHalts
+ethereal/LostEpochs  LostReachOrdered  NoneOrderedBefore
