@@ -21,6 +21,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -48,11 +52,35 @@ public class RestartFromStoreTest {
     public void aMemberWithoutASeatStoresTheStateOfACheckpoint() throws Exception {
         try (var committee = committee(true, "seats", 5)) {
             run(committee, 5);
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.CHOAM=INFO"));
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.support.CheckpointManagerImpl=INFO"));
             assertEquals("loading", committee.ask("load 5000"));
             var log = new File("target/restart-from-store", directory.getName() + "-seats.log").toPath();
-            assertTrue(Utils.waitForCondition(120_000, 200, () -> contains(log, "a checkpoint that others made")),
+            assertTrue(Utils.waitForCondition(120_000, 200, () -> storedWithoutASeat(log)),
                        "heights: " + heights(committee));
         }
+    }
+
+    // the same member, at the same height
+    private static boolean storedWithoutASeat(Path log) {
+        var without = Pattern.compile("Begin block: CHECKPOINT .* height: (\\d+) committee: Client on: (\\S+)");
+        var stored = Pattern.compile("a checkpoint that others made: .* height: (\\d+) on: (\\S+)");
+        try {
+            var lines = Files.readAllLines(log);
+            var those = found(without, lines);
+            those.retainAll(found(stored, lines));
+            return !those.isEmpty();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static Set<String> found(Pattern pattern, List<String> lines) {
+        return lines.stream()
+                    .map(pattern::matcher)
+                    .filter(Matcher::find)
+                    .map(m -> m.group(1) + " on " + m.group(2))
+                    .collect(Collectors.toSet());
     }
 
     @ParameterizedTest(name = "killed: {0}, may form a genesis: {1}")
