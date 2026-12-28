@@ -196,14 +196,25 @@ public class ChainCertifier {
     }
 
     private boolean adopt(Optional<Blocks> reply) {
+        RuntimeException failed = null;
         synchronized (this) {
             if (certified.isDone()) {
                 return false;
             }
-            store(reply);
-            if (!lacking.isEmpty()) {
+            try {
+                store(reply);
+            } catch (RuntimeException e) {
+                failed = e;
+            }
+            if (failed == null && !lacking.isEmpty()) {
                 return true;
             }
+        }
+        if (failed != null) {
+            // nobody is asked after this, so nothing else would end the attempt
+            certified.completeExceptionally(new Bootstrapper.Unobtainable(
+            "The certifications below anchor: %s cannot be kept".formatted(anchor.hash), failed));
+            return false;
         }
         log.info("Certified the chain to: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         // What depends on this runs here and takes the locks of its own, so none may be held

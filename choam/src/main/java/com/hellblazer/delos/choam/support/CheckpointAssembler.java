@@ -221,22 +221,33 @@ public class CheckpointAssembler {
             if (assembled.isDone() || (supplier != null && !supplier.equals(from))) {
                 return false;
             }
-            segments.getSegmentsList().forEach(segment -> {
-                if (accepts(segment.getIndex(), segment.getBlock())) {
-                    state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
-                }
-            });
-            if (state.size() < checkpoint.getCount()) {
+            try {
+                return add(segments);
+            } catch (RuntimeException e) {
+                // nobody is asked after this, so nothing else would end the assembly
+                assembled.completeExceptionally(
+                new Bootstrapper.Unobtainable("Checkpoint: %s cannot be kept".formatted(height), e));
                 return false;
             }
-            if (new CheckpointState(checkpoint, state).validate(diadem, initial)) {
-                return true;
+        }
+    }
+
+    private boolean add(CheckpointSegments segments) {
+        segments.getSegmentsList().forEach(segment -> {
+            if (accepts(segment.getIndex(), segment.getBlock())) {
+                state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
             }
-            log.warn("Checkpoint: {} has segments that are not of it, from: {} on: {}", height,
-                     supplier == null ? "several" : supplier.getId(), member.getId());
-            nextSupplier();
+        });
+        if (state.size() < checkpoint.getCount()) {
             return false;
         }
+        if (new CheckpointState(checkpoint, state).validate(diadem, initial)) {
+            return true;
+        }
+        log.warn("Checkpoint: {} has segments that are not of it, from: {} on: {}", height,
+                 supplier == null ? "several" : supplier.getId(), member.getId());
+        nextSupplier();
+        return false;
     }
 
     /** Discard the segments, and take them from the next member that has not failed to supply all of them */

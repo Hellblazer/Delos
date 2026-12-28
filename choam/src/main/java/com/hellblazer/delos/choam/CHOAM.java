@@ -1140,36 +1140,6 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * Collect callbacks for two-phase reconfiguration (Phase 3A.2 pattern).
-     *
-     * Callback Sequence (STRICT ORDER - do NOT reorder):
-     * 1. Complete old committee (CB1) - Stops producer threads
-     * 2. Rotate view keys (CB2) - Updates cryptographic state
-     * 3. Update view state (CB3) - Changes session context
-     * 4. Transition to new committee (CB4) - Creates Associate or Client
-     * 5. Log completion (CB5) - Marks join as complete
-     *
-     * IMPORTANT: Callbacks are NOT atomic. Partial execution is possible:
-     * - CB1 can fail while CB2-5 succeed (old producer partially stopped)
-     * - CB4 can fail while CB1-3 succeed (new committee not created, old stopped)
-     * - If CB4 fails, FSM enters PROTOCOL_FAILURE state (detected by callers)
-     *
-     * Byzantine Safety: All nodes execute callbacks in same order, so divergence
-     * occurs only if specific callback throws (deterministic on all nodes).
-     *
-     * Recovery: The FSM (Combiner) handles intermediate states via transitions.fail()
-     * called from CB4 on creation failures.
-     *
-     * Phase 3A.2 Reference: Two-phase execution pattern
-     * - Phase 1 (locked): This method runs under viewStateLock
-     * - Phase 2 (unlocked): reconfigure() executes these callbacks outside lock
-     *
-     * @param hash View change hash (Reconfigure protobuf)
-     * @param reconfigure Reconfiguration metadata
-     * @return List of callbacks to execute in order (outside lock)
-     */
-
-    /**
      * Whether little of the heap is free, which is logged.
      * Delegates to ReconfigurationCoordinator.
      *
@@ -1654,32 +1624,16 @@ public class CHOAM implements ConsensusEngine {
         //        if (committeeState.getCommittee() != null && !(committeeState.getCommittee() instanceof Associate)) {
         //            log.info("rotate view calls on: {}", params.member().getId(), new Exception("Rotate view keys"));
         //        }
-        KeyPair keyPair = params.viewSigAlgorithm().generateKeyPair();
-        PubKey pubKey = bs(keyPair.getPublic());
-        JohnHancock signed = params.member().sign(pubKey.toByteString());
-        if (signed == null) {
-            log.error("Unable to generate and sign consensus key on: {}", params.member().getId());
-            return;
-        }
-        var committee = committeeState.getCommittee();
-        log.trace("Generated next view consensus key: {} sig: {} committee: {} on: {}",
-                  params.digestAlgorithm().digest(pubKey.getEncoded()),
-                  params.digestAlgorithm().digest(signed.toSig().toByteString()),
-                  committee == null ? "<no formation>" : committee.getClass().getSimpleName(), params.member().getId());
-        var valueKey = ValueKeys.generate();
-        var next = new NextView(ValueKeys.name(ViewMember.newBuilder()
-                                                         .setId(params.member().getId().toDigeste())
-                                                         .setConsensusKey(pubKey)
-                                                         .setSignature(signed.toSig()), valueKey.publicKey()).build(),
-                                keyPair, valueKey);
+        NextView next;
         try {
+            next = nextKey();
             // The block that names the key before this one has to last at least as long as this one. A member that comes
             // back without the block, and with this key, would drop the key of its seat
             store.sync();
             consensusRecords.add(next);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             // Going on, it would offer a key it has used
-            log.error("Cannot keep the next consensus key on: {}", params.member().getId(), e);
+            log.error("Cannot make or keep the next consensus key on: {}", params.member().getId(), e);
             if (transitions == null) {
                 throw e;
             }
@@ -1687,6 +1641,26 @@ public class CHOAM implements ConsensusEngine {
             return;
         }
         viewStateHolder.setNext(next);
+    }
+
+    private NextView nextKey() {
+        KeyPair keyPair = params.viewSigAlgorithm().generateKeyPair();
+        PubKey pubKey = bs(keyPair.getPublic());
+        JohnHancock signed = params.member().sign(pubKey.toByteString());
+        if (signed == null) {
+            throw new IllegalStateException("The consensus key is not signed");
+        }
+        var committee = committeeState.getCommittee();
+        log.trace("Generated next view consensus key: {} sig: {} committee: {} on: {}",
+                  params.digestAlgorithm().digest(pubKey.getEncoded()),
+                  params.digestAlgorithm().digest(signed.toSig().toByteString()),
+                  committee == null ? "<no formation>" : committee.getClass().getSimpleName(), params.member().getId());
+        var valueKey = ValueKeys.generate();
+        return new NextView(ValueKeys.name(ViewMember.newBuilder()
+                                                         .setId(params.member().getId().toDigeste())
+                                                         .setConsensusKey(pubKey)
+                                                         .setSignature(signed.toSig()), valueKey.publicKey()).build(),
+                            keyPair, valueKey);
     }
 
     private Function<SubmittedTransaction, SubmitResult> service() {

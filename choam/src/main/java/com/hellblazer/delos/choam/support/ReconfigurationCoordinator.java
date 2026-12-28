@@ -18,7 +18,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.management.ManagementFactory;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
@@ -82,7 +81,8 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Execute view reconfiguration with atomic committee transition.
+     * Take up the view that this block begins. The block is the head of the chain by now, and is not applied again: a member
+     * that does not get as far as its new committee would stay between the two views, so it fails.
      *
      * @param hash        view identifier hash
      * @param reconfigure reconfiguration proto
@@ -92,8 +92,33 @@ public class ReconfigurationCoordinator {
         // one. The heap in use also counts what has yet to be collected.
         isMemoryPressureHigh();
 
-        // Phase 1 (locked): Collect callbacks for deterministic computation
-        List<Runnable> callbacks;
+        try {
+            if (!enter(hash, reconfigure)) {
+                log.info("Stopped while taking up view: {} on: {}", hash, params.runtime().member().getId());
+                return;
+            }
+        } catch (Throwable t) {
+            log.error("Cannot take up view: {} on: {}", hash, params.runtime().member().getId(), t);
+            transitions.fail();
+            return;
+        }
+
+        // This member is in the view. What fails from here on leaves it there
+        try {
+            // What was submitted in the view before and not executed. That is to go to the new committee
+            session.carryOver();
+        } catch (Throwable t) {
+            log.error("Cannot submit again what is of the view before: {} on: {}", hash, params.runtime().member().getId(),
+                      t);
+        }
+        if (controlState.endJoinWithCAS()) {
+            log.trace("Halting ongoing join on: {}", params.runtime().member().getId());
+        }
+    }
+
+    /** @return false if this member has been stopped, or has failed, before it had its new committee */
+    private boolean enter(Digest hash, Reconfigure reconfigure) {
+        List<Runnable> steps;
         viewStateLock.lock();
         try {
             log.info("Setting next view id: {} on: {}", hash, params.runtime().member().getId());
@@ -106,31 +131,18 @@ public class ReconfigurationCoordinator {
                 params.runtime().context().setContext(pv.context());
             }
 
-            // Collect callbacks for execution outside lock
-            callbacks = collectReconfigureCallbacks(hash, reconfigure);
+            // Told under the lock, and carried out outside of it, as they take other locks
+            steps = stepsInto(hash, reconfigure);
         } finally {
             viewStateLock.unlock();
         }
-
-        // Phase 2 (unlocked): Execute collected callbacks
-        // This allows callbacks to acquire other locks without reentrancy risks
-        log.debug("Executing reconfigure callbacks on: {}", params.runtime().member().getId());
-        for (int i = 0; i < callbacks.size(); i++) {
-            try {
-                callbacks.get(i).run();
-            } catch (Throwable t) {
-                if (t instanceof Error) {
-                    log.error("Fatal error in callback {} during reconfigure on: {}: {}", i, params.runtime().member().getId(),
-                              t.getMessage(), t);
-                    throw t; // Fail-fast on Error types (OOM, StackOverflow, etc.)
-                }
-                log.error("Callback {} execution failed during reconfigure on: {}", i, params.runtime().member().getId(), t);
-                // Note: Callbacks themselves call transitions methods (rotateViewKeys, etc.).
-                // If a callback fails, the FSM state is already updated by the callback's internal
-                // transition calls. Adding an unconditional fail() here would double-report failures.
-                // Continue with remaining callbacks for diagnostics and cleanup.
+        for (var step : steps) {
+            if (!controlState.isStarted()) {
+                return false; // nobody would stop a committee made now
             }
+            step.run();
         }
+        return true;
     }
 
     /**
@@ -180,111 +192,60 @@ public class ReconfigurationCoordinator {
         return false;
     }
 
-    /**
-     * Collect reconfiguration callbacks for atomic committee transition.
-     * Callbacks are executed outside the viewStateLock to avoid reentrancy issues.
-     *
-     * @param hash        view identifier hash
-     * @param reconfigure reconfiguration proto
-     * @return list of callbacks to execute
-     */
-    private List<Runnable> collectReconfigureCallbacks(Digest hash, Reconfigure reconfigure) {
-        List<Runnable> callbackList = new ArrayList<>();
-
-        // Capture old committee reference for later cleanup
-        // NOTE: oldCommittee captured here - remains valid even if current is modified
+    /** What takes this member from the view it is in to the next, in this order */
+    private List<Runnable> stepsInto(Digest hash, Reconfigure reconfigure) {
+        var member = params.runtime().member();
+        // as they are now: the steps replace them
         final Committee oldCommittee = committeeState.getCommittee();
-
-        // Determine which committee type to create and the associated setup
-        var validators = validatorsOf(reconfigure, params.runtime().context(), params.runtime().member().getId(), log);
         final HashedCertifiedBlock h = blockChainState.getHead();
-        final var currentView = viewStateHolder.getNext();
+        final var currentView = (NextView) viewStateHolder.getNext();
+        var validators = validatorsOf(reconfigure, params.runtime().context(), member.getId(), log);
 
-        // Callback 1: Rotate view keys
-        callbackList.add(() -> {
-            log.trace("Rotating view keys on: {}", params.runtime().member().getId());
+        return List.of(() -> {
+            log.trace("Rotating view keys on: {}", member.getId());
             transitions.rotateViewKeys();
-        });
-
-        // Callback 2: Update view state and session
-        callbackList.add(() -> {
-            log.trace("Updating view state on: {}", params.runtime().member().getId());
+        }, () -> {
+            log.trace("Updating view state on: {}", member.getId());
             blockChainState.setView(h);
             session.enter(h);
-        });
-
-        // Callback 3: Atomic committee transition (create new, swap, stop old)
-        // CRITICAL: This callback must be atomic to avoid race conditions:
-        // 1. Create new committee (starts producer)
-        // 2. Atomically swap current reference
-        // 3. Immediately stop old committee
-        // This ensures no window where current points to a stopped producer (NO_COMMITTEE),
-        // while minimizing the window where both producers are running.
-        callbackList.add(() -> {
-            log.trace("Transitioning committee on: {}", params.runtime().member().getId());
-            Committee newCommittee = null;
-
-            // Step 1: Create new committee (may throw, old committee remains active if this fails)
-            try {
-                if (validators.containsKey(params.runtime().member())) {
-                    // validatorsOf has established that a quorum of the committee's seats have keys
-                    if (Dag.validate(reconfigure.getJoinsCount())) {
-                        newCommittee = callbacks.createAssociate(h, validators, (NextView) currentView);
-                    } else {
-                        log.warn("Reconfiguration to associate failed: {} committee: {} in view: {} on:{}",
-                                 validators.size(), hash, committeeState.getCommittee().getClass().getSimpleName(),
-                                 params.runtime().member().getId());
-                        transitions.fail();
-                        return; // Keep old committee active
-                    }
-                } else {
-                    newCommittee = callbacks.createClient(validators, reconfigure.getJoinsCount(),
-                                                          viewStateHolder.getNextViewId());
+        }, () -> {
+            // The new committee is made, with its producer, and put in place before the old one is stopped, so that there is
+            // always one that answers
+            log.trace("Transitioning committee on: {}", member.getId());
+            Committee newCommittee;
+            if (validators.containsKey(member)) {
+                // validatorsOf has established that a quorum of the committee's seats have keys
+                if (!Dag.validate(reconfigure.getJoinsCount())) {
+                    throw new IllegalStateException(
+                    "No committee of: %s seats, keys: %s".formatted(reconfigure.getJoinsCount(), validators.size()));
                 }
-            } catch (Throwable e) {
-                log.error("Failed to create new committee on: {}", params.runtime().member().getId(), e);
-                transitions.fail();
-                return; // Keep old committee active
+                newCommittee = callbacks.createAssociate(h, validators, currentView);
+            } else {
+                newCommittee = callbacks.createClient(validators, reconfigure.getJoinsCount(),
+                                                      viewStateHolder.getNextViewId());
             }
-
-            // Step 2: Atomic swap - new committee now handles all transactions
             committeeState.setCommittee(newCommittee);
-
-            // Step 3: Stop old committee immediately after swap
-            // Note: oldCommittee can be null during recovery/startup
-            if (oldCommittee != null) {
+            if (oldCommittee == null) {
+                log.debug("No old committee to complete (recovery scenario) on: {}", member.getId());
+            } else {
                 try {
                     oldCommittee.complete();
                 } catch (Throwable e) {
-                    log.error("Failed to complete old committee on: {}", params.runtime().member().getId(), e);
+                    log.error("Failed to complete old committee on: {}", member.getId(), e);
                     // Continue - new committee is already active and handling transactions
                 }
-            } else {
-                log.debug("No old committee to complete (recovery scenario) on: {}", params.runtime().member().getId());
             }
             // Not if the new committee could not be made: what is kept of the old one is then still needed
-            this.callbacks.entered(hash);
+            callbacks.entered(hash);
+            log.info("Reconfigured to view: {} committee: {} validators: {} on: {}", hash,
+                     newCommittee.getClass().getSimpleName(), validators.entrySet()
+                                                                        .stream()
+                                                                        .map(e -> String.format("id: %s key: %s",
+                                                                                                e.getKey().getId(),
+                                                                                                params.digestAlgorithm()
+                                                                                                      .digest(
+                                                                                                      e.toString())))
+                                                                        .toList(), member.getId());
         });
-
-        // Callback 4: Submit again what was submitted in the view before and not executed. That is to go to the new committee
-        callbackList.add(session::carryOver);
-
-        // Callback 5: Log completion
-        callbackList.add(() -> {
-            if (controlState.endJoinWithCAS()) {
-                log.trace("Halting ongoing join on: {}", params.runtime().member().getId());
-            }
-            log.info("Reconfigured to view: {} committee: {} validators: {} on: {}",
-                     hash, committeeState.getCommittee().getClass().getSimpleName(),
-                     validators.entrySet().stream()
-                                .map(e -> String.format("id: %s key: %s",
-                                                        e.getKey().getId(),
-                                                        params.digestAlgorithm()
-                                                              .digest(e.toString())))
-                                .toList(),
-                     params.runtime().member().getId());
-        });
-
-        return callbackList;
     }
 }
