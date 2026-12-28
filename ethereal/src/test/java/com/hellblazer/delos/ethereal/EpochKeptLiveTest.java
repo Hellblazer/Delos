@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Have;
+import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.ethereal.proto.Missing;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.SigningMember;
@@ -20,7 +21,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,6 +49,8 @@ public class EpochKeptLiveTest {
     private static List<SigningMember> members;
 
     private final List<Member> started = new ArrayList<>();
+    private       int          withheld = -1; // the epoch of which the third member keeps its share of the end
+    private       boolean      asking; // whether those that have lost epochs ask for them
 
     @BeforeAll
     public static void members() throws Exception {
@@ -434,6 +441,314 @@ public class EpochKeptLiveTest {
         assertTrue(gone.creatorEpoch() <= 1, "it has halted in epoch 0, and makes units of: " + gone.creatorEpoch());
     }
 
+    /**
+     * Of four members one was away for so long that it halted, and then another falls silent, which had worked until then:
+     * a liar may do that whenever it likes. If the halted one does not get what it lost, the two that are left output
+     * nothing more, also after all three have been started again (Delos-lygu)
+     *
+     * @param until how far the others get while the one is away. At 3 they still hold the epochs by which it gets to
+     *              theirs, and it has all later ones open. At 4 it has not, and at 8 it is behind by more than they hold
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void withoutTheLostEpochsAGroupStaysStuck(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+
+        rounds(left, null, 100, new AtomicInteger());
+        var had = left.stream().map(m -> List.copyOf(m.out)).toList();
+        rounds(left, null, 200, new AtomicInteger());
+        assertEquals(had, left.stream().map(m -> List.copyOf(m.out)).toList(), "they go on");
+
+        var again = again(left, dir);
+        rounds(again, null, 300, new AtomicInteger());
+        assertEquals(had, again.stream().map(m -> List.copyOf(m.out)).toList(), "they go on after a restart");
+    }
+
+    /**
+     * The halted member gets the lost epochs from the two that are left. It then goes on in the first epoch that they still
+     * hold, and all three go on with the same output, from the very first. So they do after a restart
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aHaltedMemberGetsWhatItLostAndAGroupGoesOn(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+
+        asking = true;
+        goOn(left, 4);
+
+        goOn(again(left, dir), 4);
+    }
+
+    /** The liar works until the others have ordered an epoch, keeps its share of the end of it, and falls silent then */
+    @Test
+    public void aLiarKeepsItsShareAndFallsSilent(@TempDir Path dir) throws Exception {
+        var all = halted(3, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(all, null, 1, new AtomicInteger());
+        var newest = all.stream().mapToInt(m -> m.opened.getLast()).max().orElseThrow() + 1;
+        withheld = newest;
+        rounds(all, null, 60, new AtomicInteger());
+        assertTrue(all.get(2).creatorEpoch() > newest, "setup: the liar has the shares of the others");
+        rounds(left, null, 20, new AtomicInteger());
+        assertEquals(newest, all.get(0).creatorEpoch(), "setup");
+        assertEquals(newest, all.get(1).creatorEpoch(), "setup");
+        assertTrue(all.get(3).ethereal.isHalted(), "setup");
+
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** The liar makes no units any more, but answers with what is wrong: first another order, or the right one and other units */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void aLiarGivesWhatIsWrong(boolean order, @TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+        var late = all.get(3);
+        var liar = all.get(2).ethereal.processor();
+        var id = members.get(2).getId();
+        var lies = 0;
+        asking = true;
+        for (var i = 0; i < 1000 && late.ethereal.isHalted(); i++) {
+            for (var asked = late.ethereal.processor().asks(id); asked != null; asked = late.ethereal.processor().asks(id)) {
+                var answer = liar.ordered(asked).toBuilder();
+                if (asked.getUnits()) {
+                    lies++;
+                    answer.setUnits(0, answer.getUnits(0).toBuilder().setData(ByteString.copyFromUtf8("a lie")));
+                } else if (order) {
+                    lies++;
+                    var rounds = new ArrayList<>(answer.getOrdered().getRoundsList());
+                    Collections.reverse(rounds);
+                    answer.getOrderedBuilder().clearRounds().addAllRounds(rounds);
+                }
+                late.ethereal.processor().answered(id, asked, answer.build());
+            }
+            ask(late, all.get(i % 2));
+        }
+        assertTrue(lies > 0, "setup");
+        goOn(left, 4);
+        goOn(again(left, dir), 4);
+    }
+
+    /** The member had voted for the other of two first units of a liar in the epoch that it is given, and starts again */
+    @Test
+    public void aMemberThatVotedForAnotherUnitTakesWhatWasOrdered(@TempDir Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        var late = all.get(3);
+        var other = dealings(members, 0, 2);
+        late.ethereal.processor().updateFrom(carrying(late.config, 0, List.copyOf(other)));
+        late.quiesce();
+        var others = all.subList(0, 3);
+        for (var i = 0; i < 600 && others.stream().anyMatch(m -> !m.out.contains("begins|8")); i++) {
+            rounds(others, null, 1, new AtomicInteger());
+        }
+        for (var i = 0; i < 100 && !late.ethereal.isHalted(); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertTrue(late.ethereal.isHalted(), "setup");
+        var left = List.of(all.get(0), all.get(1), late);
+
+        asking = true;
+        goOn(left, 4);
+        goOn(again(left, dir), 4);
+        var hash = latin(other.getFirst().hash().toDigeste().toByteString());
+        var voted = FileConsensusLog.read(Files.copy(dir.resolve("log-3"), dir.resolve("copy")))
+                                    .stream()
+                                    .anyMatch(e -> latin(e.toByteString()).contains(hash));
+        assertTrue(voted, "setup: no vote for the other unit");
+    }
+
+    private static String latin(ByteString bytes) {
+        return bytes.toString(StandardCharsets.ISO_8859_1);
+    }
+
+    /** Without the share of this member of the end of the epoch it withholds, and all that shows it to others */
+    private Update from(Member member, Update update) {
+        if (withheld < 0 || member.config.pid() != 2) {
+            return update;
+        }
+        var all = Update.newBuilder();
+        for (var missing : update.getMissingsList()) {
+            if (missing.getEpoch() <= withheld) {
+                var some = missing.toBuilder().clearUnits();
+                missing.getUnitsList()
+                       .stream()
+                       .filter(u -> PreUnit.decode(u.getId()).creator() != 2 || missing.getEpoch() < withheld
+                       || PreUnit.decode(u.getId()).height() <= member.config.lastLevel() || u.getData().isEmpty())
+                       .forEach(some::addUnits);
+                all.addMissings(some);
+            }
+        }
+        return all.build();
+    }
+
+    /** They stop while it is halted. Of what is open again after the start it has nothing but its log */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aHaltedMemberGetsWhatItLostAfterAllHaveStoppedOnce(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+
+        asking = true;
+        goOn(again(left, dir), 4);
+    }
+
+    /** It stops once it has all that was lost, and has not made a unit since */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 8 })
+    public void aMemberStopsBetweenTheLostEpochsAndItsNextUnit(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = new ArrayList<>(List.of(all.get(0), all.get(1), all.get(3)));
+        var late = all.get(3);
+        rounds(left, null, 100, new AtomicInteger());
+        var was = late.creatorEpoch();
+        var units = own(dir.resolve("log-3"), late);
+
+        for (var i = 0; i < 1000 && late.ethereal.isHalted(); i++) {
+            ask(late, left.get(i % 2));
+            Thread.sleep(1);
+        }
+        assertFalse(late.ethereal.isHalted(), "setup");
+        late.quiesce();
+        assertEquals(was, late.creatorEpoch(), "setup");
+        late.ethereal.stop();
+        assertEquals(units, own(dir.resolve("log-3"), null), "setup: it has made units");
+        var had = List.copyOf(late.out);
+
+        var again = new Member(3, 3, new FileConsensusLog(dir.resolve("log-3")));
+        assertEquals(had, again.out);
+        assertFalse(again.ethereal.isHalted());
+        left.set(2, again);
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** Units it had been given, but not the entry which says that this is all of the epoch */
+    @Test
+    public void aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain(@TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        var left = new ArrayList<>(List.of(all.get(0), all.get(1), all.get(3)));
+        rounds(left, null, 100, new AtomicInteger());
+        var late = all.get(3);
+        late.ethereal.stop();
+        all.get(0).ethereal.stop();
+        var units = FileConsensusLog.read(dir.resolve("log-0"))
+                                    .stream()
+                                    .filter(e -> e.hasUnit() && e.getEpoch() == 0)
+                                    .limit(5)
+                                    .map(e -> LogEntry.newBuilder().setTaken(e.getUnit()).build())
+                                    .toList();
+        assertEquals(5, units.size(), "setup");
+        try (var log = new FileConsensusLog(dir.resolve("log-3"))) {
+            units.forEach(log::append);
+        }
+        left.set(0, new Member(0, 3, new FileConsensusLog(dir.resolve("log-0"))));
+        left.set(2, new Member(3, 3, new FileConsensusLog(dir.resolve("log-3"))));
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** Nobody is silent for good: the member that was away is back before the next committee, and the others do not wait */
+    @Test
+    public void aMemberThatWasAwayIsBack(@TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        asking = true;
+        goOn(all, 6);
+    }
+
+    /** All get so many epochs further than any was, with the same output */
+    private void goOn(List<Member> members, int epochs) throws Exception {
+        var to = "begins|" + (members.stream().mapToInt(m -> m.opened.getLast()).max().orElseThrow() + epochs);
+        for (var i = 0; i < 1000 && !members.stream().allMatch(m -> m.out.contains(to)); i++) {
+            rounds(members, null, 1, new AtomicInteger());
+        }
+        for (var m : members) {
+            assertTrue(m.out.contains(to), m.config.logLabel() + " is to get to: " + to + " stopped at: " + m.out.getLast()
+            + " halted: " + m.ethereal.isHalted() + " its units: " + m.creatorEpoch());
+            assertEquals(until(members.getFirst(), to), until(m, to));
+            assertFalse(m.ethereal.isHalted());
+        }
+    }
+
+    private static List<String> until(Member member, String entry) {
+        return member.out.subList(0, member.out.indexOf(entry));
+    }
+
+    /** Stop them, and start them again from their logs */
+    private List<Member> again(List<Member> stopped, Path dir) {
+        stopped.forEach(m -> m.ethereal.stop());
+        var again = new ArrayList<Member>();
+        for (var m : stopped) {
+            again.add(new Member(m.config.pid(), 3, new FileConsensusLog(dir.resolve("log-" + m.config.pid()))));
+        }
+        return again;
+    }
+
+    /** The units the member has made, by what it wrote down */
+    private static long own(Path log, Member open) throws Exception {
+        final List<LogEntry> entries;
+        if (open == null) {
+            entries = FileConsensusLog.read(log);
+        } else {
+            var copy = Files.copy(log, log.resolveSibling("copy"));
+            entries = FileConsensusLog.read(copy);
+        }
+        return entries.stream()
+                      .filter(LogEntry::hasUnit)
+                      .filter(e -> PreUnit.decode(e.getUnit().getId()).creator() == 3)
+                      .count();
+    }
+
+    private void ask(Member from, Member to) {
+        var id = members.get(to.config.pid()).getId();
+        var processor = from.ethereal.processor();
+        for (var asked = processor.asks(id); asked != null; asked = processor.asks(id)) {
+            processor.answered(id, asked, to.ethereal.processor().ordered(asked));
+        }
+    }
+
+    /** The same, but the other does not fall silent: the three go on without the one that has halted */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void theOthersGoOnWithoutOneThatHasHalted(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var to = "begins|" + (all.getFirst().opened.getLast() + 4);
+
+        for (var i = 0; i < 300 && !all.subList(0, 3).stream().allMatch(m -> m.out.contains(to)); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+
+        assertTrue(all.subList(0, 3).stream().allMatch(m -> m.out.contains(to)), "stopped at: " + all.getFirst().out.getLast());
+    }
+
+    /** Four members with logs that hold three epochs. The last was away until the others were in the epoch, and has halted */
+    private List<Member> halted(int until, Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        rounds(all, null, 2, new AtomicInteger());
+        var others = all.subList(0, 3);
+        for (var i = 0; i < 600 && others.stream().anyMatch(m -> !m.out.contains("begins|" + until)); i++) {
+            rounds(others, null, 1, new AtomicInteger());
+        }
+        var gone = all.get(3);
+        assertEquals(List.of(0), gone.opened, "setup");
+        for (var i = 0; i < 100 && !(gone.ethereal.isHalted() && (until > 3 || gone.opened.getLast() >= 3)); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertTrue(gone.ethereal.isHalted(), "setup");
+        return all;
+    }
+
     /** Before it would halt a member stops making units, and goes on when it has got what it lacked */
     @Test
     public void aMemberMakesNoUnitsWhereItWouldHaltNext() throws Exception {
@@ -577,8 +892,13 @@ public class EpochKeptLiveTest {
                     var reply = to.ethereal.processor()
                                            .gossip(from.ethereal.processor()
                                                                 .gossip(DigestAlgorithm.DEFAULT.getOrigin()));
-                    var back = from.ethereal.processor().update(from == late ? withoutFirstEpoch(reply) : reply);
+                    reply = from(to, reply);
+                    var back = from(from, from.ethereal.processor()
+                                                       .update(from == late ? withoutFirstEpoch(reply) : reply));
                     to.ethereal.processor().updateFrom(to == late ? withoutFirstEpoch(back) : back);
+                    if (asking) {
+                        ask(from, to);
+                    }
                     for (var m : all) {
                         m.quiesce();
                         m.checkToldOnlyOfWhatItHasLeft(publishedAndStillThere);

@@ -14,6 +14,8 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.SigningMember;
@@ -125,6 +127,12 @@ public class GossiperClientTest {
 
     /** Runs the action, then answers */
     private record Answers(Runnable action) implements GossiperService {
+        @Override
+        public EpochAnswer ordered(EpochAsked asked, Digest from) {
+            action.run();
+            return EpochAnswer.getDefaultInstance();
+        }
+
         @Override
         public Update gossip(Gossip request, Digest from) {
             action.run();

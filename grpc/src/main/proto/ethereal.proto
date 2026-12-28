@@ -12,6 +12,8 @@ package ethereal;
 service Gossiper {
   rpc gossip (Gossip) returns (Update) {}
   rpc update (ContextUpdate) returns (google.protobuf.Empty) {}
+  /* An epoch which the one that asks has lost */
+  rpc ordered (EpochAsked) returns (EpochAnswer) {}
 }
 
 message Gossip {
@@ -68,6 +70,31 @@ message SignedCommit {
   Commit commit = 2;
 }
 
+/* All that was ordered in an epoch */
+message OrderedEpoch {
+  /* of each round the hashes of its units in order, as plain bytes one after the other */
+  repeated bytes rounds = 1;
+}
+
+message EpochAsked {
+  int32 epoch = 1;
+  /* its units, else what was ordered in it */
+  bool units = 2;
+  /* the first of the units that is asked for, counted over all rounds */
+  int32 from = 3;
+}
+
+message EpochAnswer {
+  /* the oldest epoch the one that answers still holds the units and votes of */
+  int32 oldest = 1;
+  /* absent if it was not asked for, or the epoch is not ordered here */
+  OrderedEpoch ordered = 2;
+  /* as many as fit, one after the other from the one asked for */
+  repeated PreUnit_s units = 3;
+  /* the one that asks has had enough for now */
+  bool later = 4;
+}
+
 message EpochProof {
   Proof msg = 1;
   int32 owner = 2;
@@ -107,5 +134,11 @@ message LogEntry {
     int32 equivocator = 6;
     /* of the user of consensus */
     bytes note = 7;
+    /* all of the epoch, written when it had been ordered here */
+    OrderedEpoch ordered = 8;
+    /* a unit of an epoch that others have given to this member. It says nothing of this member's own votes */
+    PreUnit_s taken = 9;
+    /* all of an epoch that others have given, written after its units */
+    OrderedEpoch given = 10;
   }
 }

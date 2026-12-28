@@ -168,6 +168,8 @@ public class View {
     private volatile Digest                                      asked;
     /** The members that have asked to join the view that they are in, and are not back yet. Under the monitor of each */
     private final    Map<Digest, Rejoin>                         rejoining           = new ConcurrentHashMap<>();
+    /** The members whose process answers that it has no such view, since they first did */
+    private final    Map<Digest, NoView>                         withoutView         = new ConcurrentHashMap<>();
     private final    MemberLogs                                  memberLogs;
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
@@ -420,6 +422,7 @@ public class View {
         comm.deregister(context.getId());
         pendingRebuttals.clear();
         rejoining.clear();
+        withoutView.clear();
         context.active().forEach(context::offline);
         scheduler.shutdown();
         unanswered.forEach(call -> call.cancel(true));
@@ -545,6 +548,32 @@ public class View {
                 accuse(member, ring, e);
             }
         });
+    }
+
+    /**
+     * The process of the member answers, and has no such view. That is so for a moment while the member starts or binds its
+     * services again, and for good once its view has stopped. It has as long as a silent member has to answer an accusation,
+     * and is accused after that.
+     */
+    private void hasNoView(Participant member, int ring, Digest view, StatusRuntimeException e) {
+        final var over = stable(() -> {
+            final var held = context.getMember(member.getId());
+            if (!started.get() || !view.equals(currentView()) || held == null || held.getNote() == null) {
+                return false;
+            }
+            final var note = held.getNote().getHash();
+            final var first = withoutView.compute(held.getId(), (_, since) -> since != null && since.note.equals(note)
+            ? since : new NoView(note, System.nanoTime(), currentRound()));
+            return hasPassed(1, first.since, first.round);
+        });
+        if (over) {
+            failed(member, ring, view, e);
+        }
+    }
+
+    /** The view of the member answered, or the member said something new */
+    private void hasView(Digest member) {
+        withoutView.remove(member);
     }
 
     /**
@@ -805,13 +834,21 @@ public class View {
             }
             boolean accused;
             boolean kept;
+            int rebuttals = 0;
             NoteWrapper held;
+            Set<Digest> accusers = Set.of();
             synchronized (member) {
                 held = member.getNote();
                 if (held != note && held != null && !replaces(note, held)) {
                     return false; // a later one came meanwhile
                 }
                 accused = member.isAccused();
+                if (shunned.contains(member.getId())) {
+                    member.rebuttals = 0; // it did not answer in time
+                } else if (accused) {
+                    rebuttals = member.countRebuttal();
+                    accusers = member.getAccusations().map(AccusationWrapper::getAccuser).collect(Collectors.toSet());
+                }
                 stopRebuttalTimer(member);
                 kept = isBack(note) && shunned.remove(member.getId());
                 member.setNote(note);
@@ -823,6 +860,9 @@ public class View {
             recover(member);
             if (kept) {
                 log.info("Taken back: {} view: {} on: {}", member.getId(), currentView(), node.getId());
+            }
+            if (rebuttals > 0) {
+                rebut(member, rebuttals, accusers);
             }
             if (accused) {
                 checkInvalidations(member);
@@ -844,6 +884,25 @@ public class View {
             }
             return true;
         });
+    }
+
+    /**
+     * Name a member that has to answer more often than is to be expected of a correct one. It may be faulty, or cannot be
+     * called and can still send its notes, or its accusers are faulty. Nobody here can tell, so nothing follows from it.
+     * {@link #shun(Digest)} is for a person to call.
+     *
+     * @param times - how often in a row
+     */
+    private void rebut(Participant member, int times, Set<Digest> accusers) {
+        if (metrics != null) {
+            metrics.recordRebuttal();
+        }
+        final var expected = Math.max(1, context.toleranceLevel());
+        // not each time, as it can go on for long
+        if (times > expected && (times == expected + 1 || Integer.bitCount(times) == 1)) {
+            log.warn("Accused and has answered: {} times in a row: {} now by: {} view: {} on: {}", times, member.getId(),
+                     accusers, currentView(), node.getId());
+        }
     }
 
     void bootstrap(NoteWrapper nw, Duration dur) {
@@ -1550,6 +1609,7 @@ public class View {
         log.info("Permanently removing {} member {} from context: {} view: {} on: {}",
                  context.isActive(digest) ? "active" : "failed", digest, context.getId(), currentView(), node.getId());
         context.remove(digest);
+        withoutView.remove(digest);
         shunned.remove(digest);
         banned.remove(digest);
         if (metrics != null) {
@@ -1731,8 +1791,13 @@ public class View {
                                                    .setGossip(commonDigests())
                                                    .build());
         try {
-            return link.gossip(gossip);
+            final var answer = link.gossip(gossip);
+            hasView(p.getId());
+            return answer;
         } catch (StatusRuntimeException sre) {
+            if (isAnswer(sre)) {
+                hasView(p.getId());
+            }
             switch (sre.getStatus().getCode()) {
             case PERMISSION_DENIED:
                 log.trace("Rejected gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
@@ -1757,10 +1822,9 @@ public class View {
                           node.getId());
                 break;
             case NOT_FOUND:
-                // NOT_FOUND is a temporary condition - service not bound yet during startup/view change
-                // Do NOT accuse - the node may be in the middle of (re)binding its services
                 log.trace("Service not found for gossip view: {} from: {} on: {}", currentView(), p.getId(),
                           node.getId());
+                hasNoView(p, ring, view, sre);
                 break;
             case UNAVAILABLE:
                 // All UNAVAILABLE errors indicate the target is unreachable and should be accused
@@ -2665,10 +2729,15 @@ public class View {
      * in before its call was handled here, and then it has nothing more to say by itself. It counts from the first call, or one
      * that asks again and again would hold up the vote. In the second half of that time there is no answer any more: the
      * others have to hear of the member before it is over.
+     * <p>
+     * One that has only just come in with this view, and asks again for the one before, has no such time unless it is
+     * accused or given up on: joiners ask again soon, and one that stalls then would be dropped sooner than any other
+     * member. If it does not hear the answer either, it asks for this view later on, once a seed has told it of it.
      *
+     * @param letIn - whether the member came in with this view and asks for the one before
      * @return whether it can go on as a member of this view
      */
-    boolean takesBack(NoteWrapper note) {
+    boolean takesBack(NoteWrapper note, boolean letIn) {
         final var id = note.getId();
         final var member = context.getMember(id);
         if (banned.contains(id)) {
@@ -2693,13 +2762,15 @@ public class View {
                     return false;
                 }
             }
-            if (asking == null || asking.late) {
-                asking = new Rejoin(currentView(), currentRound());
-                rejoining.put(id, asking);
-                await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
+            if (asking != null || !letIn || shunned.contains(id) || member.isAccused()) {
+                if (asking == null || asking.late) {
+                    asking = new Rejoin(currentView(), currentRound());
+                    rejoining.put(id, asking);
+                    await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
+                }
+                asking.run = note.getRun();
+                asking.epoch = note.getEpoch();
             }
-            asking.run = note.getRun();
-            asking.epoch = note.getEpoch();
         }
         takeBack(member, note);
         return true;
@@ -2782,6 +2853,7 @@ public class View {
 
     /** It is the member itself that asks, so it need not have a note that comes after the one held */
     private void takeBack(Participant member, NoteWrapper note) {
+        hasView(member.getId());
         final var usable = currentView().equals(note.currentView()) && isValidMask(note.getMask(), context);
         if (usable && addToView(note)) {
             return;
@@ -2878,7 +2950,16 @@ public class View {
         }
     }
 
+    /** @return whether the view of the member said this. The limits and the keys of its process say nothing of its view */
+    private static boolean isAnswer(StatusRuntimeException e) {
+        final var code = e.getStatus().getCode();
+        return code == Status.Code.PERMISSION_DENIED || code == Status.Code.FAILED_PRECONDITION;
+    }
+
     void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {
+        if (isAnswer(sre)) {
+            hasView(member.getId());
+        }
         switch (sre.getStatus().getCode()) {
         case PERMISSION_DENIED:
             log.trace("Rejected: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),
@@ -2902,10 +2983,9 @@ public class View {
             log.trace("Cancelled: {} view: {} from: {} on: {}", type, currentView(), member.getId(), node.getId());
             break;
         case NOT_FOUND:
-            // NOT_FOUND is a temporary condition - service not bound yet during startup/view change
-            // Do NOT accuse - the node may be in the middle of (re)binding its services
             log.trace("Service not found: {} view: {} from: {} on: {}", type, currentView(), member.getId(),
                       node.getId());
+            hasNoView(member, ring, view, sre);
             break;
         case UNAVAILABLE:
             // All UNAVAILABLE errors indicate the target is unreachable and should be accused
@@ -3655,6 +3735,9 @@ public class View {
         protected final    Digest              id;
         protected volatile NoteWrapper         note;
         protected volatile AccusationWrapper[] validAccusations;
+        private            int                 rebuttals;     // in a row, guarded by this
+        private            int                 rebuttalRound; // of the last one, guarded by this
+        private            long                rebuttalTime;  // of the last one, guarded by this
 
         public Participant(Digest identity) {
             assert identity != null;
@@ -3847,6 +3930,24 @@ public class View {
             return getAccusation(index) != null;
         }
 
+        /**
+         * One that comes long after the one before begins a new row. Long is four times what a member has to answer, both
+         * in rounds and by the clock
+         *
+         * @return how often in a row it was accused and has answered
+         */
+        synchronized int countRebuttal() {
+            final var now = System.nanoTime();
+            final var round = currentRound();
+            if (round - rebuttalRound > 4 * context.timeToLive() * context.timeToLive()
+            && now - rebuttalTime > 4 * params.rebuttalTime().toNanos()) {
+                rebuttals = 0;
+            }
+            rebuttalRound = round;
+            rebuttalTime = now;
+            return ++rebuttals;
+        }
+
         synchronized void reset() {
             note = null;
             validAccusations = new AccusationWrapper[context.getRingCount()];
@@ -3980,6 +4081,7 @@ public class View {
                     return behind;
                 }
                 validate(from, request);
+                hasView(from);
 
                 Participant member = context.getActiveMember(from);
                 if (member != null && rejoining.containsKey(from)
@@ -4102,6 +4204,10 @@ public class View {
         private boolean isOver(NoteWrapper note) {
             return note.getRun().equals(run) && note.getEpoch() > epoch;
         }
+    }
+
+    /** Since when the process of a member answers that it has no view, while this is its last note. It makes one in each view */
+    private record NoView(Digest note, long since, int round) {
     }
 
     /** A gossip exchange under way: with the member, on the ring */

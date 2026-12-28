@@ -49,7 +49,7 @@ This ADR documents the architecture of the Fireflies module, which provides a st
    - Tracks pending joins/leaves
    - BFT subset voting: Only small BFT-selected members vote
    - Vote counts collected by all; membership changes determined atomically
-   - Stability detection: Vote only when no rebuttal timers active, or after waiting for twice the time to rebut
+   - Stability detection: Vote only when no rebuttal timers active, or after waiting for twice the time to rebut. Members without a vote do not wait
    - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/ViewManagement.java`
 
 4. **Failure Detection & Liveness**

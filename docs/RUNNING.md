@@ -36,6 +36,13 @@ What to know before:
 - **Members.** A group of `3f+1` members bears `f` that fail or lie: 4 bear one, 7 bear two.
 - **Founders.** The members that make the first block are named in the configuration of each of them, with the same
   settings and the same data ([ADR-0020](adr/0020-named-founders.md)).
+  There have to be more of them than the tolerance of the context, or nobody can join later: a member believes only what
+  more members say than can be faulty, and at first the founders alone have the chain. Only members that are there from
+  the start, before the second checkpoint, can do without. The tolerance follows from the
+  bias, the byzantine probability and the number of members, and CHOAM uses the context of the Fireflies view. For 100
+  members and a probability of 0.1 it is 4, so four founders are too few.
+- **Many members that join at once.** A member keeps up to `maxPending` of them waiting (Fireflies `Parameters`, 200
+  by default) and refuses the others, which then ask again. Set it to at least the number that join together.
 - **Identity and TLS.** Members prove who they are with KERI identifiers, and make their certificates from them. There is
   no certificate authority to set up. See [stereotomy](../stereotomy/README.md).
 - **Clocks.** Gorgoneion compares the time in a credential with its own, and allows a difference of 5 seconds unless

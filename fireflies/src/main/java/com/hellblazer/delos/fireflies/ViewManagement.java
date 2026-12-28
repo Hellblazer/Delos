@@ -111,6 +111,8 @@ public class ViewManagement {
     /** When the present view was installed, and in which round. Under the view change lock */
     private          long                                          installedAt;
     private          int                                           installedIn;
+    /** The place of the view that this member was in when it installed the present one, or null if it joined in that */
+    private volatile Digest                                        installedAfter;
     /**
      * Members that joined in the previous view (from the second-most-recent ballot).
      * Deterministically derived from previous ballot to ensure consistency across nodes.
@@ -501,7 +503,8 @@ public class ViewManagement {
                 return;
             }
 
-            final var rounds = roundsToWait();
+            // Only a vote of its own has to wait, not what this member does about the votes of the others
+            final var rounds = mayVote() && knowsOfChange() ? roundsToWait() : 0;
             if (rounds > 0) {
                 view.scheduleViewChange(delayOf(rounds));
                 return;
@@ -561,10 +564,11 @@ public class ViewManagement {
      * The members hear of a change at different times, and would vote for different ones if they voted at once. So the vote
      * waits for the accused to answer, and until no join and no shunning has come for a while. These can go on for ever: of
      * members that are accused again and again and answer in time, or of one new joiner after the other. So all this
-     * together has an end. It is counted from the first time that the vote waited, also for one that
-     * knows of a change only by the votes of the others: it has to confirm, and would otherwise wait for the accused for
-     * ever. That the time to answer is over shows when this is asked next, and the quiet after it is counted from there.
-     * Who may answer still is not left out.
+     * together has an end. It is counted from the first time that the vote waited. That the time to answer is over shows
+     * when this is asked next, and the quiet after it is counted from there. Who may answer still is not left out.
+     * <p>
+     * It is for a member that may vote and knows of a change. Any other one does not wait. If it may vote and hears of a
+     * change, it waits from then on, and votes unless the view is installed before.
      *
      * @return the rounds until this is to be asked again, or 0 if the vote does not wait
      */
@@ -715,6 +719,7 @@ public class ViewManagement {
         chained = installedAs;
         installedAt = System.nanoTime();
         installedIn = view.currentRound();
+        installedAfter = previous.link();
         setDiadem(installed);
         listedAnew.keySet().removeIf(id -> installedAs.listed(id) == null);
         anew.stream().filter(id -> installedAs.listed(id) != null).forEach(id -> listedAnew.put(id, view.currentRound()));
@@ -861,10 +866,9 @@ public class ViewManagement {
             return;
         }
 
-        // Early non-observer rejection (lock-free fast-path)
-        // Pattern: Optimistic check BEFORE lock, authoritative re-check INSIDE lock (line 379)
-        // Safety: Stale "not observer" → harmless redirect; Stale "is observer" → caught by re-check
-        if (!observers.contains(node.getId())) {
+        // Without the lock, and again under it. While a view is installed this may refuse one that it is about to let in,
+        // which then asks again
+        if (!observers.contains(node.getId()) && !hasLetIn(from, joinView)) {
             log.warn("ViewManagement.join() NOT OBSERVER (early check) - redirecting from: {} on: {}", from, node.getId());
             responseObserver.onError(new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -905,13 +909,19 @@ public class ViewManagement {
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
                     return;
                 }
+                if (!observers.contains(node.getId()) && !hasLetIn(from, joinView)) {
+                    log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
+                    responseObserver.onError(new StatusRuntimeException(
+                        Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
+                    return;
+                }
                 if (member && observers.contains(node.getId()) && !mayVote() && canChangeWithout(from)) {
                     // It may have said that the member is to leave
                     responseObserver.onError(new StatusRuntimeException(
                     Status.FAILED_PRECONDITION.withDescription("Does not know what it has voted for")));
                     return;
                 }
-                if (member && !view.takesBack(note)) {
+                if (member && !view.takesBack(note, hasLetIn(from, joinView))) {
                     // Not one of the joins: a ballot would let it in and leave it out. The next view refuses the call, and
                     // then the member asks to join that one
                     log.info("ViewManagement.join() IS TO LEAVE - waits for the next view from: {} on: {}", from,
@@ -952,13 +962,6 @@ public class ViewManagement {
                         // responseObserver may already be closed/completed/timed out - log and investigate
                         log.warn("CRITICAL: Could not send already-member Gateway to: {} on: {} - exception:", from, node.getId(), t);
                     }
-                    return;
-                }
-
-                if (!observers.contains(node.getId())) {
-                    log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
-                    responseObserver.onError(new StatusRuntimeException(
-                        Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
                     return;
                 }
 
@@ -1319,6 +1322,18 @@ public class ViewManagement {
             }
         });
         view.tellVotedOut();
+    }
+
+    /**
+     * The observers that a member has asked may have had no place for it, and yet it came in by one that had. When it asks
+     * again, whoever has installed the view with it answers, observer or not: those of this view may all have joined with
+     * it, and wait for the same answers. In a view that it names itself only the observers know whether they have voted to
+     * leave it out.
+     *
+     * @return whether the member came in with the present view, and names the one before, that it asked to join
+     */
+    private boolean hasLetIn(Digest member, Digest asked) {
+        return recentJoins.contains(member) && asked.equals(installedAfter);
     }
 
     /** @return whether this member has joined, and has not been voted out since */

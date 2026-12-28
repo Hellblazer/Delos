@@ -28,6 +28,8 @@ The log is replayed epoch by epoch, and the member stays silent towards its peer
 
 Besides consensus itself the log holds notes (`ConsensusNotes`): the height and hash of each block the member signed, the checkpoint it made at the start of the view, and the keys of the members it knew. After a restart it signs no other block for a height it has signed. If the replay gives another block for such a height, it signs no more blocks in that view, and still votes. The keys are needed to verify transactions of a member that does not come back.
 
+The log also has the epochs that were given to this member by others: their units, and after them an entry with the order. In the replay they are handed on from that entry, and the member's own units and votes there are passed over. Units without that entry are from a stop half way. They are ignored, and the member asks again.
+
 A stop can fall in the middle of a view change, with some members a block ahead of others. A restarted member asks the others for blocks it has missed (`MissedBlocks.resume`), and goes on asking until a view begins that it did not get that way. It asks the newest membership it knows of. If more than `t` members have a next block that does not follow its own, its store is of another chain, and it fails.
 
 ### The next committee is decided from ordered data only
@@ -45,6 +47,8 @@ Members that start again do not know the same membership at the same time, and c
 ### The SQL state
 
 H2 loses reserved sequence values when its process is killed, so a database that was not closed in order can differ from those of the other members. A marker beside the database records an orderly close. It is removed before the database is opened and written again after an orderly shutdown between two blocks. A database without the marker is set aside under another name and is built again from the last checkpoint, or from genesis, if the member holds every block since. The one set aside is never deleted.
+
+So a member needs the state of a checkpoint and every block since. Every member writes the state of a checkpoint down when it gets the checkpoint block from the others and executes it, also if it has no seat and did not make the block (`CheckpointManagerImpl.hold`). It is the state after the block before it, and it is kept only if it is the one that the block tells of. This costs each member what it costs those with a seat: writing out the database once per checkpoint, between two blocks, and the room for `maxCachedCheckpoints` of them (5 unless set otherwise). A checkpoint block that is executed from the member's own store at a restart gets no state, as the member then has an earlier one, or the genesis, and the blocks since. A member that could not write it, or has another one, says so in its log and keeps its blocks, until it has the state of a later checkpoint and executes the one after that (`BlockDispatcher.collectBelow`). The newest state that it can start from is never removed.
 
 ## Files, and rules for operators
 
@@ -67,7 +71,7 @@ More than f members without their log cannot be seated. If the seated ones are t
 
 A cluster that is stopped seconds after its genesis, when only one or two members hold the genesis block, does not resume. It has to start again with empty stores (Delos-wwke).
 
-A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) or more behind the others may take no part in consensus until the next view, since epochs that were dropped are not served (see ADR-0014).
+A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) or more behind the others gets the epochs they have dropped from the logs of the others, and goes on in the same view, if f+1 correct members which have ordered them keep a log on disk (see ADR-0014, "Handing over lost epochs"). For that every log names the units of each epoch that was ordered, 32 bytes for a unit.
 
 ### Invariants a change must not break
 
@@ -80,8 +84,10 @@ A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) o
 7. A database that was not closed in order is not used for execution.
 8. A member signs one block for each height, before and after a restart.
 9. The next committee depends on ordered data only, and not on the membership a member knows.
+10. A member drops only blocks below a checkpoint of which it has the state.
+11. A log says of an epoch that it was ordered, or given, only if all units of that order are in the log before.
 
-Tests: `FileConsensusLogTest`, `ConsensusNotesTest`, `StoredChainTest`, `ViewAssemblyRestartTest`, `ViewAssemblyQuorumTest`, `AdministrationJoinTest`, and in `sql-state` `RestartFromStoreTest`, `RestartStallTest` and `ReopenedStateTest`, which stop and start whole committees.
+Tests: `FileConsensusLogTest`, `ConsensusNotesTest`, `StoredChainTest`, `HeldCheckpointTest`, `ViewAssemblyRestartTest`, `ViewAssemblyQuorumTest`, `AdministrationJoinTest`, and in `sql-state` `RestartFromStoreTest`, `RestartStallTest` and `ReopenedStateTest`, which stop and start whole committees.
 
 ## Alternatives considered
 

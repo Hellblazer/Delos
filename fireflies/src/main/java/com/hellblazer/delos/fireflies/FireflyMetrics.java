@@ -34,6 +34,10 @@ public interface FireflyMetrics extends EndpointMetrics {
 
     void recordNote();
 
+    /** A member was accused, and has answered with a new note */
+    default void recordRebuttal() {
+    }
+
     void recordShunnedGossip();
 
     void recordViewChange();

@@ -68,11 +68,11 @@ The rule rests on the number of distinct members, one of which is honest, and no
 
 ### Making units of the next epoch
 
-To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A member that halted because an epoch closed orders nothing more, so it goes no further than the epochs it could enter by then. One that is only told that others are too far on may still get what it lacks, order it, and enter epochs again.
+To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A halted member orders the lost epochs once it has them from the others, and goes on from there (see below).
 
 An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules lose an epoch, and with it their preblocks, in one view, however long the others are away. This needs a threshold key for which the shares of a quorum are necessary, as the default one is. Without the rule a halted member still helped to end epochs. With its help the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
 
-The price is that a group waits. With four members and one of them halted by a closed epoch, the other three are the quorum. While one of them is away nothing more is ordered. The group goes on when that member is back.
+The price is that a group waits. With four members and one of them halted, the other three are the quorum. If another falls silent then, nothing more is ordered until that one is back or the halted one has caught up. Before halted members could catch up, one liar that worked until another member had halted, and then fell silent, stopped the group for good, also over a restart of all (Delos-lygu).
 
 ### Halted members
 
@@ -84,13 +84,37 @@ Or more than f members' first units of an epoch arrive which is `epochsHeld` or 
 
 On halting, `Ethereal` calls the action set by `whenHalted`, once for an epoch, with the epoch the member does not get past. While `Ethereal.isHalted` says so the member:
 
-logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on. Once it has ordered that epoch it has not halted any more, and takes transactions again;
+logs an error (`HaltWatch`, in `choam`), and produces no preblock of that epoch or a later one until it has the epoch from the others;
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
-keeps taking part in gossip, and in the epochs it had entered in voting. In a later one it makes no units and votes on the first two of each creator only, until it may enter it.
+keeps taking part in gossip, and in the epochs it had entered in voting. In a later one it makes no units and votes on the first two of each creator only, until it may enter it;
 
-The next view builds a new `Producer` and a new `Ethereal`, which take the member back. Resynchronisation inside a view is not built, and the member gets the blocks it lacks some other way.
+asks the others for the epochs it has lost.
+
+The next view builds a new `Producer` and a new `Ethereal`, which take back a member that is still halted by then.
+
+### Handing over lost epochs
+
+Every member that has wholly ordered an epoch writes to its log which units it ordered, by hash and round by round (`LogEntry.ordered`). The units themselves are in the log already. The entry is written before the last round of the epoch is handed on, and synced with the next sync of the log. So the log of a member holds every epoch of the view that it ordered, long after `Ethereal` has dropped it. A member with no log on disk serves nothing.
+
+A halted member asks each partner it gossips with (`Gossiper.ordered`, `LostEpochs`):
+
+1. It asks what was ordered in the first epoch it lacks. An answer that f+1 members give alike is true, since one of them is honest and honest members order the same.
+2. It asks one of these for the units, in parts of the largest size of a message. Each unit is checked against its hash. If the partner sends something else, does not answer, or has not sent all within 20 seconds, another one is asked for the rest. The time doubles when all have failed.
+3. It writes the units (`LogEntry.taken`) and then the order (`LogEntry.given`) to its own log, syncs it, and hands the rounds on. Those it had handed on before are left out. The epoch counts as ordered here from then on.
+
+It goes on with the next epoch as long as that one is lost too. An epoch is lost if it closed here, if f+1 members have dealt units `epochsHeld` or more after it, or if f+1 members answer that they no longer hold it. Both go on counting while the member is halted. A later epoch is got from the others by gossip as usual.
+
+The hash of a unit does not cover its signature, so a partner can send a unit with another signature, or with more in it. The member keeps only what the hash covers (`PreUnit.bare`), and serves that to others. The f+1 members vouch for the content, and nothing is decided from the signature of a unit in an epoch that is over. Of the partners that have failed least, one that was not asked for units yet is asked for them first, and then the one that was fastest.
+
+If what f+1 members say contradicts what the member itself has handed on of that epoch, more than f members lie or there is a fault. The member then stays halted, and logs an error.
+
+**Into the running epochs.** With all lost epochs ordered, the member goes straight to the first epoch that is not lost (`EpochOrder.reachable`, `Creator`), when it sees there a first unit of another member with a valid proof that the epoch before has ended. It makes no units of those between, which it could not finish. It does not go further than the first, even if it has ordered that one by itself: that epoch may not have ended elsewhere and may need this member's share. As built a member orders no epoch in which it makes no units, so this cannot happen today. The rule does not rest on that. From there it goes on one epoch at a time. By the rule above it may enter that epoch, as it has ordered all epochs before it.
+
+It makes its first unit there long after the others have made theirs, which is what any slow member does. It contradicts nothing it had said, because it had made no unit of that epoch.
+
+**Limits.** Only members of the committee are answered. Each gets one answer at a time, over some time no more than 16 MB a second, and no more than a quarter of the time of one thread (`Allowance`). Over that the answer is "later". A member serves from a file handle of its own and does not hold the lock of the log meanwhile. The one that asks does so for at most 200 ms in one round of gossip.
 
 ### Memory bounds
 
@@ -109,11 +133,13 @@ A change must keep these true.
 1. A unit at or beyond `firstMissing[c] + WINDOW` is not stored, not voted on, and not marked failed.
 2. `firstMissing[c]` never decreases within an epoch.
 3. At most `epochsHeld` epochs are held: the current one and those just before it.
-4. A member opens `e+1` only by its own first unit after finishing `e`, or by more than f verified first units of `e+1` from distinct, non-blacklisted creators.
+4. A member opens `e+1` only by its own first unit after finishing `e`, by more than f verified first units of `e+1` from distinct, non-blacklisted creators, or after it was given `e` as f+1 members have ordered it. `e` was lost here and has ended then, so there is an `e+1`.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
-6. A halted member signals once for an epoch. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
+6. A halted member signals once for an epoch. After an epoch that closed unordered it produces no preblock of that epoch or of a later one before it has that epoch from f+1 others.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
+9. A member takes an order of an epoch from others only if f+1 of them name the same one, and a unit only if it has the hash named there.
+10. What a member was given is on disk before it hands it on, and a member passes over an epoch only if that epoch is lost and ordered here.
 
 ## Tests that would fail if an invariant broke
 
@@ -133,7 +159,13 @@ Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDeal
 
 Invariant 7: `EpochLeftRoundTest.oneMemberAloneMovesItNoFurtherThanOnePastTheOthers`, `followsTheOthersOnceItMakesNoMore`.
 
-Invariant 8: `EpochKeptLiveTest.aMemberMakesNoUnitsWhereItWouldHaltNext` and `theOthersWaitForAMemberRatherThanHaltASecond`, which fail without the rule, and in `sql-state`, with a committee in processes of its own, `RestartFromStoreTest.aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway`.
+Invariant 8: `EpochKeptLiveTest.aMemberMakesNoUnitsWhereItWouldHaltNext` and `theOthersWaitForAMemberRatherThanHaltASecond`, which fail without the rule, and in `sql-state`, with a committee in processes of its own, `RestartFromStoreTest.aMemberThatWasAwayForLongIsBackInTheSameView`.
+
+Invariant 9: `LostEpochsTest` (`believesNoOneAlone`, `takesNoUnitThatIsNotTheOneNamed`, `takesNoUnitThatIsTooLarge`, `rubbishIsNoAnswer`).
+
+Invariant 10: `EpochKeptLiveTest.aMemberStopsBetweenTheLostEpochsAndItsNextUnit`, `aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain`.
+
+Handing over: `EpochKeptLiveTest.aHaltedMemberGetsWhatItLostAndAGroupGoesOn` and `aHaltedMemberGetsWhatItLostAfterAllHaveStoppedOnce`. `withoutTheLostEpochsAGroupStaysStuck` shows the same group without it. In `sql-state`, `RestartFromStoreTest.aCommitteeGoesOnWhenAMemberFallsSilentWhileAnotherIsFarBehind`.
 
 Catch-up: `WaitingPerCreatorTest.aDeferredUnitUsesCommitsReceivedBeforeItsParents`, `EpochDealingsTest.aLaggingMemberPullsTheDealingsAndLosesNoUnit`.
 
@@ -183,11 +215,13 @@ The value 3 follows the `Extender`, which decides a round at the earliest three 
 
 Time-based drop of waiting units after five seconds. Removed on the owner's decision, following Aleph. In every measured run zero units were dropped by time. The time limit is no longer enforced, and `unitTimeoutMillis` is deprecated and has no effect.
 
-Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Since 2026-12-28 this holds for a member that lacks an epoch for good. One that was told so by others, and orders the epoch after all, takes transactions again from then on. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
+Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Since 2026-12-28 this holds for a member that lacks an epoch for good. One that was told so by others, and orders the epoch after all, takes transactions again from then on. Since the lost epochs are handed over this holds for every halted member once it has them. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
 
 A halted member that goes on making units. Replaced on the owner's decision of 2026-12-27 by the rule under "Making units of the next epoch". Stopping only the members which have halted already was not enough: a second member could still halt in the epoch that the first had helped to end.
 
 Accepting a bare epoch number from gossip, as before. Rejected: any one member can move a receiver on with it.
+
+Ways to take a halted member back. Rejected: only counting it as having ordered what it lost, and getting the blocks from the chain. The preblocks also carry what decides the next committee, which is not in the chain. Rejected: a proof signed by a quorum for each ordered epoch, which costs every group a round of signatures for each epoch, while f+1 equal answers do. Rejected: holding the epochs in memory until all have ordered them, which lets one silent member fill the memory of the others.
 
 ## References
 
@@ -210,6 +244,6 @@ Commits on this branch, oldest first:
 - `357ea0da` `Producer` decides the final preblock on its own queue
 - `d2b051c6` halted member's producer answers `UNAVAILABLE`
 
-Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`, `mayEnter`), `EpochOrder.java`, `Creator.java` (`epochDone`, `enter`, `resume`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
+Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`, `mayEnter`), `EpochOrder.java`, `LostEpochs.java`, `OrderedEpochs.java`, `Allowance.java`, `Creator.java` (`epochDone`, `enter`, `resume`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
 
 Related: ADR-0004 (CHOAM consensus design), ADR-0013 (Thoth BFT integration, format reference).

@@ -95,7 +95,7 @@ Invariant 2: `HostileMessageTest.aForkGivesWayOnlyToMoreCommitsThanCanBeFaulty`,
 
 Invariant 3: `HostileMessageTest.aBlacklistedMembersUnitIsTakenOnceTheOthersCommitIt`, `WithheldPrevoteTest.unitOfACreatorBlacklistedSinceIsNotPrevoted`.
 
-Invariant 4: `QuorumTest.everyPartHasTheSameQuorum`, `QuorumTest.sizesBetween`, `QuorumTest.aUnitWithoutAQuorumOfParentsIsRefused`, `QuorumTest.aUnitWithAParentThatIsNotBelowItIsRefused`, `ethereal/.../linear/CommitteeSizeTest`, and the choam test `CommitteeOfSevenTest`.
+Invariant 4: `QuorumTest.everyPartHasTheSameQuorum`, `QuorumTest.sizesBetween`, `QuorumTest.aUnitWithoutAQuorumOfParentsIsRefused`, `QuorumTest.aUnitWithAParentThatIsNotBelowItIsRefused`, `ethereal/.../linear/CommitteeSizeTest`, and the choam test `CommitteeSizesTest`.
 
 Invariant 5: `VoteBoundsTest.aMemberNamesOnlyItsShareOfDigestsNotHeld`, `aVoteForARecordedDigestOrAHeldUnitAlwaysCounts`, `oneMembersVotesDoNotStopAnotherUnitFromBeingOutput`.
 

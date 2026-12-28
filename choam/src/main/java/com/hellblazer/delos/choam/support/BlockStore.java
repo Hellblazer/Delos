@@ -270,6 +270,9 @@ public interface BlockStore {
      */
     MVMap<Integer, byte[]> putCheckpoint(ULong blockHeight, File state, Checkpoint checkpoint);
 
+    /** Removes the state of the checkpoint at the height, if there is one. Its block stays */
+    void removeCheckpoint(ULong height);
+
     /**
      * Rolls back storage to a specific version.
      *

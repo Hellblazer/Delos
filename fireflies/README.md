@@ -134,6 +134,12 @@ held until the next view, or until it is heard after all. An observer that has a
 holds it as well. No observer holds a member that the view cannot do without. One that does not know what it has voted for
 refuses, as does one that is in another view than the member asks for.
 
+When more join at once than the observers have places for (`maxPending`), a member can be let in by one observer while
+the others refused it. It then asks them again for the view that it wanted to join. For half of the time to rebut after
+the next view is installed, every member that came there from the view it names answers, observer or not.
+It does not wait for one that never answers: soon after the first answer that it was let in, it asks all of them anew. Such a
+call does not begin the time that a member has to come back in, unless it is accused or was given up on.
+
 The member goes on in the old view only if so many observers take it back, within a quarter of that time, that the rest
 cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself. It can still be voted out afterwards,
 as any member can: with a faulty observer among them while somebody else joins, or if others shun it for what it did.
@@ -239,6 +245,12 @@ There is no separate failure detector. On each gossip round a View gossips with 
 the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
 on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is shunned, until
 it is back with a later note. The next view leaves it out if enough of the observers have shunned it.
+
+A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
+as an accused member has to rebut, across view changes too. If it still says so after that, and its view has said nothing
+and made no note meanwhile, it is accused like one that cannot be reached. So a member whose view was stopped while its
+process goes on is left out as well. If that happens to too many observers at once, the group is stuck as after a crash of
+as many, even if they start again later.
 
 ### `Context<Member>`
 
@@ -383,6 +395,7 @@ the vote on a view, and the [threat model](../docs/SECURITY_THREAT_MODEL.md) wha
 |------|------|
 | `ff.view.change`, `ff.joining`, `ff.leaving` | Changes of the view |
 | `ff.gossip.accusations`, `ff.gossip.shunned` | Accusations, and gossip refused from shunned members |
+| `ff.gossip.rebuttals` | Accused members that answered in time. The log names one that has to again and again |
 | `ff.gossip.*`, `ff.update.*`, `ff.join.*`, `ff.seed.*`, `ff.gateway.*`, `ff.redirect.*` | Bytes and times of the messages |
 
 ### A view that cannot change (Gauge)

@@ -11,6 +11,8 @@ import com.google.protobuf.Empty;
 import com.hellblazer.delos.archipelago.RoutableService;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.GossiperGrpc.GossiperImplBase;
 import com.hellblazer.delos.ethereal.proto.Update;
@@ -53,6 +55,26 @@ public class GossiperServer extends GossiperImplBase {
                 metrics.recordGossipReplySize(serializedSize);
             }
             responseObserver.onNext(response);
+            responseObserver.onCompleted();
+        });
+    }
+
+    @Override
+    public void ordered(EpochAsked request, StreamObserver<EpochAnswer> responseObserver) {
+        if (metrics != null) {
+            metrics.recordInboundBandwidth(request.getSerializedSize());
+        }
+        Digest from = identity.getFrom();
+        if (from == null) {
+            responseObserver.onError(new IllegalStateException("Member has been removed"));
+            return;
+        }
+        routing.evaluate(responseObserver, s -> {
+            var answer = s.ordered(request, from);
+            if (metrics != null) {
+                metrics.recordOutboundBandwidth(answer.getSerializedSize());
+            }
+            responseObserver.onNext(answer);
             responseObserver.onCompleted();
         });
     }

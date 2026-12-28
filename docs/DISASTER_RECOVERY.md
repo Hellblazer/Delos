@@ -89,6 +89,18 @@ The chosen side may be some blocks behind the other. It then makes the same bloc
 
 `DomainRestartTest` in `model` (tagged `stress`) goes through steps 2 and 4 to 7 with eight members. `RestartStallTest` in `sql-state` has a side that is one block behind.
 
+### S-03b: A Member That Is Accused Again and Again
+
+A member that cannot be called is accused by those that watch it. If it can still send, it answers each time, and stays in the view. Others wait for its answers, so changes of the view take longer. The chain goes on.
+
+**Symptoms**:
+- The log says `Accused and has answered: ... times in a row:` with the id of the member, and `now by:` with its accusers
+- The counter `ff.gossip.rebuttals` goes up all the time, if the view was given metrics
+
+**What to do**: Look at the member first. It may be behind a firewall or a wrong address, so that calls to it fail and its own do not. If the accusers are always the same few, look at those. If the member has to go, stop it. The others then drop it by themselves.
+
+If it cannot be stopped, call `View.shun(id)` on all the others. The view drops it once enough of its observers have: 3 of 4, or 5 of 7. That does not keep it out: it can ask to join again.
+
 ### S-04: Damaged Files
 
 A database that was not closed in order is set aside, and built again from the last checkpoint or from the first block. If

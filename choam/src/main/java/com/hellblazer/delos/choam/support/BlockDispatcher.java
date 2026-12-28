@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -136,6 +137,8 @@ public class BlockDispatcher {
             break;
         }
         case CHECKPOINT: {
+            // before the block begins, as its state is that after the block before it
+            ((CheckpointManagerImpl) checkpointManager).hold(h);
             begin(h);
             var preceding = checkpointManager.currentCheckpoint();
             ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(h);
@@ -153,11 +156,30 @@ public class BlockDispatcher {
      * Collect the blocks between the preceding checkpoint and the one before it. The blocks above the preceding
      * checkpoint are retained: a joining node whose anchor is below the new checkpoint is given the preceding one to
      * bootstrap from ({@link RecoveryCoordinator#buildSyncState}), and needs every block from there up to its anchor.
+     * <p>
+     * A member that has not the state of the preceding checkpoint keeps them: it could not execute the chain again without.
+     * They are collected with those of the first checkpoint it has the state of.
      */
     private void collectBelow(HashedCertifiedBlock preceding) {
         if (preceding.height().equals(ULong.valueOf(0))) {
             return; // genesis, nothing below it
         }
-        store.gcFrom(preceding.height(), ULong.valueOf(preceding.block.getHeader().getLastCheckpoint()));
+        if (!((CheckpointManagerImpl) checkpointManager).holds(preceding)) {
+            log.warn("Keeping the blocks below checkpoint: {} height: {}, as its state is not here, on: {}",
+                     preceding.hash, preceding.height(), params.member().getId());
+            return;
+        }
+        // The lowest first: a member that is stopped before it is through finds the rest the next time
+        var ranges = new ArrayDeque<ULong[]>();
+        for (HashedBlock above = preceding; above != null && above.block.hasCheckpoint(); ) {
+            var below = ULong.valueOf(above.block.getHeader().getLastCheckpoint());
+            ranges.push(new ULong[] { above.height(), below });
+            // The block next below a checkpoint is that of its view, which is always kept
+            if (below.compareTo(ULong.valueOf(2)) < 0 || !store.containsBlock(below.subtract(2))) {
+                break; // what is below that one is collected
+            }
+            above = store.getBlock(below);
+        }
+        ranges.forEach(range -> store.gcFrom(range[0], range[1]));
     }
 }

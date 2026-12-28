@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntPredicate;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -74,6 +75,8 @@ public class Creator {
     private final        IntPredicate                         mayEnter;
     private final        NavigableMap<Integer, ByteString>    ahead      = new TreeMap<>(); // the epochs it may not enter yet
     private volatile     boolean                              waiting; // for one of those
+    // the first epoch that is not lost, once those before it are ordered here. All of those have ended. -1 before
+    private final        IntSupplier                          reachable;
     // whether the epoch has a unit with data which has been output, and not ordered
     private final        IntPredicate                         unordered;
     private final        LongSupplier                         nanoTime;
@@ -83,18 +86,22 @@ public class Creator {
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
                    Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers) {
-        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true, _ -> true, System::nanoTime);
+        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true, () -> -1, _ -> true, System::nanoTime);
     }
 
     /**
      * @param mayEnter  - whether this member may make units of an epoch. If not it stays in the one it is in, and
      *                  {@link #resume} has it look again
+     * @param reachable - the first epoch whose units are still to be had, if all before it have been ordered here, else
+     *                  -1. If this is in an earlier one it goes straight there: nobody needs its units of those between,
+     *                  as they have ended, and it could not make any
      * @param unordered - whether the epoch has a unit with data which has been output here and is not ordered yet
      */
     Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
             Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers, IntPredicate mayEnter,
-            IntPredicate unordered, LongSupplier nanoTime) {
+            IntSupplier reachable, IntPredicate unordered, LongSupplier nanoTime) {
         this.mayEnter = mayEnter;
+        this.reachable = reachable;
         this.unordered = unordered;
         this.nanoTime = nanoTime;
         this.slowestPace = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
@@ -256,6 +263,11 @@ public class Creator {
         if (proof != null) {
             enter(e + 1, proof, e);
         }
+    }
+
+    /** Whether the epoch this is in is before the other. It takes no lock */
+    boolean isBefore(int other) {
+        return epoch.get() < other;
     }
 
     /** Whether an epoch has ended and this member may not enter the next yet, so that it makes no units of it */
@@ -563,6 +575,16 @@ public class Creator {
             return;
         }
 
+        if (unit.height() == 0 && unit.epoch() > e && unit.epoch() == reachable.getAsInt()) {
+            // The proof is the same whoever deals with it
+            if (!EpochProofBuilder.epochProof(unit, conf.WTKey())) {
+                log.warn("Unit has no proof that the epoch before has ended: {}, rejected on: {}", unit, conf.logLabel());
+                return;
+            }
+            log.info("Going on in epoch: {} from: {}, those before it have ended, on: {}", unit.epoch(), e,
+                     conf.logLabel());
+            newEpoch(unit.epoch(), unit.data(), e);
+        } else
         // If the unit is the first epoch from a new epoch, switch to that epoch.
         if (unit.epoch() > e && unit.height() == 0) {
             if (!epochProof.get().verify(unit)) {

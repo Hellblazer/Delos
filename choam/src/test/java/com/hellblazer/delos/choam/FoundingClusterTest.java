@@ -27,7 +27,9 @@ import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.choam.consensus.EtherealConsensusOracle;
 import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.ethereal.Ethereal;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -54,6 +56,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
@@ -84,6 +87,7 @@ public class FoundingClusterTest {
     private       int                epochs = 12; // of the consensus of a view
     private       List<Member>       members;
     private       int                views  = 180; // from one checkpoint to the next, and one more
+    private       int                epochsHeld = 30; // by a member
 
     @BeforeEach
     public void before() throws Exception {
@@ -281,6 +285,36 @@ public class FoundingClusterTest {
         assertOneChain(List.of(others.get(1), others.get(2), back));
     }
 
+    /**
+     * The others hold the first epochs of the view no more when it comes, and the view does not end. Then another one is
+     * gone: without the blocks of the late one, the same as those of the others, none gets enough signatures
+     */
+    @Test
+    public void aFounderThatLacksTheFirstEpochsMakesTheSameBlocks() throws Exception {
+        epochs = 5_000;
+        epochsHeld = 3;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var late = nodes.values().stream().filter(n -> n.genesis() == null).findFirst().orElse(nodes.get(3));
+        late.stop();
+        var others = nodes.values().stream().filter(n -> n != late).toList();
+        assertOneChain(others);
+        assertTrue(Utils.waitForCondition(PATIENCE, 10, () -> others.stream().allMatch(n -> epoch(n) > 4 * epochsHeld)),
+                   this::states);
+        var view = others.getFirst().choam.blockChainState().getView().hash;
+
+        var back = late.restarted();
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 10, () -> epoch(back) > 4 * epochsHeld), this::states);
+        others.getFirst().stop();
+
+        assertOneChain(List.of(others.get(1), others.get(2), back));
+        assertEquals(view, back.choam.blockChainState().getView().hash, "the view has ended");
+    }
+
     /** The others have made blocks and gossip them no more. The end of the view tells it that it lacks some */
     @Test
     public void aFounderThatIsLateGetsTheBlocksItMissed() throws Exception {
@@ -459,6 +493,25 @@ public class FoundingClusterTest {
         ((TxDataSource) source.get(producer(node))).offer(transaction);
     }
 
+    /** @return the epoch of the consensus in which the member is, -1 if none */
+    private static int epoch(Node node) {
+        try {
+            var producer = producer(node);
+            if (producer == null) {
+                return -1;
+            }
+            var oracle = Producer.class.getDeclaredField("consensusOracle");
+            oracle.setAccessible(true);
+            var ethereal = EtherealConsensusOracle.class.getDeclaredField("ethereal");
+            ethereal.setAccessible(true);
+            var current = Ethereal.class.getDeclaredField("currentEpoch");
+            current.setAccessible(true);
+            return ((AtomicInteger) current.get(ethereal.get(oracle.get(producer)))).get();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** @return null if the member has no seat, or not taken it yet */
     private static Producer producer(Node node) {
         try {
@@ -543,7 +596,8 @@ public class FoundingClusterTest {
                                                                   .setEthereal(Config.newBuilder()
                                                                                      .setSigner(member)
                                                                                      .setNumberOfEpochs(epochs)
-                                                                                     .setEpochLength(epochs == 2 ? 11 : 33)
+                                                                                     .setEpochLength(epochs == 12 ? 33 : 11)
+                                                                                     .setEpochsHeld(epochsHeld)
                                                                                      // a newcomer takes part from the next
                                                                                      // view on, which comes late at rest
                                                                                      .setSlowestPace(Duration.ZERO))

@@ -27,10 +27,12 @@ import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -50,14 +52,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A committee of seven, with a bias of three, makes its genesis block and executes transactions, the same on every
- * member.
+ * Groups of more than four members, with a bias of three and of two, make their genesis block, execute transactions and
+ * change to committees chosen by the rings, the same on every member.
  *
  * @author hal.hildebrand
  */
-public class CommitteeOfSevenTest {
-    private static final int CARDINALITY  = 7;
+public class CommitteeSizesTest {
     private static final int TRANSACTIONS = 5;
+    private static final int VIEWS        = 3;
 
     private Map<Digest, CHOAM>                         choams;
     private Map<Digest, ConcurrentLinkedQueue<Digest>> executed;
@@ -82,17 +84,20 @@ public class CommitteeOfSevenTest {
     public void before() throws Exception {
         scheduler = Executors.newScheduledThreadPool(10, Thread.ofVirtual().factory());
         executor = Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    private void found(int cardinality, int bias, int rings) throws Exception {
         executed = new ConcurrentHashMap<>();
         var origin = DigestAlgorithm.DEFAULT.getOrigin();
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        var members = IntStream.range(0, CARDINALITY)
+        var members = IntStream.range(0, cardinality)
                                .mapToObj(i -> stereotomy.newIdentifier())
                                .map(ControlledIdentifierMember::new)
                                .map(SigningMember.class::cast)
                                .toList();
-        var context = new StaticContext<>(origin, members, (short) CARDINALITY, 3, 0.99999, 0.2, CARDINALITY);
+        var context = new StaticContext<>(origin, members, (short) rings, bias, 0.99999, 0.2, cardinality);
         var params = Parameters.newBuilder()
                                .setGossipDuration(Duration.ofMillis(25))
                                .setProducer(ProducerParameters.newBuilder()
@@ -107,7 +112,7 @@ public class CommitteeOfSevenTest {
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(SigningMember::getId, m -> new LocalServer(prefix, m).router(
-                         ServerConnectionCache.newBuilder().setTarget(CARDINALITY), executor)));
+                         ServerConnectionCache.newBuilder().setTarget(cardinality), executor)));
         choams = members.stream().collect(Collectors.toMap(SigningMember::getId, m -> {
             var hashes = new ConcurrentLinkedQueue<Digest>();
             executed.put(m.getId(), hashes);
@@ -122,22 +127,34 @@ public class CommitteeOfSevenTest {
         }));
     }
 
-    @Test
-    public void executesTheSameTransactions() throws Exception {
+    /**
+     * The founders are the first committee, those after it are as the rings have them. A block needs the quorum of the
+     * committee's seats, whatever the bias of the group is
+     */
+    @ParameterizedTest(name = "{0} members, bias: {1}, rings: {2}")
+    @CsvSource({ "7, 3, 7", "8, 3, 7", "8, 2, 7", "8, 2, 5" })
+    public void executesTheSameTransactionsInEachView(int cardinality, int bias, int rings) throws Exception {
+        found(cardinality, bias, rings);
         routers.values().forEach(Router::start);
         choams.values().forEach(CHOAM::start);
         assertTrue(Utils.waitForCondition(120_000, 100, () -> choams.values().stream().allMatch(CHOAM::active)),
                    () -> "not active, heights: " + choams.values().stream().map(CHOAM::currentHeight).toList());
 
-        var session = choams.values().iterator().next().getSession();
-        for (int i = 0; i < TRANSACTIONS; i++) {
-            submit(session, i);
+        var any = choams.values().iterator().next();
+        var views = new HashSet<Digest>();
+        var submitted = 0;
+        var deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+        while (views.size() < VIEWS || submitted < TRANSACTIONS) {
+            assertTrue(System.nanoTime() < deadline, "views: " + views + " submitted: " + submitted);
+            submit(any.getSession(), submitted++);
+            views.add(any.getViewId());
         }
 
         // a transaction submitted again after a timeout may have been executed twice
+        final var least = submitted;
         assertTrue(Utils.waitForCondition(60_000, 100, () -> {
             var counts = executed.values().stream().map(ConcurrentLinkedQueue::size).distinct().toList();
-            return counts.size() == 1 && counts.getFirst() >= TRANSACTIONS;
+            return counts.size() == 1 && counts.getFirst() >= least;
         }), () -> "executed: " + executed.values().stream().map(ConcurrentLinkedQueue::size).toList());
         assertEquals(1, executed.values().stream().map(List::copyOf).distinct().count(), "in another order");
     }

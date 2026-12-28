@@ -139,10 +139,15 @@ public class StoredChain {
         blockChainState.setView(view);
         blockChainState.setHead(head);
         checkpointManager.updateCheckpoint(checkpoint);
-        var state = stored(checkpoint);
-        if (state != null) {
-            // members that join are given it
-            checkpointManager.cacheCheckpoint(checkpoint.height(), state);
+        // Members that join are given the state of the last one. If it is not here, this member needs the one before it
+        for (var c = checkpoint; c != null && c.block.hasCheckpoint(); c = block(
+        ULong.valueOf(c.block.getHeader().getLastCheckpoint()))) {
+            var state = stored(c);
+            if (state != null) {
+                checkpointManager.cacheCheckpoint(c.height(), state);
+                store.removeCheckpointsBefore(c.height()); // each is the whole state, and nothing starts from them
+                break;
+            }
         }
         log.info("Restored from store: {} hash: {} height: {} genesis: {} view: {} checkpoint: {} on: {}",
                  head.block.getBodyCase(), head.hash, head.height(), genesis.hash, view.height(), checkpoint.height(),

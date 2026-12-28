@@ -61,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A member whose consensus has halted refuses new transactions, in a way its clients retry, until the view changes and
- * it has a fresh consensus. The halt is raised where both of its causes raise it, in the member's Ethereal.
+ * it has a fresh consensus. Here no member has a log from which the others could give it what it lacks. The halt is raised where both of its causes raise it, in the member's Ethereal.
  *
  * @author hal.hildebrand
  */
@@ -204,7 +204,10 @@ public class HaltedMemberTest {
         var at = (int) epoch.invoke(order) + 1;
         closed.invoke(order, at);
 
-        assertEquals(OptionalInt.of(at), choam.halted());
+        // it lacks the one it was at, or that one if it has gone on meanwhile
+        var halted = choam.halted();
+        assertTrue(halted.isPresent());
+        assertTrue(halted.getAsInt() == at - 1 || halted.getAsInt() == at, "at: " + at + " halted: " + halted);
         assertEquals(SubmitResult.Result.UNAVAILABLE, choam.submit(transaction, member).getResult());
 
         assertTrue(Utils.waitForCondition(90_000, 50, () -> {

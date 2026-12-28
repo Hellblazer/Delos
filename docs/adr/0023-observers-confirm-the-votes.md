@@ -63,6 +63,8 @@ A view change needs Q of the N observers. If more than N - Q of them are gone, s
 | 7 | 5 | 3 |
 | 10 | 7 | 4 |
 
+They have to be back before the others have voted for a view without them: whoever has cast that vote refuses them in this view, and too few are left to install the next one. That vote comes once a member has not answered for the time it has to rebut. A member whose view was stopped while its process goes on is as good as gone here, and has that time twice: before it is accused, and to rebut.
+
 So does a group that has shrunk to fewer than Q members.
 
 An operator then has to stop all the members that remain, and only then start a new group with one of them. If some of the old group go on, there are two groups.

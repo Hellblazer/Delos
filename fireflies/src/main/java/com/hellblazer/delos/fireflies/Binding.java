@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 
@@ -65,6 +66,7 @@ class Binding {
     private final        View                                    view;
     private final        ScheduledExecutorService                scheduler;
 
+    private final        AtomicInteger                            endedEarly = new AtomicInteger();
     private final        AtomicInteger                            reseedDepth = new AtomicInteger(0);
     // Over all the introductions this member has been given
     private final        AtomicInteger                            rounds      = new AtomicInteger(0);
@@ -240,6 +242,9 @@ class Binding {
                     .filter(offered::equals)
                     .forEach(e -> e.successors.addAll(offered.successors));
         round.trusts.add(offered);
+        if (!offered.chained.link().equals(round.view) && round.letIn.compareAndSet(false, true)) {
+            round.onLetIn.accept(round);
+        }
         round.logs.add(offered.diadem, g, successors);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), round.view,
                   member.getId(), node.getId());
@@ -432,6 +437,7 @@ class Binding {
 
         var regate = new AtomicReference<Runnable>();
         var asked = new AtomicInteger();
+        var letInSince = new AtomicReference<Long>();
 
         final var cardinality = redirect.getCardinality();
 
@@ -440,7 +446,6 @@ class Binding {
         this.context.rebalance(cardinality);
         node.noteToJoin(v);
 
-        final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
         int quorum = Context.minimalQuorum(redirect.getRings(), this.context.getBias());
         // A bootstrap view may have fewer members to introduce than a quorum needs: then more than half of them. The seed
         // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
@@ -459,7 +464,13 @@ class Binding {
             // Those that have taken this member back give up on it again if they do not hear of it in time
             final var began = System.nanoTime();
             final ToIntFunction<Bootstrapping> present = in -> present(in, System.nanoTime() - began <= counted.toNanos());
-            final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority));
+            // One that says that this member was let in into the next view: if it had no place at the others they have refused
+            // it, and answer now if they are asked again. They do so for a time, and one that is silent may take all of it.
+            // One that lies can say so at once every time, while the others are slow. So each time waits twice as long as the
+            // one before, whatever view it is for
+            final Consumer<Round> onLetIn = letIn -> after(
+            counted.dividedBy(2).toNanos() << Math.min(endedEarly.getAndIncrement(), 7), letIn::end);
+            final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority), onLetIn);
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
             final var abandon = attempt.abandon;
@@ -487,6 +498,16 @@ class Binding {
                 log.info("Join unsuccessful - expected view: {} abandoned: {} majority: {} of: {} trusts: {} on: {}", v,
                          abandon.get(), majority, sample.size(), trustsSummary, node.getId());
 
+                if (attempt.letIn.get()) {
+                    // The seeds would send it to the observers of the next view, which may all have joined with this member.
+                    // Whoever says so may be lying, so this ends when the others would not answer any more
+                    final var now = System.nanoTime();
+                    letInSince.compareAndSet(null, now);
+                    if (now - letInSince.get() < 2 * counted.toNanos()) {
+                        after(spacing.toNanos(), regate.get());
+                        return;
+                    }
+                }
                 if (abandon.get() >= majority || (answers == 0 && abandon.get() > 0)) {
                     // The introductions are stale
                     final int depth = reseedDepth.incrementAndGet();
@@ -524,6 +545,8 @@ class Binding {
                 complete.complete(false);
                 return;
             }
+            // Its own: a round can end before all have been asked, and the next one asks them all
+            final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, futureSailor, attempt),
                                 () -> {
@@ -539,8 +562,8 @@ class Binding {
     }
 
     /**
-     * An observer gives a member that it answers {@link Parameters#rebuttalTime()} and the rounds of a rebuttal to come
-     * back, whichever takes longer, and answers in the first half of that. One that has started again does not hear the
+     * Whoever answers a member gives it {@link Parameters#rebuttalTime()} and the rounds of a rebuttal to come back,
+     * whichever takes longer, and answers in the first half of that. One that has started again does not hear the
      * rounds of the others, so it goes by its own.
      *
      * @return for how long the answers of a round count: half of what is left then
@@ -679,14 +702,22 @@ class Binding {
      * @param present   - and with the view that was asked for, if that takes more
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
+     * @param letIn     - whether one said that this member is in another view than the one that was asked for
+     * @param onLetIn   - run once when the first one says so
      */
     record Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
                  HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds,
-                 GatewayLogs logs) {
-        Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
+                 GatewayLogs logs, AtomicBoolean letIn, Consumer<Round> onLetIn) {
+        Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, int asked, CompletableFuture<Bound> gateway,
+              GatewayLogs logs, Consumer<Round> onLetIn) {
             this(view, majority, present, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
-                 HashMultiset.create(), new HashSet<>(), logs);
+                 HashMultiset.create(), new HashSet<>(), logs, new AtomicBoolean(), onLetIn);
+        }
+
+        /** Wait for no more answers */
+        synchronized void end() {
+            complete.complete(false);
         }
 
         int needed(Bootstrapping offered) {

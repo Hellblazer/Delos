@@ -9,6 +9,8 @@ package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.ethereal.proto.LogEntry;
+import com.hellblazer.delos.ethereal.proto.OrderedEpoch;
+import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntPredicate;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -470,6 +473,90 @@ public class FileConsensusLogTest {
     @Test
     public void onlyItsOwnerCanReadIt() throws Exception {
         assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(written(1)));
+    }
+
+    private static LogEntry unit(int epoch, String data, boolean taken) {
+        var unit = PreUnit_s.newBuilder().setData(ByteString.copyFromUtf8(data)).build();
+        var entry = LogEntry.newBuilder().setEpoch(epoch);
+        return (taken ? entry.setTaken(unit) : entry.setUnit(unit)).build();
+    }
+
+    private static List<LogEntry> kept(ConsensusLog log, int epoch) {
+        return Arrays.stream(log.kept(epoch)).mapToObj(log::read).toList();
+    }
+
+    @Test
+    public void unitsCanBeReadAgainOnceTheyAreSynced() {
+        var file = dir.resolve("log");
+        var one = unit(3, "one", false);
+        var two = unit(3, "two", true);
+        var all = LogEntry.newBuilder().setEpoch(3).setGiven(OrderedEpoch.getDefaultInstance()).build();
+        var vote = LogEntry.newBuilder().setEpoch(3).setEquivocator(1).build();
+        try (var log = new FileConsensusLog(file)) {
+            log.append(one);
+            log.append(vote);
+            log.append(unit(4, "other", false));
+            assertEquals(List.of(), kept(log, 3), "a loss of power can take it");
+            log.sync();
+            log.append(two);
+            assertEquals(List.of(one), kept(log, 3));
+            log.append(all);
+            assertEquals(-1, log.ordered(3), "a loss of power can take it");
+            log.sync();
+            assertEquals(List.of(one, two), kept(log, 3));
+            assertEquals(all, log.read(log.ordered(3)));
+            assertEquals(List.of(), kept(log, 5));
+            assertEquals(-1, log.ordered(4));
+            assertEquals(-1, log.ordered(5));
+        }
+        try (var log = new FileConsensusLog(file)) {
+            assertEquals(List.of(one, vote, unit(4, "other", false), all), log.entries());
+            log.sync();
+            assertEquals(List.of(one, two), kept(log, 3));
+            assertEquals(all, log.read(log.ordered(3)));
+        }
+    }
+
+    @Test
+    public void manyEntriesOfAnEpochAreAllFound() {
+        try (var log = new FileConsensusLog(dir.resolve("log"))) {
+            var written = IntStream.range(0, 100).mapToObj(i -> unit(1, "unit " + i, i % 2 == 0)).toList();
+            written.forEach(log::append);
+            log.sync();
+            assertEquals(written, kept(log, 1));
+        }
+    }
+
+    /** An interrupt closes a channel, and closing any descriptor of the file gives up the lock on it */
+    @Test
+    public void anInterruptedReaderHarmsNothing() throws Exception {
+        var file = dir.resolve("log");
+        try (var log = new FileConsensusLog(file)) {
+            log.append(unit(1, "one", false));
+            log.sync();
+            var read = new AtomicReference<List<LogEntry>>();
+            var reader = new Thread(() -> {
+                Thread.currentThread().interrupt();
+                read.set(kept(log, 1));
+            });
+            reader.start();
+            reader.join();
+            assertEquals(List.of(unit(1, "one", false)), read.get());
+            assertTrue(lockedForOthers(file));
+            log.append(unit(1, "two", false));
+            log.sync();
+            assertEquals(2, kept(log, 1).size());
+        }
+    }
+
+    @Test
+    public void readsNothingOnceClosed() {
+        var log = new FileConsensusLog(dir.resolve("log"));
+        log.append(unit(1, "one", false));
+        log.sync();
+        var at = log.kept(1)[0];
+        log.close();
+        assertThrows(ClosedLogException.class, () -> log.read(at));
     }
 
     @Test

@@ -7,6 +7,11 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.Level;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -1052,7 +1057,7 @@ public class ViewAgreementTest {
     @Test
     public void aMemberIsNotAccusedForRefusingReplacedKeys() {
         apart = true;
-        var view = formed(8, 0.1).getFirst();
+        var view = accuser(formed(8, 0.1));
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
@@ -1069,11 +1074,188 @@ public class ViewAgreementTest {
         assertTrue(successor.isAccused());
     }
 
+    private static final io.grpc.StatusRuntimeException NO_VIEW = io.grpc.Status.NOT_FOUND.asRuntimeException();
+
+    /** The view, and the successor it calls, which answers what the test says */
+    private record Refusing(View view, View itself, Participant successor, int ring, int rounds,
+                            com.hellblazer.delos.fireflies.comm.gossip.Fireflies link) {
+        private void answer() {
+            org.mockito.Mockito.reset(link);
+            org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+            org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
+                               .thenReturn(com.hellblazer.delos.fireflies.proto.Gossip.getDefaultInstance());
+            view.gossip(link, ring, view.currentView());
+        }
+
+        private void pass(int rounds) {
+            for (int i = 0; i < rounds; i++) {
+                view.tick();
+            }
+        }
+
+        private void say(io.grpc.StatusRuntimeException refusal) {
+            org.mockito.Mockito.reset(link);
+            org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+            org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refusal);
+            view.gossip(link, ring, view.currentView());
+        }
+
+        private void sayToUpdate(io.grpc.StatusRuntimeException refusal) {
+            view.handleSRE("update", ring, successor, view.currentView(), refusal);
+        }
+    }
+
+    private Refusing refusing() {
+        var views = formed(8, 0.1);
+        var view = accuser(views);
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
+        var itself = views.stream().filter(v -> v.getNode().getId().equals(successor.getId())).findFirst().orElseThrow();
+        var ttl = view.getContext().timeToLive();
+        return new Refusing(view, itself, successor, ring, ttl * ttl,
+                            org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class));
+    }
+
+    /** Its view has stopped, and its process still answers. It has as long as a silent member, and no longer */
+    @Test
+    public void aMemberWithoutAViewIsAccusedOnceItsTimeIsOver() {
+        var r = refusing();
+        for (int i = 1; i < r.rounds; i++) {
+            r.say(NO_VIEW);
+            r.view.tick();
+        }
+        r.say(NO_VIEW);
+        assertFalse(r.successor.isAccused(), "too early");
+        r.view.tick();
+        r.say(NO_VIEW);
+        assertTrue(r.successor.isAccused());
+        assertFalse(r.view.getShunnedMembers().contains(r.successor.getId()), "it can still rebut");
+    }
+
+    /** Views can change more often than that. A stopped member makes no note for the new one, as any other does */
+    @Test
+    public void theTimeWithoutAViewGoesOnInTheNextView() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var context = view.getContext();
+        var ttl = context.timeToLive();
+        var before = view.currentView();
+        // those next to it before and after
+        var rings = java.util.stream.IntStream.range(0, context.getRingCount()).boxed().toList();
+        java.util.function.Function<Digest, java.util.Optional<Integer>> ringTo = id -> rings.stream().filter(ring -> {
+            var next = context.successor(ring, view.getNode(), context::isActive);
+            return next.getId().equals(id) && !next.isDisabled(ring);
+        }).findFirst();
+        var asked = new HashMap<Digest, Integer>();
+        views.stream().skip(1).map(v -> v.getNode().getId()).forEach(id -> ringTo.apply(id).ifPresent(ring -> asked.put(id, ring)));
+        asked.forEach((id, ring) -> view.handleSRE("update", ring, context.getMember(id), before, NO_VIEW));
+
+        var join = joinOf(member(), view);
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(observers(views), views);
+        finish(views, views);
+        assertNotEquals(before, view.currentView());
+
+        for (int i = 0; i < ttl * ttl; i++) {
+            view.tick();
+        }
+        var still = asked.keySet().stream().filter(id -> ringTo.apply(id).isPresent()).toList();
+        assertFalse(still.isEmpty(), "none is next to it any more");
+        still.forEach(id -> {
+            assertFalse(context.getMember(id).isAccused());
+            view.handleSRE("update", ringTo.apply(id).orElseThrow(), context.getMember(id), view.currentView(), NO_VIEW);
+            assertTrue(context.getMember(id).isAccused());
+        });
+    }
+
+    @Test
+    public void anUpdateFindsOutAsWell() {
+        var r = refusing();
+        r.sayToUpdate(NO_VIEW);
+        r.pass(r.rounds - 1);
+        r.sayToUpdate(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException());
+        r.pass(1);
+        r.sayToUpdate(NO_VIEW);
+        assertFalse(r.successor.isAccused(), "too early");
+        r.pass(r.rounds);
+        r.sayToUpdate(NO_VIEW);
+        assertTrue(r.successor.isAccused());
+    }
+
+    /** The process of a stopped view goes on with its limits and its keys. They do not give it more time */
+    @Test
+    public void theProcessOfAMemberWithoutAViewDoesNotSpeakForIt() {
+        for (var status : List.of(io.grpc.Status.RESOURCE_EXHAUSTED, io.grpc.Status.UNAUTHENTICATED,
+                                  io.grpc.Status.CANCELLED)) {
+            var r = refusing();
+            for (int i = 0; i < r.rounds; i++) {
+                r.say(NO_VIEW);
+                r.say(status.asRuntimeException());
+                r.view.tick();
+            }
+            assertFalse(r.successor.isAccused(), "too early: " + status.getCode());
+            r.say(NO_VIEW);
+            assertTrue(r.successor.isAccused(), status.getCode().name());
+        }
+    }
+
+    /** The rounds of a fast group are over before the member can have bound its services again */
+    @Test
+    public void aMemberWithoutAViewHasTheTimeToRebutAsWell() throws Exception {
+        rebuttalTime = Duration.ofMillis(400);
+        var r = refusing();
+        r.say(NO_VIEW);
+        var began = System.nanoTime();
+        r.pass(2 * r.rounds);
+        r.say(NO_VIEW);
+        assertTrue(!r.successor.isAccused() || System.nanoTime() - began > rebuttalTime.toNanos(), "too early");
+        Thread.sleep(500);
+        r.say(NO_VIEW);
+        assertTrue(r.successor.isAccused());
+    }
+
+    /** Whatever else it says, or is heard of it, begins the time anew */
+    @Test
+    public void theTimeWithoutAViewBeginsAnew() {
+        var answers = Map.<String, java.util.function.Consumer<Refusing>>of(
+        "gossip", r -> r.answer(), "its own gossip", r -> {
+            try { // whether or not it is a predecessor
+                r.view.new Service().rumors(SayWhat.newBuilder()
+                                                   .setView(r.itself.currentView().toDigeste())
+                                                   .setNote(r.itself.getNode().getNote().getWrapped())
+                                                   .setRing(r.ring)
+                                                   .setGossip(r.itself.commonDigests())
+                                                   .build(), r.successor.getId());
+            } catch (StatusRuntimeException e) {
+                assertEquals(Status.Code.FAILED_PRECONDITION, e.getStatus().getCode());
+            }
+        }, "not introduced", r -> r.say(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException()),
+        "note", r -> {
+            do { // or it cannot be accused on the ring any more
+                r.itself.getNode().nextNote();
+            } while (!r.itself.getNode().getNote().getMask().get(r.ring));
+            assertTrue(r.view.addToView(r.itself.getNode().getNote()));
+        }, "taken back", r -> assertTrue(r.view.takesBack(r.successor.getNote(), false)));
+        answers.forEach((what, answer) -> {
+            var r = refusing();
+            r.say(NO_VIEW);
+            r.pass(r.rounds - 1);
+            answer.accept(r);
+            r.pass(1);
+            r.say(NO_VIEW);
+            assertFalse(r.successor.isAccused(), what);
+            r.pass(r.rounds);
+            r.say(NO_VIEW);
+            assertTrue(r.successor.isAccused(), what);
+        });
+    }
+
     /** It is there, and this node is asking for the rest of its log */
     @Test
     public void aMemberThatIsNotProvenYetIsNotAccused() {
         apart = true;
-        var view = formed(8, 0.1).getFirst();
+        var view = accuser(formed(8, 0.1));
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
@@ -1112,6 +1294,153 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(views));
         assertNull(first.gateway);
         assertNotNull(second.gateway);
+    }
+
+    /** It had a place at another one only. The observers of the view that it is in may be as new as it is */
+    @Test
+    public void whoeverLetAMemberInAnswersItWithoutBeingAnObserverAnyMore() throws Exception {
+        rebuttalTime = Duration.ofSeconds(4);
+        var views = formed(8, 0.1);
+        for (int i = 0; i < 50; i++) {
+            var before = observers(views);
+            var old = views.getFirst().currentView();
+            var joiner = member();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            finish(views, views);
+            assertEquals(9 + i, onlyView(views));
+            var now = observers(views);
+            var replaced = before.stream().filter(v -> !now.contains(v)).findFirst().orElse(null);
+            if (replaced == null) {
+                continue;
+            }
+            var id = joiner.getId();
+            var answered = ask(replaced, join, id);
+            assertNull(answered.failure);
+            assertEquals(replaced.viewManagement.chained, Binding.Chained.of(answered.gateway.getTrust()));
+            assertNotEquals(old, replaced.currentView());
+
+            assertRefused(ask(replaced, joinOf(joiner, replaced), id), "that is for the observers to say");
+            assertRefused(ask(replaced, join.toBuilder().setView(ALGO.digest("another view").toDigeste()).build(), id),
+                          "it did not come from there");
+            var other = other(views).getNode().getId();
+            assertRefused(ask(replaced, joinAs(other, replaced, "again", 0).toBuilder().setView(old.toDigeste()).build(), other),
+                          "it was in before");
+            ticks(replaced, 1_000);
+            assertNotNull(ask(replaced, join, id).gateway, "the rounds alone are not enough");
+            Thread.sleep(2_200);
+            assertRefused(ask(replaced, join, id), "the others may have voted to leave it out");
+            return;
+        }
+        fail("no observer was replaced");
+    }
+
+    /** Joiners ask again soon. If that began the time to come back, one that stalls then would be dropped too soon */
+    @Test
+    public void aMemberThatWasJustLetInAndAsksAgainIsNotGivenUpOn() throws Exception {
+        rebuttalTime = Duration.ofMillis(500);
+        var views = formed(8, 0.1);
+        var before = observers(views);
+        var joiner = member();
+        var id = joiner.getId();
+        var join = joinOf(joiner, views.getFirst());
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(before, views);
+        finish(views, views);
+        var observer = observers(views).getFirst();
+
+        assertNotNull(ask(observer, join, id).gateway);
+        Thread.sleep(600);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(), observer.getShunnedMembers());
+
+        // Now it asks for the view that it is in, and has to come
+        assertNotNull(ask(observer, joinOf(joiner, observer), id).gateway);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(), observer.getShunnedMembers());
+        Thread.sleep(600);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(id), observer.getShunnedMembers());
+    }
+
+    /** That is a reason to doubt that it comes. Its accusations go when it asks, so it has to be given up on again */
+    @Test
+    public void aMemberThatWasJustLetInAndIsAccusedOrGivenUpOnHasToComeWhenItAsksAgain() {
+        for (var givenUpOn : List.of(false, true)) {
+            var views = formed(8, 0.1);
+            var before = observers(views);
+            var joiner = member();
+            var id = joiner.getId();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            finish(views, views);
+            var observer = observers(views).getFirst();
+            var member = observer.getContext().getMember(id);
+            if (givenUpOn) {
+                observer.stable(() -> observer.gc(member));
+                member.clearAccusations(); // its own one, which it has on some rings only
+                assertEquals(Set.of(id), observer.getShunnedMembers());
+            } else {
+                accuse(views, observer, member);
+                assertTrue(member.isAccused());
+            }
+
+            assertNotNull(ask(observer, join, id).gateway);
+            assertFalse(member.isAccused());
+            assertEquals(Set.of(), observer.getShunnedMembers());
+            assertNotNull(ask(observer, join, id).gateway, "and once more, which does not end its time");
+            ticks(observer, 1_000);
+            assertEquals(Set.of(id), observer.getShunnedMembers(), "given up on before: " + givenUpOn);
+        }
+    }
+
+    /** Its answer for the present view would count as that of an observer, which knows what it has voted for */
+    @Test
+    public void whoeverStopsBeingAnObserverWhileACallWaitsRefusesIt() throws Exception {
+        var views = formed(8, 0.1);
+        for (int i = 0; i < 50; i++) {
+            var before = observers(views);
+            var others = views.stream().filter(v -> !before.contains(v)).toList();
+            var joiner = member();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            before.forEach(View::finalizeViewChange);
+            pass(before, views);
+            others.forEach(View::finalizeViewChange);
+            var next = others.getFirst().viewManagement.observers();
+            var replaced = before.stream().filter(v -> !next.contains(v.getNode().getId())).findFirst().orElse(null);
+            if (replaced == null) {
+                before.forEach(View::finalizeViewChange);
+                assertEquals(9 + i, onlyView(views));
+                continue;
+            }
+            var asked = new Joining();
+            var late = joinOf(joiner, others.getFirst()); // it has heard of the view that is installed next here
+            var call = new Thread(() -> replaced.viewManagement.join(late, joiner.getId(), asked, 0));
+            replaced.viewChange(() -> {
+                assertTrue(replaced.viewManagement.isObserver());
+                call.start();
+                assertTrue(Utils.waitForCondition(10_000, 1, () -> call.getState() == Thread.State.WAITING));
+                replaced.finalizeViewChange();
+            });
+            call.join(10_000);
+            assertEquals(others.getFirst().currentView(), replaced.currentView());
+            assertRefused(asked, "it is no observer of the view that the call names");
+            return;
+        }
+        fail("no observer was replaced");
+    }
+
+    private static void assertRefused(Joining asked, String why) {
+        assertNull(asked.gateway, why);
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode(), why);
     }
 
     /** It came in by the votes of others, and both its calls are open */
@@ -1599,6 +1928,164 @@ public class ViewAgreementTest {
         }
         assertEquals(0, observer.viewManagement.votedIn());
         assertEquals(0, voteOf(observer).getChange().getLeavesCount(), "they have answered");
+    }
+
+    /** It takes no calls, or its accusers lie. The log names it for a person to decide, and nothing else happens */
+    @Test
+    public void aMemberThatIsAccusedAgainAndAgainIsNamed() {
+        var registry = new SimpleMeterRegistry();
+        metrics = new MicrometerFireflyMetrics(ALGO.getOrigin(), registry);
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var accused = views.getLast().getNode();
+        var tolerated = view.getContext().toleranceLevel();
+        var logger = (Logger) LoggerFactory.getLogger(View.class);
+        var warnings = new ListAppender<ILoggingEvent>();
+        warnings.start();
+        logger.addAppender(warnings);
+        try {
+            for (int i = 0; i < tolerated; i++) {
+                accuseAndAnswer(views, view, accused);
+            }
+            assertEquals(0, named(warnings, accused), "no more than there can be faulty ones");
+            tick(view, 4 * roundsToAnswer(view) + 1);
+            accuseAndAnswer(views, view, accused);
+            assertEquals(0, named(warnings, accused), "that was long ago");
+            for (int i = 1; i < 32; i++) {
+                accuseAndAnswer(views, view, accused);
+            }
+            var often = IntStream.rangeClosed(tolerated + 1, 32)
+                                 .filter(n -> n == tolerated + 1 || Integer.bitCount(n) == 1)
+                                 .count();
+            assertEquals(often, named(warnings, accused));
+            assertEquals(tolerated + 32, registry.find(ALGO.getOrigin().shortString() + ".ff.gossip.rebuttals")
+                                                 .counter()
+                                                 .count());
+            assertEquals(Set.of(), view.getShunnedMembers());
+
+            // once it does not answer in time, that is the end of the row, and its next note is no answer
+            accuse(views, view, view.getContext().getMember(accused.getId()));
+            tick(view, 2 * roundsToAnswer(view));
+            assertEquals(Set.of(accused.getId()), view.getShunnedMembers());
+            accused.nextNote();
+            gossipNote(accused, view);
+            assertEquals(tolerated + 32, registry.find(ALGO.getOrigin().shortString() + ".ff.gossip.rebuttals")
+                                                 .counter()
+                                                 .count());
+        } finally {
+            logger.detachAppender(warnings);
+        }
+    }
+
+    private void accuseAndAnswer(List<View> views, View view, View.Node accused) {
+        accuse(views, view, view.getContext().getMember(accused.getId()));
+        tick(view, roundsToAnswer(view) / 2);
+        accused.nextNote();
+        gossipNote(accused, view);
+    }
+
+    private static int roundsToAnswer(View view) {
+        return view.getContext().timeToLive() * view.getContext().timeToLive();
+    }
+
+    private static void tick(View view, int rounds) {
+        for (int i = 0; i < rounds; i++) {
+            view.tick();
+        }
+    }
+
+    private static long named(ListAppender<ILoggingEvent> warnings, View.Node accused) {
+        return List.copyOf(warnings.list)
+                   .stream()
+                   .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().startsWith("Accused and has answered")
+                   && e.getFormattedMessage().contains(accused.getId().toString()))
+                   .count();
+    }
+
+    /**
+     * Three of four observers have voted for a joiner and confirmed that. A member is accused again and again and answers in
+     * time, and the last one hears all this at once.
+     *
+     * @param observer whether the last one is the fourth observer, else it is a member that is none
+     * @param knows    whether the last one knows of the joiner too, and not only by the votes
+     * @return the rounds until the last one has installed the view
+     */
+    private int roundsToInstall(boolean observer, boolean knows) {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var three = observers.subList(0, 3);
+        var last = observer ? observers.get(3)
+                            : views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var accused = views.stream()
+                           .filter(v -> !observers.contains(v) && v != last)
+                           .findFirst()
+                           .orElseThrow()
+                           .getNode();
+        var joiner = joinOf(member(), views.getFirst()).getNote();
+        three.forEach(v -> assertTrue(v.addJoin(joiner)));
+        if (knows) {
+            assertTrue(last.addJoin(joiner));
+        }
+        three.forEach(this::vote);
+        pass(three, three);
+        confirm(three);
+        accuse(views, last, last.getContext().getMember(accused.getId()));
+        pass(three, List.of(last));
+        assertEquals(-1, last.viewManagement.votedIn(), "it has voted already");
+        var before = last.currentView();
+        last.viewManagement.maybeViewChange();
+        var rounds = 0;
+        for (; rounds < 5_000 && last.currentView().equals(before); rounds++) {
+            accused.nextNote();
+            gossipNote(accused, last);
+            accuse(views, last, last.getContext().getMember(accused.getId()));
+            last.tick();
+        }
+        assertNotEquals(before, last.currentView(), "it has not installed the view");
+        return rounds;
+    }
+
+    /** Whether an accused member answers matters to a vote. Who has none installs what the others have agreed on */
+    @Test
+    public void whoeverHasNoVoteDoesNotWaitForTheAccused() {
+        var votes = roundsToInstall(true, true);
+        var noObserver = roundsToInstall(false, false);
+        var knows = roundsToInstall(false, true);
+        var knowsOfNoChange = roundsToInstall(true, false);
+        assertTrue(2 * noObserver < votes, "no observer: %s with a vote: %s".formatted(noObserver, votes));
+        assertTrue(2 * knows < votes, "no observer, knows of a change: %s with a vote: %s".formatted(knows, votes));
+        assertTrue(2 * knowsOfNoChange < votes, "no change: %s with a vote: %s".formatted(knowsOfNoChange, votes));
+    }
+
+    /** An observer confirms the votes of the others. Then the accused does not answer, and it has a vote after all */
+    @Test
+    public void anObserverVotesAfterItHasConfirmed() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var three = observers.subList(0, 3);
+        var last = observers.get(3);
+        var accused = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow().getNode();
+        var joiner = joinOf(member(), views.getFirst()).getNote();
+        three.forEach(v -> assertTrue(v.addJoin(joiner)));
+        three.forEach(this::vote);
+        accuse(views, last, last.getContext().getMember(accused.getId()));
+        pass(three, List.of(last));
+        last.viewManagement.maybeViewChange();
+        var confirmedFirst = false;
+        for (int i = 0; i < 5_000 && voteOf(last) == null; i++) {
+            last.tick();
+            confirmedFirst |= voteOf(last) == null && confirmationOf(last, 0) != null;
+        }
+        assertTrue(confirmedFirst, "it has not confirmed before it voted");
+        assertNotNull(voteOf(last), "it has no vote");
+        assertEquals(0, voteOf(last).getChange().getAttempt());
+        assertEquals(1, voteOf(last).getChange().getLeavesCount());
+        pass(observers, observers);
+        for (int i = 0; i < 4 * View.MAX_UNDECIDED; i++) {
+            pass(observers, views);
+            views.forEach(View::finalizeViewChange);
+        }
+        assertEquals(9, onlyView(views));
     }
 
     /** One joiner comes after the other. The first ones get in all the same */
@@ -2553,12 +3040,19 @@ public class ViewAgreementTest {
 
     /** @return a ring that the successor of the view's node has not disabled */
     private static int accusable(View view) {
+        return accusables(view).findFirst().orElseThrow();
+    }
+
+    /** The first that can accuse its successor on some ring. By chance there can be one that cannot */
+    private static View accuser(List<View> views) {
+        return views.stream().filter(v -> accusables(v).findFirst().isPresent()).findFirst().orElseThrow();
+    }
+
+    private static java.util.stream.IntStream accusables(View view) {
         var context = view.getContext();
         return java.util.stream.IntStream.range(0, context.getRingCount())
                                          .filter(r -> !context.successor(r, view.getNode(), context::isActive)
-                                                              .isDisabled(r))
-                                         .findFirst()
-                                         .orElseThrow();
+                                                              .isDisabled(r));
     }
 
     private static void exchange(List<View> views) {

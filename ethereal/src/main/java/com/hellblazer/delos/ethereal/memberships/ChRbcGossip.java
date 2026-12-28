@@ -19,6 +19,8 @@ import com.hellblazer.delos.ethereal.memberships.comm.GossiperClient;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperServer;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
@@ -45,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.ethereal.memberships.comm.GossiperClient.getCreate;
 
@@ -56,6 +59,8 @@ import static com.hellblazer.delos.ethereal.memberships.comm.GossiperClient.getC
  */
 public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
+    // how long a member goes on asking for what it lost before it lets the partner gossip again
+    private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final    CommonCommunications<Gossiper, GossiperService> comm;
     private final    Set<Digest>                                     busy     = ConcurrentHashMap.newKeySet(); // those whose turn has not ended
@@ -63,8 +68,10 @@ public class ChRbcGossip {
     private final    SigningMember                                   member;
     private final    EtherealMetrics                                 metrics;
     private final    Processor                                       processor;
+    private final    Set<Digest>                                     committee; // without this member
     private final    List<Member>                                    others;
     private final    AtomicBoolean                                   started  = new AtomicBoolean();
+    private final    Allowance                                       allowance = new Allowance(System::nanoTime);
     private final    Terminal                                        terminal = new Terminal();
     private final    ScheduledExecutorService                        scheduler;
     private final    int                                             retryLimit;
@@ -131,6 +138,7 @@ public class ChRbcGossip {
                                      getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
         // A turn with itself brings nothing
         others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
+        committee = others.stream().map(Member::getId).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -275,7 +283,11 @@ public class ChRbcGossip {
         Threads.start(scheduler, Utils.wrapped(() -> {
             try (var link = comm.connect(partner)) {
                 if (link != null) {
-                    handle(Optional.ofNullable(gossipRound(link)), link);
+                    var update = Optional.ofNullable(gossipRound(link));
+                    handle(update, link);
+                    if (update.isPresent()) { // it answers
+                        askForLost(partner.getId(), link);
+                    }
                 }
             } catch (IOException e) {
                 log.debug("Error closing", e);
@@ -286,6 +298,29 @@ public class ChRbcGossip {
                 }
             }
         }, log));
+    }
+
+    /**
+     * Ask the partner for what this member needs of the epochs it has lost, one request after the other for as long as
+     * that brings something, but not so long that the partner is kept from gossip with this member
+     */
+    void askForLost(Digest partner, Gossiper link) {
+        final var start = System.nanoTime();
+        while (started.get() && System.nanoTime() - start < ASKING) {
+            final var asked = processor.asks(partner);
+            if (asked == null) {
+                return;
+            }
+            EpochAnswer answer = null;
+            try {
+                answer = link.ordered(asked);
+            } catch (StatusRuntimeException e) {
+                log.debug("Asking[{}] for epoch: {} failed: {} with: {} on: {}", id, asked.getEpoch(), e.getMessage(),
+                          partner, member.getId());
+            } finally {
+                processor.answered(partner, asked, answer);
+            }
+        }
     }
 
     // Test seam: the only way this class delays a retry
@@ -408,6 +443,26 @@ public class ChRbcGossip {
             log.trace("GossipService received from: {} missing: {} on: {}", from, update.getMissingCount(),
                       member.getId());
             return update;
+        }
+
+        @Override
+        public EpochAnswer ordered(EpochAsked asked, Digest from) {
+            if (!committee.contains(from)) {
+                log.warn("Asked for epoch: {} by: {} which is not a member of: {} on: {}", asked.getEpoch(), from, id,
+                         member.getId());
+                return EpochAnswer.getDefaultInstance();
+            }
+            if (!allowance.begin(from)) {
+                return EpochAnswer.newBuilder().setLater(true).build();
+            }
+            var size = 0;
+            try {
+                final var answer = processor.ordered(asked);
+                size = answer.getSerializedSize();
+                return answer;
+            } finally {
+                allowance.end(from, size);
+            }
         }
 
         @Override

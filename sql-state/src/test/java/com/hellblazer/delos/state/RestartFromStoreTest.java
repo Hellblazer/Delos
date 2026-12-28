@@ -6,6 +6,7 @@
 package com.hellblazer.delos.state;
 
 import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,9 +14,17 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -28,6 +37,51 @@ public class RestartFromStoreTest {
 
     @TempDir
     private File directory;
+
+    /** Whoever executes the same blocks has the same database, and writes the same state of it */
+    @AfterEach
+    public void allHadTheStatesOfTheCheckpoints() {
+        var logs = new File("target/restart-from-store").listFiles((_, n) -> n.startsWith(directory.getName()));
+        for (var log : logs == null ? new File[0] : logs) {
+            assertFalse(contains(log.toPath(), "The state here is not that of checkpoint"), "see: " + log);
+        }
+    }
+
+    /** One of the five has no seat in each view, and gets the checkpoint block from the others */
+    @Test
+    public void aMemberWithoutASeatStoresTheStateOfACheckpoint() throws Exception {
+        try (var committee = committee(true, "seats", 5)) {
+            run(committee, 5);
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.CHOAM=INFO"));
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.support.CheckpointManagerImpl=INFO"));
+            assertEquals("loading", committee.ask("load 5000"));
+            var log = new File("target/restart-from-store", directory.getName() + "-seats.log").toPath();
+            assertTrue(Utils.waitForCondition(120_000, 200, () -> storedWithoutASeat(log)),
+                       "heights: " + heights(committee));
+        }
+    }
+
+    // the same member, at the same height
+    private static boolean storedWithoutASeat(Path log) {
+        var without = Pattern.compile("Begin block: CHECKPOINT .* height: (\\d+) committee: Client on: (\\S+)");
+        var stored = Pattern.compile("a checkpoint that others made: .* height: (\\d+) on: (\\S+)");
+        try {
+            var lines = Files.readAllLines(log);
+            var those = found(without, lines);
+            those.retainAll(found(stored, lines));
+            return !those.isEmpty();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static Set<String> found(Pattern pattern, List<String> lines) {
+        return lines.stream()
+                    .map(pattern::matcher)
+                    .filter(Matcher::find)
+                    .map(m -> m.group(1) + " on " + m.group(2))
+                    .collect(Collectors.toSet());
+    }
 
     @ParameterizedTest(name = "killed: {0}, may form a genesis: {1}")
     @CsvSource({ "false, true", "false, false", "true, true", "true, false" })
@@ -178,40 +232,110 @@ public class RestartFromStoreTest {
     }
 
     /**
-     * One of four has been away for longer than the others keep their epochs, and makes no more blocks in this view. While
-     * another is away the group waits for that one, and goes on when it is back: it has not fallen too far behind as well.
+     * One of four has been away for longer than the others keep their epochs, and gets what it lost from them. It is a full
+     * member again in the same view, so that the group goes on when another is away then, and after a restart
      */
     @Test
-    public void aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway() throws Exception {
+    public void aMemberThatWasAwayForLongIsBackInTheSameView() throws Exception {
         try (var committee = longViews(true, "before")) {
             run(committee);
             assertEquals("loading", committee.ask("load 1000"));
-            // Only just too long. After longer it could get no epoch of the others
-            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
-                assertTrue(away < 20_000, "not halted");
-                assertEquals("ok", committee.ask("cut 3"));
-                Thread.sleep(away);
-                assertEquals("ok", committee.ask("cut"));
-                Thread.sleep(5_000);
-            }
+            awayForLong(committee, "", "before");
+            assertTrue(Utils.waitForCondition(60_000, 200, () -> answers(committee, "halted", "[false, false, false, false]")),
+                       "still halted");
             assertEquals("ok", committee.ask("cut 2"));
-            Thread.sleep(10_000);
-            var heights = heights(committee);
+            getsFurther(committee, List.of(0, 1, 3));
             assertEquals("ok", committee.ask("cut"));
-            assertTrue(Utils.waitForCondition(60_000, 500, () -> {
-                try {
-                    return Collections.max(heights(committee)) > Collections.max(heights) + 5;
-                } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-            }), "from: " + heights + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
             goesOn(committee, 1);
-            assertEquals("[false, false, false, true]", committee.ask("halted"));
+            assertEquals("[false, false, false, false]", committee.ask("halted"));
         }
         try (var committee = longViews(false, "after")) {
             assertEquals("started", committee.ask("start"));
             goesOn(committee, 2);
         }
+    }
+
+    /**
+     * When one comes back that was away for long, another falls silent for good, as a liar would that has worked until then.
+     * The two that are left and the one that comes back make blocks, also after a restart, and end the view (Delos-lygu)
+     */
+    @Test
+    public void aCommitteeGoesOnWhenAMemberFallsSilentWhileAnotherIsFarBehind() throws Exception {
+        try (var committee = views(true, "before", 200)) {
+            run(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            awayForLong(committee, "2", "before");
+            getsFurther(committee, List.of(0, 1, 3));
+            assertEquals("ok", committee.ask("chains"));
+        }
+        try (var committee = views(false, "three", 200)) {
+            assertEquals("started", committee.ask("start 0,1,3"));
+            assertEquals("loading", committee.ask("load 50000"));
+            var view = viewsOf(committee, List.of(0, 1, 3));
+            getsFurther(committee, List.of(0, 1, 3));
+            assertTrue(Utils.waitForCondition(120_000, 200, () -> viewsOf(committee, List.of(0, 1, 3)) > view),
+                       "the view does not end: " + committee.ask("views") + " heights: " + heights(committee));
+            assertEquals("ok", committee.ask("chains"));
+        }
+    }
+
+    /**
+     * The last member is away until it has lost epochs when it comes back. It gets them from the others
+     *
+     * @param then - who is away from when it is back
+     */
+    private void awayForLong(CommitteeProcess committee, String then, String name) throws Exception {
+        assertEquals("ok", committee.ask("log com.hellblazer.delos.ethereal.Ethereal=INFO"));
+        var log = new File("target/restart-from-store", directory.getName() + "-" + name + ".log").toPath();
+        for (int away = 2_000; ; away += 1_000) {
+            assertTrue(away < 15_000, "not halted");
+            assertEquals("ok", committee.ask("cut 3"));
+            Thread.sleep(away);
+            assertEquals("ok", committee.ask(("cut " + then).trim()));
+            if (Utils.waitForCondition(5_000, 100, () -> contains(log, "Consensus halted at epoch"))) {
+                break;
+            }
+            assertEquals("ok", committee.ask("cut"));
+        }
+        assertTrue(Utils.waitForCondition(60_000, 200, () -> contains(log, "taken from others")), "was given nothing");
+    }
+
+    private static boolean contains(Path log, String text) {
+        try {
+            return Files.readString(log).contains(text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // Each of the members makes or gets some blocks more than any of them has
+    private void getsFurther(CommitteeProcess committee, List<Integer> members) throws InterruptedException {
+        var highest = Collections.max(heights(committee));
+        assertTrue(Utils.waitForCondition(90_000, 200, () -> {
+            try {
+                var now = heights(committee);
+                return members.stream().allMatch(m -> now.get(m) > highest + 5);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), "from: " + highest + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
+    }
+
+    // the lowest of the views of the members
+    private long viewsOf(CommitteeProcess committee, List<Integer> members) {
+        try {
+            var views = committee.ask("views").replaceAll("[\\[\\] ]", "").split(",");
+            return members.stream().mapToLong(m -> Long.parseLong(views[m])).min().orElseThrow();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private CommitteeProcess views(boolean found, String name, int epochs) throws Exception {
+        var logs = new File("target/restart-from-store");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, found, new File(logs, directory.getName() + "-" + name + ".log"),
+                                    CommitteeProcess.CARDINALITY, epochs);
     }
 
     // with so many epochs that the view does not end

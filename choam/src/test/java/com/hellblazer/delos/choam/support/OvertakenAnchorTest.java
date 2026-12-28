@@ -96,7 +96,10 @@ public class OvertakenAnchorTest {
         params = Parameters.newBuilder()
                            .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
                            .setGossipDuration(Duration.ofMillis(5))
+                           .setCheckpointSegmentSize(1)
+                           .setCrowns(2)
                            .build(RuntimeParameters.newBuilder()
+                                                   .setCheckpointer(HeldCheckpointTest::noState)
                                                    .setContext(new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(),
                                                                                    0.2, members, 3))
                                                    .setMember((SigningMember) members.getFirst())

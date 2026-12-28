@@ -141,7 +141,9 @@ public class JoinerResynchronizationTest {
 
         var builder = Parameters.newBuilder()
                                 .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
-                                .setGossipDuration(Duration.ofMillis(5));
+                                .setGossipDuration(Duration.ofMillis(5))
+                                .setCheckpointSegmentSize(1)
+                                .setCrowns(2);
         builder.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(Duration.ofMillis(5)).build());
         var prefix = UUID.randomUUID().toString();
         var routerById = new HashMap<Digest, Router>();
@@ -1340,6 +1342,7 @@ public class JoinerResynchronizationTest {
         return RuntimeParameters.newBuilder()
                                 .setContext(context)
                                 .setMember(member)
+                                .setCheckpointer(HeldCheckpointTest::noState)
                                 .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
                                 .setRestorer(RuntimeParameters.NOOP_RESTORER);
     }

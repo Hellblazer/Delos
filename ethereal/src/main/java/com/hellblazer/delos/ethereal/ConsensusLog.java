@@ -55,8 +55,26 @@ public interface ConsensusLog extends AutoCloseable {
     @Override
     void close();
 
-    /** The entries that were there when the log was opened, in the order they were written */
+    /**
+     * The entries that were there when the log was opened, in the order they were written, but for the units taken from
+     * others. Those are had by {@link #kept} only
+     */
     List<LogEntry> entries();
+
+    /**
+     * Where the units of an epoch are, those taken from others too, in the order they were written. Only of those which survive a loss of power. None if this log keeps nothing
+     */
+    default long[] kept(int epoch) {
+        return new long[0];
+    }
+
+    /**
+     * Where the entry is that says what was ordered in the epoch, -1 if there is none that survives a loss of power. All
+     * units it names are {@link #kept} then
+     */
+    default long ordered(int epoch) {
+        return -1;
+    }
 
     /**
      * Have the listener told, once, that a write or a sync of this log has failed, at once if one already has. Closing
@@ -64,6 +82,16 @@ public interface ConsensusLog extends AutoCloseable {
      * consensus, so it must not wait for any.
      */
     default void onFailure(Consumer<UncheckedIOException> listener) {
+    }
+
+    /**
+     * Read an entry again. It takes no lock that writing takes.
+     *
+     * @param position - one of those that {@link #kept} or {@link #ordered} gives
+     * @throws java.io.UncheckedIOException if it cannot be read. The log can still be written
+     */
+    default LogEntry read(long position) {
+        throw new UnsupportedOperationException();
     }
 
     /**

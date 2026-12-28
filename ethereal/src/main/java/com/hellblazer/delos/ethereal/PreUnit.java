@@ -35,6 +35,14 @@ public interface PreUnit {
         return from(pu, hashOf(pu, algo));
     }
 
+    /**
+     * The unit with nothing but what its hash covers: without its signature, and what else one who passed it on may have
+     * added
+     */
+    static PreUnit_s bare(PreUnit_s pu, Digest hash) {
+        return from(pu, hash).toPreUnit_s().toBuilder().clearSignature().build();
+    }
+
     /** The unit, whose hash is known */
     static preUnit from(PreUnit_s pu, Digest hash) {
         var decoded = decode(pu.getId());
@@ -116,6 +124,12 @@ public interface PreUnit {
         result += ((long) creator) << 16;
         result += ((long) epoch) << 32;
         return result;
+    }
+
+    /** A unit that others have ordered, of which this member does not have the parents. Its height is its level */
+    static Unit given(PreUnit_s pu, Digest hash, int nProc) {
+        final var unit = from(pu, hash);
+        return new freeUnit(unit, new Unit[nProc], unit.height(), new HashMap<>());
     }
 
     static Unit newFreeUnit(short creator, int epoch, Unit[] parents, int level, ByteString data, DigestAlgorithm algo,
