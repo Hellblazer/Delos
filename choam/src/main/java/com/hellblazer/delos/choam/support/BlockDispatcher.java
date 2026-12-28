@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -168,15 +169,17 @@ public class BlockDispatcher {
                      preceding.hash, preceding.height(), params.member().getId());
             return;
         }
-        HashedBlock above = preceding;
-        while (above != null && above.block.hasCheckpoint()) {
+        // The lowest first: a member that is stopped before it is through finds the rest the next time
+        var ranges = new ArrayDeque<ULong[]>();
+        for (HashedBlock above = preceding; above != null && above.block.hasCheckpoint(); ) {
             var below = ULong.valueOf(above.block.getHeader().getLastCheckpoint());
-            store.gcFrom(above.height(), below);
+            ranges.push(new ULong[] { above.height(), below });
             // The block next below a checkpoint is that of its view, which is always kept
             if (below.compareTo(ULong.valueOf(2)) < 0 || !store.containsBlock(below.subtract(2))) {
-                return; // what is below that one is collected
+                break; // what is below that one is collected
             }
             above = store.getBlock(below);
         }
+        ranges.forEach(range -> store.gcFrom(range[0], range[1]));
     }
 }

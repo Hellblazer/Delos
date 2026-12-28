@@ -189,7 +189,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
     /**
      * Have the state of a certified checkpoint block, which is the next one this member executes. Those that made the
      * block have it. Any other member makes it here, as it can only start again from a state it has. To be called before the
-     * block begins: its state is that after the block before it.
+     * block begins: its state is that after the block before it. What was made here for the height and is not the state of
+     * the block is removed.
      *
      * @return false if the state here is not that of the block, or could not be written
      */
@@ -211,16 +212,31 @@ public class CheckpointManagerImpl implements CheckpointManager {
                           member);
                 return false;
             }
-            store(block.height(), state, made);
-            return holds(block);
-        } catch (RuntimeException e) {
+            synchronized (cachedCheckpoints) {
+                if (!holds(block)) {
+                    discard(block.height());
+                    store(block.height(), state, made);
+                }
+            }
+            return true;
+        } catch (RuntimeException | Error e) { // the member can go on without, as it keeps its blocks
             log.error("Cannot keep the state of checkpoint: {} height: {} on: {}", block.hash, block.height(), member, e);
             return false;
         } finally {
             if (state != null) {
                 delete(state);
             }
+            synchronized (cachedCheckpoints) {
+                if (!holds(block) && cachedCheckpoints.containsKey(block.height())) {
+                    discard(block.height());
+                }
+            }
         }
+    }
+
+    private void discard(ULong height) {
+        cachedCheckpoints.remove(height);
+        blockStore.removeCheckpoint(height);
     }
 
     /**
@@ -333,7 +349,7 @@ public class CheckpointManagerImpl implements CheckpointManager {
 
     private ULong lastToStartFrom() {
         var last = checkpoint.get().height();
-        if (last == null || cachedCheckpoints.containsKey(last)) {
+        if (last == null || holds(checkpoint.get())) {
             return last;
         }
         return cachedCheckpoints.entrySet()
@@ -387,15 +403,20 @@ public class CheckpointManagerImpl implements CheckpointManager {
 
     /**
      * The first one of a height stays. A member of the committee makes its block on another thread than the one that
-     * executes blocks. If it is late, the state it finds can be that of a later block.
+     * executes blocks. If it is late, the state it finds can be that of a later block, and nothing is stored for a height
+     * that this member is past.
      *
-     * @return the checkpoint that is stored
+     * @return the checkpoint that is stored, or the one made if none is
      */
     private Checkpoint store(ULong height, File state, Checkpoint made) {
         synchronized (cachedCheckpoints) {
             var held = cachedCheckpoints.get(height);
             if (held != null) {
                 return held.checkpoint;
+            }
+            var last = checkpoint.get().height();
+            if (last != null && height.compareTo(last) <= 0) {
+                return made;
             }
             cachedCheckpoints.put(height, new CheckpointState(made, blockStore.putCheckpoint(height, state, made)));
         }

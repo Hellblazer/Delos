@@ -36,7 +36,9 @@ import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,9 +59,11 @@ public class HeldCheckpointTest {
     private BlockChainStateHolder chainState;
     private CheckpointManagerImpl checkpoints;
     private BlockDispatcher       dispatcher;
+    private Error                 failure;
     private int                   files;
     private Parameters            params;
     private String                here = "";  // the state of this member, null if it cannot be written
+    private MVStore               mvStore;
     private MVBlockStore          store;
     private int                   written;
 
@@ -82,7 +86,8 @@ public class HeldCheckpointTest {
                                         .map(ControlledIdentifierMember::new)
                                         .map(m -> (Member) m)
                                         .toList();
-        store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        mvStore = new MVStore.Builder().open();
+        store = new MVBlockStore(DigestAlgorithm.DEFAULT, mvStore);
         chain = TestChain.certifiedBy(store, members, entropy);
         params = Parameters.newBuilder()
                            .setCheckpointSegmentSize(SEGMENT)
@@ -94,6 +99,9 @@ public class HeldCheckpointTest {
                                                    .setMember((SigningMember) members.getFirst())
                                                    .setCheckpointer(_ -> {
                                                        written++;
+                                                       if (failure != null) {
+                                                           throw failure;
+                                                       }
                                                        return here == null ? null : file(here);
                                                    })
                                                    .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
@@ -135,6 +143,7 @@ public class HeldCheckpointTest {
         chain.userBlocks(3).viewChange();      // 12, 13, 14 and view 15
 
         IntStream.rangeClosed(1, 15).forEach(i -> assertTrue(has(i), "missing: " + i));
+        assertNull(checkpoints.getCheckpointState(ULong.valueOf(11)), "it would be given to others");
         assertEquals("restore 1", startedAgain().getFirst());
         assertEquals("end 15", startedAgain().getLast());
 
@@ -148,6 +157,74 @@ public class HeldCheckpointTest {
         assertGone(12, 14);
         IntStream.rangeClosed(16, 21).forEach(i -> assertTrue(has(i), "missing: " + i));
         assertEquals(List.of("restore 21"), startedAgain());
+    }
+
+    /** It has a seat, and makes each checkpoint block before that of the others comes */
+    @Test
+    public void aMemberWithAnotherStateKeepsTheOneItCanStartFrom() {
+        accept("one");                         // 1
+        for (int i = 0; i < 3; i++) {
+            chain.userBlocks(3).viewChange();
+            makes("another");
+            accept("that of the others", "another");
+        }
+        chain.userBlocks(3).viewChange();
+        makes("another");
+
+        assertEquals(Set.of(ULong.valueOf(1), chain.getLastBlock().height().add(1)), states());
+        assertEquals("restore 1", startedAgain().getFirst());
+    }
+
+    /** As above, but it was started again in between, and the last state it can start from was made before that */
+    @Test
+    public void aMemberThatWasStartedAgainKeepsTheStateItCanStartFrom() {
+        accept("one");                         // 1
+        chain.userBlocks(3).viewChange();      // 2, 3, 4 and view 5
+        var last = accept("two", null);        // 6
+        checkpoints = new CheckpointManagerImpl(store, params);
+        var processor = new TransactionExecutor() {
+            @Override
+            @SuppressWarnings("rawtypes")
+            public void execute(int index, Digest hash, Transaction tx, CompletableFuture onComplete) {
+            }
+
+            @Override
+            public Executed lastExecuted() {
+                return new Executed(last.height(), last.hash, -1);
+            }
+        };
+        assertTrue(new StoredChain(store, processor, checkpoints, new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100),
+                                   DigestAlgorithm.DEFAULT, params.member().getId()).restore());
+        chain.userBlocks(3).viewChange();      // 7, 8, 9 and view 10
+
+        makes("another");
+
+        assertTrue(states().contains(ULong.valueOf(1)), () -> "has: " + states());
+        assertEquals("restore 1", startedAgain().getFirst());
+    }
+
+    /** What the member made is wrong, and what it has when the block comes is right */
+    @Test
+    public void theStateOfTheBlockTakesThePlaceOfAnother() {
+        makes("something larger that was made too early");
+
+        var block = accept("one");
+
+        assertEquals(block.block.getCheckpoint(), checkpoints.getCheckpoint(block.height()));
+        assertEquals(List.of("restore 1"), startedAgain());
+    }
+
+    @Test
+    public void aBlockIsProcessedAlsoIfTheStateCannotBeWritten() {
+        accept("one");                         // 1
+        chain.userBlocks(3).viewChange();      // 2, 3, 4 and view 5
+        failure = new OutOfMemoryError("for the test");
+
+        var block = accept("two");
+
+        assertEquals(block, checkpoints.currentCheckpoint());
+        failure = null;
+        assertEquals("restore 1", startedAgain().getFirst());
     }
 
     /** It is on another thread than that which executes blocks, and can find the state of a later one */
@@ -164,13 +241,26 @@ public class HeldCheckpointTest {
 
     @Test
     public void aMemberThatMadeTheBlockWritesItsStateOnce() {
-        var height = chain.getLastBlock().height().add(1);
-        assertNotNull(checkpoints.createCheckpointAndGet(height, file("one")));
+        makes("one");
 
         accept("one");
 
         assertEquals(0, written);
         assertEquals(List.of("restore 1"), startedAgain());
+    }
+
+    /** As a member of the committee does for the next block */
+    private void makes(String state) {
+        assertNotNull(checkpoints.createCheckpointAndGet(chain.getLastBlock().height().add(1), file(state)));
+    }
+
+    private Set<ULong> states() {
+        var prefix = "CHECKPOINT-";
+        return mvStore.getMapNames()
+                      .stream()
+                      .filter(n -> n.startsWith(prefix))
+                      .map(n -> ULong.valueOf(n.substring(prefix.length())))
+                      .collect(Collectors.toSet());
     }
 
     private HashedCertifiedBlock accept(String state) {

@@ -631,6 +631,11 @@ public class MVBlockStore implements BlockStore {
         transactionally(() -> removeCheckpoints(stored -> stored.compareTo(height) < 0));
     }
 
+    @Override
+    public void removeCheckpoint(ULong height) {
+        transactionally(() -> removeCheckpoints(height::equals));
+    }
+
     private void removeCheckpoints(Predicate<ULong> which) {
         checkpoints.keySet().removeIf(which);
         var prefix = CHECKPOINT_TEMPLATE.substring(0, CHECKPOINT_TEMPLATE.indexOf('%'));
