@@ -353,7 +353,7 @@ public class EpochDealingsTest {
                                  dealings(node.members, 4,
                                           IntStream.rangeClosed(node.f() + 2, 2 * node.f() + 1).toArray())));
 
-        assertEquals(List.of(0), told);
+        assertEquals(List.of(1), told);
     }
 
     /**

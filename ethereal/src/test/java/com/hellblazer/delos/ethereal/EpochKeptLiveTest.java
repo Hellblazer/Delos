@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Have;
+import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.ethereal.proto.Missing;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.SigningMember;
@@ -23,12 +24,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.delos.ethereal.TestMembers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,6 +48,7 @@ public class EpochKeptLiveTest {
     private static List<SigningMember> members;
 
     private final List<Member> started = new ArrayList<>();
+    private       boolean      asking; // whether those that have lost epochs ask for them
 
     @BeforeAll
     public static void members() throws Exception {
@@ -439,15 +441,15 @@ public class EpochKeptLiveTest {
 
     /**
      * Of four members one was away for so long that it halted, and then another falls silent, which had worked until then:
-     * a liar may do that whenever it likes. The two that are left output nothing more, also after all three have been
-     * started again (Delos-lygu)
+     * a liar may do that whenever it likes. If the halted one does not get what it lost, the two that are left output
+     * nothing more, also after all three have been started again (Delos-lygu)
      *
      * @param until how far the others get while the one is away. At 3 they still hold the epochs by which it gets to
      *              theirs, and it has all later ones open. At 4 it has not, and at 8 it is behind by more than they hold
      */
     @ParameterizedTest
     @ValueSource(ints = { 3, 4, 8 })
-    public void aMemberFallsSilentAfterAnotherHasHalted(int until, @TempDir Path dir) throws Exception {
+    public void withoutTheLostEpochsAGroupStaysStuck(int until, @TempDir Path dir) throws Exception {
         var all = halted(until, dir);
         var left = List.of(all.get(0), all.get(1), all.get(3));
 
@@ -456,13 +458,152 @@ public class EpochKeptLiveTest {
         rounds(left, null, 200, new AtomicInteger());
         assertEquals(had, left.stream().map(m -> List.copyOf(m.out)).toList(), "they go on");
 
-        left.forEach(m -> m.ethereal.stop());
-        var again = new ArrayList<Member>();
-        for (var pid : List.of(0, 1, 3)) {
-            again.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
-        }
+        var again = again(left, dir);
         rounds(again, null, 300, new AtomicInteger());
         assertEquals(had, again.stream().map(m -> List.copyOf(m.out)).toList(), "they go on after a restart");
+    }
+
+    /**
+     * The halted member gets the lost epochs from the two that are left. It then goes on in the first epoch that they still
+     * hold, and all three go on with the same output, from the very first. So they do after a restart
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aHaltedMemberGetsWhatItLostAndAGroupGoesOn(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+
+        asking = true;
+        goOn(left, 4);
+
+        goOn(again(left, dir), 4);
+    }
+
+    /** They stop while it is halted. Of what is open again after the start it has nothing but its log */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aHaltedMemberGetsWhatItLostAfterAllHaveStoppedOnce(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+        rounds(left, null, 100, new AtomicInteger());
+
+        asking = true;
+        goOn(again(left, dir), 4);
+    }
+
+    /** It stops once it has all that was lost, and has not made a unit since */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 8 })
+    public void aMemberStopsBetweenTheLostEpochsAndItsNextUnit(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = new ArrayList<>(List.of(all.get(0), all.get(1), all.get(3)));
+        var late = all.get(3);
+        rounds(left, null, 100, new AtomicInteger());
+        var was = late.creatorEpoch();
+        var units = own(dir.resolve("log-3"), late);
+
+        for (var i = 0; i < 1000 && late.ethereal.isHalted(); i++) {
+            ask(late, left.get(i % 2));
+            Thread.sleep(1);
+        }
+        assertFalse(late.ethereal.isHalted(), "setup");
+        late.quiesce();
+        assertEquals(was, late.creatorEpoch(), "setup");
+        late.ethereal.stop();
+        assertEquals(units, own(dir.resolve("log-3"), null), "setup: it has made units");
+        var had = List.copyOf(late.out);
+
+        var again = new Member(3, 3, new FileConsensusLog(dir.resolve("log-3")));
+        assertEquals(had, again.out);
+        assertFalse(again.ethereal.isHalted());
+        left.set(2, again);
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** Units it had been given, but not the entry which says that this is all of the epoch */
+    @Test
+    public void aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain(@TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        var left = new ArrayList<>(List.of(all.get(0), all.get(1), all.get(3)));
+        rounds(left, null, 100, new AtomicInteger());
+        var late = all.get(3);
+        late.ethereal.stop();
+        all.get(0).ethereal.stop();
+        var units = FileConsensusLog.read(dir.resolve("log-0"))
+                                    .stream()
+                                    .filter(e -> e.hasUnit() && e.getEpoch() == 0)
+                                    .limit(5)
+                                    .map(e -> LogEntry.newBuilder().setTaken(e.getUnit()).build())
+                                    .toList();
+        assertEquals(5, units.size(), "setup");
+        try (var log = new FileConsensusLog(dir.resolve("log-3"))) {
+            units.forEach(log::append);
+        }
+        left.set(0, new Member(0, 3, new FileConsensusLog(dir.resolve("log-0"))));
+        left.set(2, new Member(3, 3, new FileConsensusLog(dir.resolve("log-3"))));
+        asking = true;
+        goOn(left, 4);
+    }
+
+    /** Nobody is silent for good: the member that was away is back before the next committee, and the others do not wait */
+    @Test
+    public void aMemberThatWasAwayIsBack(@TempDir Path dir) throws Exception {
+        var all = halted(8, dir);
+        asking = true;
+        goOn(all, 6);
+    }
+
+    /** All get so many epochs further than any was, with the same output */
+    private void goOn(List<Member> members, int epochs) throws Exception {
+        var to = "begins|" + (members.stream().mapToInt(m -> m.opened.getLast()).max().orElseThrow() + epochs);
+        for (var i = 0; i < 1000 && !members.stream().allMatch(m -> m.out.contains(to)); i++) {
+            rounds(members, null, 1, new AtomicInteger());
+        }
+        for (var m : members) {
+            assertTrue(m.out.contains(to), m.config.logLabel() + " is to get to: " + to + " stopped at: " + m.out.getLast()
+            + " halted: " + m.ethereal.isHalted() + " its units: " + m.creatorEpoch());
+            assertEquals(until(members.getFirst(), to), until(m, to));
+            assertFalse(m.ethereal.isHalted());
+        }
+    }
+
+    private static List<String> until(Member member, String entry) {
+        return member.out.subList(0, member.out.indexOf(entry));
+    }
+
+    /** Stop them, and start them again from their logs */
+    private List<Member> again(List<Member> stopped, Path dir) {
+        stopped.forEach(m -> m.ethereal.stop());
+        var again = new ArrayList<Member>();
+        for (var m : stopped) {
+            again.add(new Member(m.config.pid(), 3, new FileConsensusLog(dir.resolve("log-" + m.config.pid()))));
+        }
+        return again;
+    }
+
+    /** The units the member has made, by what it wrote down */
+    private static long own(Path log, Member open) throws Exception {
+        final List<LogEntry> entries;
+        if (open == null) {
+            entries = FileConsensusLog.read(log);
+        } else {
+            var copy = Files.copy(log, log.resolveSibling("copy"));
+            entries = FileConsensusLog.read(copy);
+        }
+        return entries.stream()
+                      .filter(LogEntry::hasUnit)
+                      .filter(e -> PreUnit.decode(e.getUnit().getId()).creator() == 3)
+                      .count();
+    }
+
+    private void ask(Member from, Member to) {
+        var id = members.get(to.config.pid()).getId();
+        var processor = from.ethereal.processor();
+        for (var asked = processor.asks(id); asked != null; asked = processor.asks(id)) {
+            processor.answered(id, asked, to.ethereal.processor().ordered(asked));
+        }
     }
 
     /** The same, but the other does not fall silent: the three go on without the one that has halted */
@@ -477,76 +618,6 @@ public class EpochKeptLiveTest {
         }
 
         assertTrue(all.subList(0, 3).stream().allMatch(m -> m.out.contains(to)), "stopped at: " + all.getFirst().out.getLast());
-    }
-
-    /**
-     * The way out: the halted member counts as having ordered all that is lost to it, and goes straight to the first epoch
-     * which the others still hold. They made their units there long ago. It gets its own through all levels, orders the
-     * epoch by itself, gets to the newest, and the three go on (Delos-lygu). What it would be handed is set by hand here
-     */
-    @ParameterizedTest
-    @ValueSource(ints = { 3, 4, 8 })
-    public void aMemberEntersAnEpochLongAfterTheOthers(int until, @TempDir Path dir) throws Exception {
-        var all = halted(until, dir);
-        var late = all.get(3);
-        var left = List.of(all.get(0), all.get(1), late);
-        rounds(left, null, 100, new AtomicInteger());
-        var newest = Math.max(all.get(0).opened.getLast(), all.get(1).opened.getLast());
-        var first = newest - 2;
-        // at 3 it is in the first of these already, or a later one, and has none to pass over
-        assertEquals(until > 3, late.creatorEpoch() < first, "setup: makes units of: " + late.creatorEpoch() + " first: " + first);
-
-        var order = field(Ethereal.class, late.ethereal, "order");
-        set(EpochOrder.class, order, "halted", false);
-        set(EpochOrder.class, order, "epoch", first);
-        var open = Ethereal.class.getDeclaredMethod("newEpoch", int.class);
-        open.setAccessible(true);
-        for (var e = late.opened.getLast() + 1; e <= first; e++) {
-            open.invoke(late.ethereal, e);
-        }
-        assertFalse(late.ethereal.isHalted(), "setup");
-        if (late.creatorEpoch() < first) {
-            enter(late, first, left);
-        }
-
-        var to = "begins|" + (newest + 4);
-        for (var i = 0; i < 400 && !left.stream().allMatch(m -> m.out.contains(to)); i++) {
-            rounds(left, null, 1, new AtomicInteger());
-        }
-        assertTrue(left.stream().allMatch(m -> m.out.contains(to)),
-                   "stopped at: " + left.stream().map(m -> m.out.getLast()).toList() + " its units: " + late.creatorEpoch());
-        // from the first epoch it ordered by itself it has what the others have
-        assertEquals(from(all.getFirst(), first, newest + 3), from(late, first, newest + 3));
-        assertEquals(from(all.getFirst(), first, newest + 3), from(all.get(1), first, newest + 3));
-    }
-
-    /** With the proof from a dealing that was output at this member, which has no unit in the epoch yet */
-    private void enter(Member late, int first, List<Member> left) throws Exception {
-        var proof = new AtomicReference<ByteString>();
-        for (var i = 0; i < 50 && proof.get() == null; i++) {
-            rounds(left, null, 1, new AtomicInteger());
-            adder(late.ethereal, first).getDag().iterateUnits(u -> {
-                if (u.dealing()) {
-                    proof.set(u.data());
-                }
-                return true;
-            });
-        }
-        assertNotNull(proof.get(), "no dealing of epoch: " + first + " is output at a member with no unit there");
-        assertTrue(late.creatorEpoch() < first, "setup: it got there by itself");
-        var enter = Creator.class.getDeclaredMethod("newEpoch", int.class, ByteString.class, int.class);
-        enter.setAccessible(true);
-        enter.invoke(late.creator(), first, proof.get(), late.creatorEpoch());
-    }
-
-    private static List<String> from(Member member, int first, int last) {
-        return member.out.subList(member.out.indexOf("begins|" + (first + 1)), member.out.indexOf("begins|" + last));
-    }
-
-    private static void set(Class<?> type, Object target, String name, Object value) throws ReflectiveOperationException {
-        var f = type.getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(target, value);
     }
 
     /** Four members with logs that hold three epochs. The last was away until the others were in the epoch, and has halted */
@@ -714,6 +785,9 @@ public class EpochKeptLiveTest {
                                                                 .gossip(DigestAlgorithm.DEFAULT.getOrigin()));
                     var back = from.ethereal.processor().update(from == late ? withoutFirstEpoch(reply) : reply);
                     to.ethereal.processor().updateFrom(to == late ? withoutFirstEpoch(back) : back);
+                    if (asking) {
+                        ask(from, to);
+                    }
                     for (var m : all) {
                         m.quiesce();
                         m.checkToldOnlyOfWhatItHasLeft(publishedAndStillThere);

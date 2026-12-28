@@ -118,6 +118,12 @@ public interface PreUnit {
         return result;
     }
 
+    /** A unit that others have ordered, of which this member does not have the parents. Its height is its level */
+    static Unit given(PreUnit_s pu, Digest hash, int nProc) {
+        final var unit = from(pu, hash);
+        return new freeUnit(unit, new Unit[nProc], unit.height(), new HashMap<>());
+    }
+
     static Unit newFreeUnit(short creator, int epoch, Unit[] parents, int level, ByteString data, DigestAlgorithm algo,
                             Signer signer) {
         return newFreeUnit(creator, epoch, parents, level, data, algo, signer,

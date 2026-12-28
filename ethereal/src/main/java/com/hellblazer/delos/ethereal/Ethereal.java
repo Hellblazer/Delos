@@ -17,10 +17,13 @@ import com.hellblazer.delos.ethereal.EpochProofBuilder.sharesDB;
 import com.hellblazer.delos.ethereal.linear.Extender;
 import com.hellblazer.delos.ethereal.linear.TimingRound;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Have;
 import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.ethereal.proto.Missing;
+import com.hellblazer.delos.ethereal.proto.OrderedEpoch;
 import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Entropy;
@@ -63,10 +66,11 @@ public class Ethereal {
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
-    private final        BitSet                          farDealers   = new BitSet(); // out of reach; guarded by epochs
-    private              int                             farFrom      = -1; // not wholly ordered; guarded by epochs
-    private final        AtomicInteger                   signalled    = new AtomicInteger(-1); // the epoch last told of
-    private volatile     int                             outOfReach   = -1; // the epoch it was told that it cannot count on
+    // by member, the newest epoch out of reach it was seen to have dealt; guarded by epochs
+    private final        int[]                           farthest;
+    private final        LostEpochs                      lost;
+    private final        OrderedEpochs                   records;
+    private final        Set<Integer>                    recorded     = ConcurrentHashMap.newKeySet(); // before a restart
     private final        Queue<Unit>                     lastTiming;
     private final        int                             maxSerializedSize;
     private final        EtherealMetrics                 metrics;
@@ -155,6 +159,9 @@ public class Ethereal {
         this.verifiers = verifiers;
         this.vouches = vouches;
         this.journal = journal;
+        this.farthest = new int[conf.nProc()];
+        Arrays.fill(farthest, -1);
+        this.records = new OrderedEpochs(journal, conf.digestAlgorithm());
         this.restoring = !journal.entries().isEmpty();
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
                                     round -> {
@@ -165,7 +172,10 @@ public class Ethereal {
                                         }
                                         this.toPreblock.accept(timing.epoch() >= completedAt, round);
                                     },
-                                    this::halted, this::begins);
+                                    this::halted, this::begins, this::record);
+        this.lost = new LostEpochs(conf.toleranceLevel() + 1, conf.nProc() * (conf.lastLevel() + 1), maxSerializedSize,
+                                   conf.digestAlgorithm(), order::lacking, this::giveOwn, this::give, this::lost,
+                                   System::nanoTime, conf.logLabel());
         this.consumer = consumer(label, conf.consumerThreadCount());
 
         creator = new Creator(config, ds, lastTiming, u -> {
@@ -173,7 +183,7 @@ public class Ethereal {
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
-                              this::mayEnter, carrying::containsValue, System::nanoTime);
+                              this::mayEnter, order::reachable, carrying::containsValue, System::nanoTime);
         if (config.slowestPaceMs() > 0 && ds != null) {
             ds.whenFilled(wake::release);
         }
@@ -277,32 +287,26 @@ public class Ethereal {
     }
 
     /**
-     * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
-     * was ordered here, or because f+1 members have opened an epoch so far on that they no longer hold the first which is
-     * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past.
-     * If it gets past that one after all, {@link #isHalted} no longer says that it has halted, and this may be told
-     * once more, of a later epoch. The member goes on gossiping, and voting in the epochs it had entered, and has to get the blocks it
-     * lacks some other way. In a later one it makes no units and votes on the first two of each creator only, until it
-     * may enter it. This is called on a thread of the
-     * consensus, which may hold its locks: it must not block, or call back into this.
+     * Set what is told that this member has halted: it produces no preblock until others have given it an epoch, because
+     * that was closed before all of it was ordered here, or because f+1 members have opened an epoch so far on that they
+     * no longer hold it (another, less far on, may still). It is given that epoch. The member asks for it, and for those
+     * after it that are lost too, whenever it gossips. Once it has them {@link #isHalted} no longer says that it has
+     * halted, and it goes on by itself. This is told again if it halts again. If too few have the epoch in their logs
+     * the member stays halted, and has to get the blocks it lacks some other way. While halted it goes on gossiping, and
+     * voting in the epochs it had entered. In a later one it makes no units and votes on the first two of each creator
+     * only, until it may enter it. This is called on a thread of the consensus, which may hold its locks: it must not
+     * block, or call back into this.
      */
     public void whenHalted(IntConsumer action) {
         haltedAction = Objects.requireNonNull(action);
     }
 
-    /**
-     * Whether this member has halted, see {@link #whenHalted}. One that has because it is too far behind may still get
-     * what it lacks from a member that is less far on: once it has ordered that epoch it has not halted any more.
-     */
+    /** Whether this member has halted, see {@link #whenHalted}. It has not any more once it has got what it had lost */
     public boolean isHalted() {
-        final var at = outOfReach;
-        return order.isHalted() || (at >= 0 && at == order.epoch());
+        return order.isHalted();
     }
 
     private void halted(int epoch) {
-        if (signalled.getAndSet(epoch) == epoch) {
-            return;
-        }
         try {
             haltedAction.accept(epoch);
         } catch (RuntimeException e) {
@@ -311,9 +315,6 @@ public class Ethereal {
     }
 
     private void begins(int epoch) {
-        if (outOfReach >= 0 && epoch == outOfReach + 1) {
-            log.info("Epoch: {} was ordered after all, this member goes on, on: {}", outOfReach, config.logLabel());
-        }
         final var action = lostAction;
         if (action != null) {
             final var lost = unordered.values()
@@ -357,6 +358,24 @@ public class Ethereal {
         final var open = openProcessor();
         return new Processor() {
             @Override
+            public EpochAnswer ordered(EpochAsked asked) {
+                return unlessStopped(() -> open.ordered(asked), EpochAnswer.getDefaultInstance());
+            }
+
+            @Override
+            public void answered(Digest partner, EpochAsked asked, EpochAnswer answer) {
+                unlessStopped(() -> {
+                    open.answered(partner, asked, answer);
+                    return null;
+                }, null);
+            }
+
+            @Override
+            public EpochAsked asks(Digest partner) {
+                return unlessStopped(() -> open.asks(partner), null);
+            }
+
+            @Override
             public Gossip gossip(Digest context) {
                 return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
             }
@@ -399,6 +418,33 @@ public class Ethereal {
 
     private Processor openProcessor() {
         return new Processor() {
+            @Override
+            public EpochAnswer ordered(EpochAsked asked) {
+                if (isSilent()) {
+                    return EpochAnswer.getDefaultInstance();
+                }
+                journal.sync(); // only what a loss of power leaves is given to others
+                final var builder = EpochAnswer.newBuilder().setOldest(oldest());
+                if (asked.getUnits()) {
+                    builder.addAllUnits(records.units(asked.getEpoch(), asked.getFrom(), new Room()));
+                } else {
+                    records.order(asked.getEpoch()).ifPresent(builder::setOrdered);
+                }
+                return builder.build();
+            }
+
+            @Override
+            public void answered(Digest partner, EpochAsked asked, EpochAnswer answer) {
+                if (!isSilent()) {
+                    lost.answered(partner, asked, answer);
+                }
+            }
+
+            @Override
+            public EpochAsked asks(Digest partner) {
+                return isSilent() ? null : lost.asks(partner);
+            }
+
             @Override
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
@@ -572,9 +618,27 @@ public class Ethereal {
                .forEach(e -> byEpoch.computeIfAbsent(e.getEpoch(), _ -> new ArrayList<>()).add(e));
         final var units = new ArrayList<Unit>();
         restored = units;
+        final var given = new HashSet<Integer>();
+        byEpoch.forEach((epoch, entries) -> {
+            if (entries.stream().anyMatch(LogEntry::hasGiven)) {
+                given.add(epoch);
+            }
+            if (entries.stream().anyMatch(e -> e.hasGiven() || e.hasOrdered())) {
+                recorded.add(epoch);
+            }
+        });
+        journal.sync(); // what is read again has to be synced
         final var newest = byEpoch.isEmpty() ? 0 : byEpoch.lastKey();
         for (int e = 0; e <= newest; e++) {
-            newEpoch(e).adder().restore(byEpoch.getOrDefault(e, List.of()));
+            final var open = newEpoch(e);
+            // First, so that what the units of this member give of it is known already
+            if (given.contains(e)) {
+                giveOwn(e);
+            }
+            open.adder().restore(byEpoch.getOrDefault(e, List.of()));
+        }
+        if (given.contains(newest)) {
+            newEpoch(newest + 1); // as it was when this member had been given the last
         }
         restored = null;
         final var own = units.stream().filter(u -> u.creator() == config.pid()).toList();
@@ -582,7 +646,7 @@ public class Ethereal {
         if (own.isEmpty()) {
             creator.start();
         } else {
-            own.stream().filter(u -> u.dealing() && u.epoch() > 0).forEach(u -> noMoreOwnUnitsOf(u.epoch() - 1));
+            noMoreOwnUnitsBefore(own.stream().mapToInt(Unit::epoch).max().getAsInt());
             creator.restore(own);
         }
         final var from = own.isEmpty() ? 0 : own.getLast().epoch();
@@ -791,10 +855,8 @@ public class Ethereal {
             log.debug("Produced: {} {}", unit, config.logLabel());
             // A dealing says this member has left the epoch before. Until then it goes on making units of it, also after
             // it has published its share of its end
-            if (unit.dealing() && unit.epoch() > 0) {
-                noMoreOwnUnitsOf(unit.epoch() - 1);
-            }
             if (unit.dealing()) {
+                noMoreOwnUnitsBefore(unit.epoch());
                 carrying.values().removeIf(epoch -> epoch < unit.epoch());
             }
             if (unit.dealing() && !restoring) {
@@ -821,10 +883,78 @@ public class Ethereal {
         }
     }
 
-    private void noMoreOwnUnitsOf(int epoch) {
-        var e = epochs.get(epoch);
-        if (e != null) {
-            e.adder().noMoreOwnUnits();
+    // More than one if this member passes over epochs it had lost
+    private void noMoreOwnUnitsBefore(int epoch) {
+        epochs.values().stream().filter(e -> e.id() < epoch).forEach(e -> e.adder().noMoreOwnUnits());
+    }
+
+    /** The oldest epoch this member still has the units and votes of */
+    private int oldest() {
+        return Math.max(0, currentEpoch.get() - config.epochsHeld() + 1);
+    }
+
+    /** Write down what was ordered in an epoch, before it counts as ordered */
+    private void record(int epoch, OrderedEpoch all) {
+        if (recorded.isEmpty() || !recorded.remove(epoch)) {
+            journal.append(LogEntry.newBuilder().setEpoch(epoch).setOrdered(all).build());
+        }
+    }
+
+    /** This epoch, and those before it, are not to be had any more, except from those who have ordered them */
+    private void lost(int newest) {
+        order.lost(newest);
+        passOver();
+    }
+
+    /** If the creator is in an epoch that is lost, give it the first units of the one it can go on in */
+    private void passOver() {
+        final var next = order.reachable();
+        if (next > 0 && !restoring && creator.isBefore(next)) {
+            giveAgain(epochs.get(next), Unit::dealing);
+        }
+    }
+
+    /** Take an epoch from this member's own log, false if it is not there */
+    private boolean giveOwn(int epoch) {
+        journal.sync();
+        final var ordered = records.order(epoch);
+        return ordered.isPresent() && give(epoch, ordered.get(), records.units(epoch), true);
+    }
+
+    /** Take an epoch that others have given to this member */
+    private boolean give(int epoch, OrderedEpoch ordered, List<PreUnit_s> units) {
+        return give(epoch, ordered, units, false);
+    }
+
+    private boolean give(int epoch, OrderedEpoch ordered, List<PreUnit_s> units, boolean own) {
+        if (!order.agrees(epoch, ordered)) {
+            log.error("Epoch: {} was not ordered by the others as it was here, this member cannot go on, on: {}", epoch,
+                      config.logLabel());
+            return false;
+        }
+        if (!own) {
+            // First the units: if this stops before the entry which names them, it asks for them again
+            units.forEach(u -> journal.append(LogEntry.newBuilder().setEpoch(epoch).setTaken(u).build()));
+            journal.append(LogEntry.newBuilder().setEpoch(epoch).setGiven(ordered).build());
+            journal.sync();
+        }
+        final var rounds = OrderedEpochs.rounds(ordered, units, config.digestAlgorithm(), config.nProc());
+        openUntil(epoch);
+        if (!order.give(epoch, rounds)) {
+            return false;
+        }
+        log.info("Epoch: {} taken from {} on: {}", epoch, own ? "the log" : "others", config.logLabel());
+        if (!restoring) {
+            // It has ended, as it was lost, so there is one after it
+            openUntil(epoch + 1);
+            passOver();
+        }
+        return true;
+    }
+
+    private void openUntil(int epoch) {
+        for (int e = currentEpoch.get() + 1; e <= epoch; e++) {
+            newEpoch(e);
         }
     }
 
@@ -852,6 +982,7 @@ public class Ethereal {
         if (prev != null) {
             prev.close();
             order.closed(prev.id());
+            passOver();
         }
         // the order first: a member which does not lag is told that the epoch begins before it is told that it opened
         order.opened(epoch);
@@ -934,7 +1065,7 @@ public class Ethereal {
      * message does not grow with the epochs held.
      */
     private boolean isNamed(int epoch, int current) {
-        return epoch >= current - 1 || (epoch == order.epoch() && !order.isHalted());
+        return epoch >= current - 1 || epoch == order.epoch();
     }
 
     /** Whether one who has opened the far epoch no longer holds the first which is not wholly ordered here */
@@ -943,23 +1074,21 @@ public class Ethereal {
     }
 
     /**
-     * The first units of an epoch out of reach. Once f+1 members have dealt such epochs one of them is honest, this
-     * member cannot count on getting what it lacks, and it is told that it has halted. Nothing else is done with the
-     * units.
+     * The first units of an epoch out of reach. Once f+1 members have dealt such epochs one of them is honest, and no
+     * longer holds the first that this member lacks. It is lost then, and those after it which that one does not hold
+     * either. Nothing else is done with the units.
      */
     private void countFarDealers(Missing missing, int id) {
-        final var lacking = order.epoch();
         if (!isOutOfReach(id)) {
             return;
         }
         final var counted = new BitSet();
         synchronized (epochs) {
-            if (farFrom != lacking) {
-                farDealers.clear();
-                farFrom = lacking;
+            for (int i = 0; i < farthest.length; i++) {
+                counted.set(i, farthest[i] >= id);
             }
-            counted.or(farDealers);
         }
+        final var known = counted.cardinality();
         for (var u : missing.getUnitsList()) {
             if (counted.cardinality() > config.toleranceLevel()) {
                 break;
@@ -969,20 +1098,22 @@ public class Ethereal {
                 counted.set(creator);
             }
         }
-        synchronized (epochs) {
-            if (closed || lacking != farFrom || lacking != order.epoch()) {
-                return;
-            }
-            farDealers.or(counted);
-            if (farDealers.cardinality() <= config.toleranceLevel() || isHalted()) {
-                return;
-            }
-            outOfReach = lacking;
+        if (counted.cardinality() == known) {
+            return;
         }
-        final var last = Math.min(lacking, currentEpoch.get());
-        log.error("Epoch: {} is as far as this member gets, others have reached: {} on: {}", last, id,
-                  config.logLabel());
-        halted(last);
+        final int newest;
+        synchronized (epochs) {
+            if (closed) {
+                return;
+            }
+            counted.stream().forEach(i -> farthest[i] = Math.max(farthest[i], id));
+            final var sorted = farthest.clone();
+            Arrays.sort(sorted);
+            newest = sorted[sorted.length - 1 - config.toleranceLevel()];
+        }
+        if (newest >= config.epochsHeld()) {
+            lost(newest - config.epochsHeld());
+        }
     }
 
     /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */

@@ -23,8 +23,11 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -57,10 +60,14 @@ public class FileConsensusLog implements ConsensusLog {
     // Its channel is used only for the lock: a channel is closed when a thread which uses it is interrupted
     private final RandomAccessFile               out;
     private final Object                         syncing = new Object();
+    // To read entries again, by any thread. As its channel is not used, an interrupt does not close it
+    private final RandomAccessFile               in;       // guarded by itself
+    private final Map<Integer, Places>           places  = new HashMap<>(); // by epoch; guarded by this
     private       List<LogEntry>                 entries;  // guarded by this
     private       IOException                    failure;  // guarded by this
     private       Consumer<UncheckedIOException> listener; // guarded by this, until it has been told
     private       boolean                        closed;   // guarded by this
+    private       boolean                        inClosed; // guarded by in
     private       long                           written;  // guarded by this
     private       long                           synced;   // guarded by this, and changed only under syncing
 
@@ -101,6 +108,7 @@ public class FileConsensusLog implements ConsensusLog {
                         out.getFD().sync();
                     }
                     out.seek(written);
+                    in = new RandomAccessFile(real.toFile(), "r");
                     synced = 0; // the end of the process before may have come before a sync
                     opened = true;
                 } finally {
@@ -180,8 +188,11 @@ public class FileConsensusLog implements ConsensusLog {
                 }
                 closed = true;
                 entries = List.of();
-                try {
-                    out.close(); // which gives up the lock
+                try (out) { // which gives up the lock
+                    synchronized (in) {
+                        inClosed = true;
+                        in.close();
+                    }
                 } catch (IOException e) {
                     log.warn("Cannot close the consensus log: {}", file, e);
                 } finally {
@@ -197,11 +208,36 @@ public class FileConsensusLog implements ConsensusLog {
     }
 
     @Override
+    public synchronized long[] kept(int epoch) {
+        final var of = places.get(epoch);
+        return of == null ? new long[0] : of.before(synced);
+    }
+
+    @Override
     public void onFailure(Consumer<UncheckedIOException> listener) {
         synchronized (this) {
             this.listener = listener;
         }
         tell();
+    }
+
+    @Override
+    public LogEntry read(long position) {
+        try {
+            final byte[] bytes;
+            synchronized (in) {
+                if (inClosed) {
+                    throw new ClosedLogException(file);
+                }
+                bytes = record(in, position, in.length());
+            }
+            if (bytes == null) {
+                throw new IOException("No whole entry at: " + position);
+            }
+            return LogEntry.parseFrom(bytes);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read the consensus log: " + file, e);
+        }
     }
 
     @Override
@@ -219,6 +255,15 @@ public class FileConsensusLog implements ConsensusLog {
 
     void put(byte[] record) throws IOException {
         out.write(record);
+    }
+
+    /** Remember where an entry is, if it is one that is read again */
+    private void place(LogEntry entry, long position) {
+        switch (entry.getEntryCase()) {
+        case UNIT, TAKEN, ORDERED, GIVEN -> places.computeIfAbsent(entry.getEpoch(), _ -> new Places()).add(position);
+        default -> {
+        }
+        }
     }
 
     private void check() {
@@ -261,8 +306,12 @@ public class FileConsensusLog implements ConsensusLog {
     private long read(List<LogEntry> entries) throws IOException {
         final var end = out.length();
         long length = 0;
-        for (var bytes = record(length, end); bytes != null; bytes = record(length, end)) {
-            entries.add(LogEntry.parseFrom(bytes));
+        for (var bytes = record(out, length, end); bytes != null; bytes = record(out, length, end)) {
+            final var entry = LogEntry.parseFrom(bytes);
+            place(entry, length);
+            if (entry.getEntryCase() != LogEntry.EntryCase.TAKEN) {
+                entries.add(entry);
+            }
             length += HEADER + bytes.length;
         }
         if (length < end) {
@@ -272,7 +321,7 @@ public class FileConsensusLog implements ConsensusLog {
     }
 
     /** @return the entry of the record at the position, null if there is no whole record there */
-    private byte[] record(long position, long end) throws IOException {
+    private static byte[] record(RandomAccessFile out, long position, long end) throws IOException {
         if (end - position < HEADER) {
             return null;
         }
@@ -305,7 +354,7 @@ public class FileConsensusLog implements ConsensusLog {
             var bytes = ByteBuffer.wrap(window, 0, length);
             for (int i = 0; i <= length - HEADER; i++) {
                 var synced = bytes.getLong(i + SYNCED);
-                if (synced > damaged && synced <= start + i && record(start + i, end) != null) {
+                if (synced > damaged && synced <= start + i && record(out, start + i, end) != null) {
                     throw new DamagedLogException(file, damaged, synced);
                 }
             }
@@ -348,6 +397,25 @@ public class FileConsensusLog implements ConsensusLog {
             failure = e;
             throw new UncheckedIOException("Cannot write to the consensus log: " + file, e);
         }
+        place(entry, written);
         written += record.length;
+    }
+
+    /** The places of entries, from the first */
+    private static final class Places {
+        private long[] at = new long[16];
+        private int    count;
+
+        void add(long position) {
+            if (count == at.length) {
+                at = Arrays.copyOf(at, 2 * count);
+            }
+            at[count++] = position;
+        }
+
+        long[] before(long end) {
+            final var found = Arrays.binarySearch(at, 0, count, end);
+            return Arrays.copyOf(at, found < 0 ? -found - 1 : found);
+        }
     }
 }

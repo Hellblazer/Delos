@@ -8,6 +8,8 @@
 package com.hellblazer.delos.ethereal.memberships.comm;
 
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.cryptography.Digest;
@@ -18,6 +20,8 @@ import com.hellblazer.delos.cryptography.Digest;
 public interface GossiperService {
 
     Update gossip(Gossip request, Digest from);
+
+    EpochAnswer ordered(EpochAsked asked, Digest from);
 
     void update(ContextUpdate request, Digest from);
 

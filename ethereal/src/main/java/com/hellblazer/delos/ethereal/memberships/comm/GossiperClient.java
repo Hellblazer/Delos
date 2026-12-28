@@ -10,6 +10,8 @@ package com.hellblazer.delos.ethereal.memberships.comm;
 import com.hellblazer.delos.archipelago.ManagedServerChannel;
 import com.hellblazer.delos.archipelago.ServerConnectionCache.CreateClientCommunications;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.GossiperGrpc;
 import com.hellblazer.delos.ethereal.proto.Update;
@@ -74,6 +76,18 @@ public class GossiperClient implements Gossiper {
             metrics.recordGossipResponseSize(serializedSize);
         }
         return messages;
+    }
+
+    @Override
+    public EpochAnswer ordered(EpochAsked asked) {
+        if (metrics != null) {
+            metrics.recordOutboundBandwidth(asked.getSerializedSize());
+        }
+        var answer = timed().ordered(asked);
+        if (metrics != null) {
+            metrics.recordInboundBandwidth(answer.getSerializedSize());
+        }
+        return answer;
     }
 
     public void start() {

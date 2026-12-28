@@ -8,6 +8,8 @@
 package com.hellblazer.delos.ethereal.memberships.comm;
 
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.archipelago.Link;
@@ -38,12 +40,20 @@ public interface Gossiper extends Link {
             }
 
             @Override
+            public EpochAnswer ordered(EpochAsked asked) {
+                return null;
+            }
+
+            @Override
             public void update(ContextUpdate update) {
             }
         };
     }
 
     Update gossip(Gossip request);
+
+    /** Ask the partner for an epoch this member has lost */
+    EpochAnswer ordered(EpochAsked asked);
 
     void update(ContextUpdate update);
 }

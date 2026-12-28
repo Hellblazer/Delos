@@ -9,6 +9,8 @@
 package com.hellblazer.delos.ethereal;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 
@@ -16,6 +18,30 @@ import com.hellblazer.delos.ethereal.proto.Update;
  * @author hal.hildebrand
  */
 public interface Processor {
+
+    /**
+     * Answer a member which asks for an epoch it has lost
+     *
+     * @return what this member has of it. It has nothing if it has not ordered all of it itself
+     */
+    default EpochAnswer ordered(EpochAsked asked) {
+        return EpochAnswer.getDefaultInstance();
+    }
+
+    /**
+     * Take what the partner answered
+     *
+     * @param partner - who answered, as its certificate says
+     * @param asked   - what {@link #asks} gave
+     * @param answer  - null if there was none
+     */
+    default void answered(Digest partner, EpochAsked asked, EpochAnswer answer) {
+    }
+
+    /** What the receiver wants to ask the partner of an epoch it has lost, null if nothing */
+    default EpochAsked asks(Digest partner) {
+        return null;
+    }
 
     /**
      * First phase request. Answer the gossip for the current state of the receiver
