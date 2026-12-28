@@ -78,12 +78,14 @@ public class AdministrationSubmissionTest {
             assertEquals(Set.of(), submitted.refusedBy(), other.toString());
             assertFalse(submitted.answerLost().get(), other.toString());
         }
-        var submitted = submitted();
-        callsToTheFailingMember(() -> {
-            throw Status.UNAVAILABLE.asRuntimeException();
-        }, submitted);
-        assertEquals(Set.of(), submitted.refusedBy());
-        assertTrue(submitted.answerLost().get());
+        for (var lost : List.of(Status.UNAVAILABLE.asRuntimeException(), new IllegalStateException("no status"))) {
+            var submitted = submitted();
+            callsToTheFailingMember(() -> {
+                throw lost;
+            }, submitted);
+            assertEquals(Set.of(), submitted.refusedBy(), lost.toString());
+            assertTrue(submitted.answerLost().get(), lost.toString());
+        }
     }
 
     private static SubmittedTransaction submitted() {

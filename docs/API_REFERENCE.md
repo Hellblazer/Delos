@@ -1013,7 +1013,7 @@ try (Connection conn = state.newConnection();
 | `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
 | `CancellationException` from `get` | `cancelAll()`, as when the member stops, or a checkpoint taken up without the blocks before it, with no retries | It may still be applied, and a retry can apply it twice: check first |
 | `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or every member asked within the timeout answered that it does not take it: it refused, was full, had halted or was behind | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
+| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or no member asked within the timeout took it: each refused, was full, had halted, was behind or could not be connected to | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
 | `ExecutionException` of `TimeoutException` | Not completed within the timeout, and a member may have taken it: it said so, or was asked and its answer did not come | It may still commit: check before retrying, check cluster health |
 | `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
 

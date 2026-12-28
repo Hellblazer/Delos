@@ -700,6 +700,50 @@ public class SessionTest {
         answer.countDown();
     }
 
+    /** The limiter can hold an offer for longer than the submission lasts. The sender knows by then that no member has it */
+    @Test
+    @Timeout(60)
+    public void aFailedSubmissionIsNotOffered() throws Exception {
+        var asked = new CopyOnWriteArrayList<String>();
+        var asking = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        var scheduler = new Clockless();
+        var one = new Parameters.LimiterBuilder().setInitialLimit(1).setMinLimit(1).setMaxLimit(1)
+                                                 .setBacklogDuration(Duration.ofMinutes(1));
+        var session = session(stx -> {
+            asked.add(stx.transaction().getContent().toStringUtf8());
+            asking.countDown();
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        }, scheduler, one);
+        var first = Thread.ofPlatform().start(() -> submit(session, "first", Duration.ofMinutes(2)));
+        asking.await();
+        var result = new AtomicReference<CompletableFuture<?>>();
+        var second = Thread.ofPlatform().start(() -> result.set(submit(session, "second", Duration.ofMinutes(3))));
+        assertTrue(Utils.waitForCondition(30_000, 5, () -> second.getState() == Thread.State.TIMED_WAITING));
+
+        scheduler.fire(Duration.ofMinutes(3));
+        answer.countDown();
+        first.join();
+        second.join();
+
+        var failure = assertThrows(ExecutionException.class, () -> result.get().get(10, TimeUnit.SECONDS));
+        assertInstanceOf(TransactionFailed.class, failure.getCause());
+        assertEquals(1, asked.size(), () -> "asked for: " + asked);
+    }
+
+    private CompletableFuture<?> submit(Session session, String content, Duration timeout) {
+        try {
+            return session.submit(message(content), timeout);
+        } catch (InvalidTransaction e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** a session whose committee accepts every transaction and never completes one */
     private Session acceptingSession(List<SubmittedTransaction> accepted) throws Exception {
         return acceptingSession(accepted, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
@@ -715,12 +759,18 @@ public class SessionTest {
 
     private Session session(Function<SubmittedTransaction, SubmitResult> service, ScheduledExecutorService scheduler)
     throws Exception {
+        return session(service, scheduler, new Parameters.LimiterBuilder());
+    }
+
+    private Session session(Function<SubmittedTransaction, SubmitResult> service, ScheduledExecutorService scheduler,
+                            Parameters.LimiterBuilder limiter) throws Exception {
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var member = new ControlledIdentifierMember(
         new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
         var params = Parameters.newBuilder()
+                               .setTxnLimiterBuilder(limiter)
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
                                                        .setMember(member)
