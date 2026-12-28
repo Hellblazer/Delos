@@ -129,7 +129,7 @@ A member makes one checkpoint at a time, and is in CHECKPOINTING meanwhile. The 
 | Throws | `orFail` in `Producer`. Before it, the thread that `Producer.start` begins logged the exception and ended |
 | Take, NextView | the blocks of the view, applied by `BlockConsumer`, and `ReconfigurationCoordinator.reconfigure` |
 
-Assumed: making a checkpoint takes a finite time, and the views go on without the member if they have to. If they don't, the producer still gets its turn. The checkpoint that a member makes when it applies the block of the others is not in the model, as it does not go through `Combine`.
+Java as of the change that added this model. Assumed: making a checkpoint takes a finite time, and the views go on without the member if they have to. If they don't, the producer still gets its turn. The checkpoint that a member makes when it applies the block of the others is not in the model, as it does not go through `Combine`.
 
 # Do the founders agree on one join of each founder?
 

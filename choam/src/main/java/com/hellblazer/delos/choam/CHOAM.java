@@ -1657,9 +1657,9 @@ public class CHOAM implements ConsensusEngine {
                   committee == null ? "<no formation>" : committee.getClass().getSimpleName(), params.member().getId());
         var valueKey = ValueKeys.generate();
         return new NextView(ValueKeys.name(ViewMember.newBuilder()
-                                                         .setId(params.member().getId().toDigeste())
-                                                         .setConsensusKey(pubKey)
-                                                         .setSignature(signed.toSig()), valueKey.publicKey()).build(),
+                                                     .setId(params.member().getId().toDigeste())
+                                                     .setConsensusKey(pubKey)
+                                                     .setSignature(signed.toSig()), valueKey.publicKey()).build(),
                             keyPair, valueKey);
     }
 
