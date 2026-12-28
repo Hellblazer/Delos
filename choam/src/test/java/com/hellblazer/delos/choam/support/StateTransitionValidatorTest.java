@@ -324,11 +324,14 @@ public class StateTransitionValidatorTest {
         assertEquals(0, snapshot.preconditionViolationCount());
         assertEquals(0, snapshot.postconditionViolationCount());
 
-        // Check SLA
-        assertTrue(snapshot.isWithinSLA(), "Should be within 244μs SLA");
-
         // Check violation rate
         assertEquals(50.0, snapshot.getViolationRate(), 0.01);  // 1 violation out of 2 checks = 50%
+
+        // Check SLA. It is for 95 of 100 validations, and one pause of the machine would be half of two
+        for (int i = 0; i < 1000; i++) {
+            validator.validateInvariant(validSnapshot);
+        }
+        assertTrue(validator.getMetricsSnapshot().isWithinSLA(), "Should be within 244μs SLA");
     }
 
     /** One pause of the machine is not what 95 of 100 validations take */

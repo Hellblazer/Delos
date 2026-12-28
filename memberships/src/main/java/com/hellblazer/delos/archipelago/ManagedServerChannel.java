@@ -101,6 +101,14 @@ public class ManagedServerChannel extends ManagedChannel {
         }
     }
 
+    /**
+     * Have the next one that asks for the member connect afresh. This borrower still has to release its hold. Does nothing
+     * if another connection has taken the place of this one already.
+     */
+    public void retire() {
+        delegate.retire();
+    }
+
     @Override
     public void resetConnectBackoff() {
         delegate.getChannel().resetConnectBackoff();

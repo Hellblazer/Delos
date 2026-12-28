@@ -1859,6 +1859,8 @@ public class View {
                 log.trace("Failed gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
                           node.getId());
                 break;
+            case DEADLINE_EXCEEDED:
+                throw sre; // see exchange
             case UNAUTHENTICATED:
                 // The keys of this node were replaced since it connected. The next connection shows the new ones
                 log.debug("Not the current keys for gossip view: {} from: {} on: {}", currentView(), p.getId(),
@@ -2669,7 +2671,10 @@ public class View {
     }
 
     /**
-     * Gossip with the member on the ring, unless the last exchange with it there is still under way
+     * Gossip with the member on the ring, unless the last exchange with it there is still under way. If a call is not
+     * answered in time, that may be due to the connection: it is replaced, and the exchange tried once more. The member
+     * is accused if that is not answered either. One that refuses the connection has no process there, and is accused at
+     * once.
      *
      * @return the exchange under way, complete when it has ended in whatever way
      */
@@ -2685,23 +2690,46 @@ public class View {
         }
         var view = currentView();
         threads.start(Utils.wrapped(() -> {
-            try (var link = comm.connect(member)) {
-                if (link != null) {
-                    gossip(gossip(link, ring, view), member, link, ring, view);
-                } else {
-                    // Connection failed (router closed, network unavailable, etc.)
-                    // Accuse the member so failure detection proceeds
-                    log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
-                    failed(member, ring, view, new IllegalStateException("Connection failed"));
+            try {
+                if (tryExchange(member, ring, view) != null && started.get() && view.equals(currentView())) {
+                    var unanswered = tryExchange(member, ring, view);
+                    if (unanswered != null) {
+                        failed(member, ring, view, unanswered);
+                    }
                 }
-            } catch (IOException e) {
-                log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
             } finally {
                 exchanges.remove(key);
                 ended.complete(null);
             }
         }, log));
         return ended;
+    }
+
+    /** @return why, if a call was not answered in time, else null. The next try is on another connection then */
+    private StatusRuntimeException tryExchange(Participant member, int ring, Digest view) {
+        try (var link = comm.connect(member)) {
+            if (link == null) {
+                // Connection failed (router closed, network unavailable, etc.)
+                // Accuse the member so failure detection proceeds
+                log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
+                failed(member, ring, view, new IllegalStateException("Connection failed"));
+                return null;
+            }
+            try {
+                gossip(gossip(link, ring, view), member, link, ring, view);
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() != Status.Code.DEADLINE_EXCEEDED) {
+                    throw e;
+                }
+                log.debug("Not answered in time by: {} on ring: {} view: {} on: {}: {}", member.getId(), ring, view,
+                          node.getId(), e.getStatus().getDescription());
+                link.retire();
+                return e;
+            }
+        } catch (IOException e) {
+            log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
+        }
+        return null;
     }
 
     /**
@@ -3040,6 +3068,9 @@ public class View {
                         State.newBuilder().setView(currentView().toDigeste()).setRing(ring).setUpdate(update).build());
                     }
                 } catch (StatusRuntimeException e) {
+                    if (e.getStatus().getCode() == Status.Code.DEADLINE_EXCEEDED) {
+                        throw e; // see exchange
+                    }
                     handleSRE("update", ring, member, view, e);
                 }
             } else {
