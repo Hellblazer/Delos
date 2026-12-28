@@ -445,6 +445,34 @@ public class SameWorkTest {
         }
     }
 
+    /** H2 knew only the tables that the query itself reads, so the view kept its old columns, but not on a restored member */
+    @ParameterizedTest
+    @ValueSource(strings = { "select * from (select n from d) t", "select (select max(n) from d) as n from e",
+                             "select t.n from e join (select n from (select n from d) i) t on t.n = e.id",
+                             "select id as n from e union all (select x.n from (select n from d) x)",
+                             "select id as n from e where exists (select 1 from d where d.n = e.id)",
+                             "select id as n from e group by id having id >= (select min(d.n) from d)", "select n from (select n from s) t" })
+    public void aViewKnowsTheTablesOfTheQueriesInsideOfIt(String query) throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int, n int)", "create synonym s for d", "create table e(id int)", "insert into d values(1, 1)",
+                "insert into e values(1)", "create view v as " + query, "create view w as select n from (select n from v) t");
+        var did = execute(member, 2, List.of("alter table d alter column n bigint"));
+        assertTrue(did.endsWith("done"), did);
+        var restored = restored(member, 2, true);
+        var changes = List.of(List.of("create table made as select * from w"), List.of("alter table d drop column n"), List.of("drop table d restrict"),
+                              List.of("alter table d alter column n varchar", "create table made2 as select * from w"), List.of("drop table d cascade"));
+        for (int height = 3; height < 3 + changes.size(); height++) {
+            var change = changes.get(height - 3);
+            did = execute(member, height, change);
+            assertEquals(did, execute(restored, height, change), change.toString());
+            assertEquals(tables(member, height), tables(restored, height), change.toString());
+            if (height == 4 || height == 5) {
+                assertTrue(did.contains(height == 4 ? "may be referenced" : "depends on it"), did);
+            }
+        }
+        assertTrue(!tables(member, 7).toString().contains("VIEW"), "the views went with the table");
+    }
+
     /** A database that has a synonym and a table or view of one name does not open again */
     @ParameterizedTest
     @ValueSource(strings = { "alter table t rename to s", "alter table a.u rename to t2", "alter table v rename to s", "create view s as select 1 as c", "create force view s as select 1 as c",

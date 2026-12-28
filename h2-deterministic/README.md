@@ -57,6 +57,7 @@ See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do). `DROP S
 of other schemas that need something of the schema before it removes anything. A domain that is named in a `CAST`, and what the
 default or the check of a domain names, can't be dropped. The synonyms of a schema go with it. The columns of a table with
 synonyms can be changed, by the name of the table and not by a synonym, and no table or view takes the name of a synonym.
+A view knows each table that its text names, also in the queries inside of it, and is compiled again when one of them changes.
 
 ## Related Modules
 

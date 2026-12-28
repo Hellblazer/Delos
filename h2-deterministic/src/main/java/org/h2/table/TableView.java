@@ -8,6 +8,7 @@ package org.h2.table;
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 import org.h2.api.ErrorCode;
@@ -48,6 +49,8 @@ public final class TableView extends QueryExpressionTable {
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
     private int plans;
     private long planning;
+    /** Delos: the tables and views that its text names */
+    private LinkedHashSet<Table> read = new LinkedHashSet<>();
     /** Delos: the version of the schema that these three are of */
     private long measured = -1;
     /** Delos: its query is being compiled, and was asked for again meanwhile */
@@ -162,6 +165,7 @@ public final class TableView extends QueryExpressionTable {
             height = parser.getHeight();
             plans = parser.getPlans();
             planning = parser.getPlanning();
+            read = parser.getRead();
             measured = database.getModificationMetaId();
         } finally {
             session.setParsingCreateView(false);
@@ -227,7 +231,10 @@ public final class TableView extends QueryExpressionTable {
                     index = new QueryExpressionIndex(this, plan, null, allowRecursive);
                 }
             }
-            tables = new ArrayList<>(compiledQuery.getTables());
+            // Delos: H2 takes those of the query alone, and not those of the queries inside of it. When one of these changed,
+            // the view kept its old columns until the database was opened again
+            read.addAll(compiledQuery.getTables());
+            tables = new ArrayList<>(read);
             cols = initColumns(session, columnTemplates, compiledQuery, false);
             createException = null;
             viewQuery = compiledQuery;
