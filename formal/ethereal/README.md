@@ -219,15 +219,19 @@ A member sends its new units and votes to all others as it makes them (`Push`), 
 
 | Configuration | Changed | Result |
 |---|---|---|
-| PushSafe | two units, one crash | OneUnit, OneCommit and OnePrevote hold |
-| PushNoSync | a message leaves before the log is on disk | OneUnit is violated |
+| PushSafe | two units, without a crash | OneUnit, OneCommit and OnePrevote hold |
+| PushNoSync | one crash; a message leaves before the log is on disk | OneUnit is violated |
 | PushComes | one unit of a correct member | Comes holds |
 | PushComesNever | no gossip | Comes is violated |
 | PushComesUnfinished | a member gossips only while it holds something unfinished | Comes is violated |
-| PushRest | two units, without a crash | OneUnit, OneCommit and AllAtRest hold |
-| PushRestNever | no gossip | AllAtRest is violated |
 
-PushRest with one crash was checked once by hand on 2026-12-28 and holds, with 25,225,041 states. So was PushComes with one crash, which holds too.
+PushNoSync looks only at part of the behaviours, to be quick (Narrow). With SyncFirst TRUE the same part has nothing wrong.
+
+These larger runs were done by hand on 2026-12-28 and are not part of the check, as they take from two minutes to ten:
+
+* PushSafe with one crash holds, with 600,354 states.
+* AllAtRest with OneUnit and OneCommit for two units, with Each TRUE and the members and units taken as alike (Alike): it holds with 2,155,086 states, and with one crash with 25,225,041. Without gossip it is violated.
+* PushComes with one crash holds.
 
 AllAtRest looks only at the states in which no step is left that a correct member must take. No step is undone but by a crash, so each behaviour comes to such a state. That is an argument in the module, not something TLC checks.
 

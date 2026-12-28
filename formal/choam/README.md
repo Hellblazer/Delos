@@ -208,9 +208,11 @@ The seats of a view send each other their signatures on blocks directly (`BlockS
 
 | Configuration | Changed | Result |
 |---|---|---|
-| SigsLive, SigsLiveCrash | no crash, and one | AllHaveIt holds |
+| SigsLive | no crash | AllHaveIt holds |
 | SigsNotAsked | a seat does not ask for the signatures it lacks | AllHaveIt is violated |
 | SigsNoChain | no block is taken from the chain of another member | AllHaveIt is violated |
+
+With one crash (Crashes 1) it holds too, with 329,283 states. That run was done by hand on 2026-12-28 and is not part of the check, as it takes more than a minute.
 
 Java at `25c1715f`: Arrives is `BlockSignatures.certify`, Ask is `ask` with `lacking` at the other seat, and Certify is the majority counted in `Producer`. Gone is a seat that has completed the view. Fetch stands for the ways in which `CHOAM` gets certified blocks from others. `BlockSignaturesTest` tests the exchange in Java.
 

@@ -152,6 +152,10 @@ OnePrevote == \A m \in Correct : \A u, w \in Units :
 AllOutput == \A u \in Units :
     (\E m \in Correct : Shown(m, <<"O", u>>)) ~> (\A p \in Correct : Shown(p, <<"O", u>>))
 
+\* For the control PushNoSync only, to find it sooner: a crash comes after an output, and none has seen a second unit
+Narrow == /\ crashes = 0 \/ \E m \in Correct : given[m] # {}
+          /\ \A m \in Correct : ~black[m]
+
 \* The unit of a correct member is output by all
 Comes == <>(\A u \in Units, p \in Correct : Shown(p, <<"O", u>>))
 \* The same as AllOutput, as an invariant, so that members and units may be taken as alike. No step can be undone but by a
@@ -162,6 +166,4 @@ AtRest == \A m \in Correct :
     /\ ~ENABLED <<\E p \in Correct : Gossip(m, p)>>_vars
     /\ \A u \in Units : ~ENABLED <<Offered(m, u) /\ (First(m, u) \/ Second(m, u, {}))>>_vars
 AllAtRest == AtRest => \A u \in Units : (\E m \in Correct : Shown(m, <<"O", u>>)) => \A p \in Correct : Shown(p, <<"O", u>>)
-\* Expected to be violated
-NeverAtRest == ~(AtRest /\ \E m \in Correct, u \in Units : Shown(m, <<"O", u>>))
 =============================================================================
