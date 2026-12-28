@@ -17,6 +17,7 @@ import java.util.function.IntConsumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * @author hal.hildebrand
@@ -31,8 +32,12 @@ public class HaltWatchTest {
         verify(ethereal).whenHalted(action.capture());
         assertEquals(OptionalInt.empty(), watch.halted());
 
+        when(ethereal.isHalted()).thenReturn(true);
         action.getValue().accept(3);
 
         assertEquals(OptionalInt.of(3), watch.halted());
+
+        when(ethereal.isHalted()).thenReturn(false); // it got past it after all
+        assertEquals(OptionalInt.empty(), watch.halted());
     }
 }

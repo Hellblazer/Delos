@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -711,6 +712,144 @@ public class CheckpointRestoreTest {
         }
     }
 
+    /** That connection is one of the database's own. It closes with it */
+    @Test
+    public void aTriggerThatClosesItsConnectionClosesNoOther() throws Exception {
+        checkpointsAreEqual(List.of("create table told(names varchar)", "create table t(id int primary key)",
+                                    "create trigger g after insert on t for each row call '%s'".formatted(
+                                    ClosesItsConnection.class.getName()), "alter table t rename to u",
+                                    "insert into u values (1)"), List.of("insert into u values (2)"));
+    }
+
+    /** A trigger is told the names of its table and schema once, when it is made, and those can change after it */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table s.t rename to s.u", "alter table s.t add column c int",
+                             "alter table s.t alter column n varchar", "alter table s.t drop column n",
+                             "alter table s.t alter column n rename to m", "alter schema s rename to z" })
+    public void aTriggerIsToldTheNamesOfItsTable(String change) throws Exception {
+        var into = change.contains("rename to s.u") ? "s.u" : change.contains("rename to z") ? "z.t" : "s.t";
+        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)",
+                                    "create table s.t(id int primary key, n int)",
+                                    "create trigger s.g after insert on s.t for each row call '%s'".formatted(
+                                    SaysNames.class.getName()), "insert into s.t(id) values (1)", change),
+                            List.of("insert into %s(id) values (2)".formatted(into)));
+    }
+
+    /** Its object is made anew after a change of names, at the next call. The drop can come before that */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = { "alter table s.t rename to s.u; drop trigger s.g",
+                                          "alter table s.t rename to s.u; drop table s.u",
+                                          "alter table s.t add column c int; drop trigger s.g",
+                                          "alter schema s rename to z; drop trigger z.g",
+                                          "alter schema s rename to z; drop schema z cascade" })
+    public void aTriggerIsToldOfItsDrop(String change, String drop) throws Exception {
+        isToldOfTheDrop(SaysDropped.class, change, drop);
+    }
+
+    /** The new object cannot be made any more then */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = { "alter table s.t rename to s.u; drop table s.u",
+                                          "alter table s.t rename to s.u; drop trigger s.g",
+                                          "alter table s.t add column c int; drop schema s cascade" })
+    public void aTriggerThatReadsAtItsStartIsToldOfItsDrop(String change, String drop) throws Exception {
+        isToldOfTheDrop(ReadsAtTheStart.class, change, "drop table read", drop);
+    }
+
+    /** Whoever drops it holds the lock that its init waits for */
+    @Test
+    public void aTriggerThatCreatesATableAtItsStartIsToldOfItsDrop() throws Exception {
+        isToldOfTheDrop(CreatesAtTheStart.class, "alter table s.t rename to s.u", "drop trigger s.g");
+    }
+
+    private void isToldOfTheDrop(Class<?> trigger, String change, String... drop) throws Exception {
+        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)", "create table read(id int)",
+                                    "create table s.t(id int primary key, n int)",
+                                    "create trigger s.g after insert on s.t for each row call '%s'".formatted(
+                                    trigger.getName()), change), List.of(drop));
+    }
+
+    public static class SaysDropped implements org.h2.api.Trigger {
+        private java.sql.Connection connection;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            this.connection = connection;
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) {
+        }
+
+        @Override
+        public void remove() throws SQLException {
+            try (var insert = connection.createStatement()) {
+                insert.execute("insert into told values ('dropped')");
+            }
+        }
+    }
+
+    public static class ReadsAtTheStart extends SaysDropped {
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            try (var query = connection.createStatement()) {
+                query.executeQuery("select count(*) from read");
+            }
+        }
+    }
+
+    public static class CreatesAtTheStart extends SaysDropped {
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            try (var create = connection.createStatement()) {
+                create.execute("create table if not exists read(id int)");
+            }
+        }
+    }
+
+    public static class ClosesItsConnection extends SaysNames {
+        private java.sql.Connection connection;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            this.connection = connection;
+        }
+
+        @Override
+        public void close() throws SQLException {
+            connection.close();
+        }
+    }
+
+    public static class SaysNames implements org.h2.api.Trigger {
+        private String names;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            names = "%s %s %s %s %s".formatted(schema, trigger, table, before, type);
+            try (var columns = connection.getMetaData().getColumns(null, schema, table, "%")) {
+                while (columns.next()) {
+                    names += " " + columns.getString("COLUMN_NAME");
+                }
+            }
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
+            try (var insert = connection.prepareStatement("insert into told values (?)")) {
+                insert.setString(1, names);
+                insert.execute();
+            }
+        }
+    }
+
     /**
      * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
      * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
@@ -815,10 +954,10 @@ public class CheckpointRestoreTest {
         try {
             for (var state : List.of(inMemory, onDisk)) {
                 state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
-                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignorecase true");
+                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignore_catalogs true");
             }
             same(inMemory, onDisk, 1, "with other settings");
-            assertTrue(script(onDisk, 1).contains("SET IGNORECASE"), "a setting that is part of the state is left out");
+            assertTrue(script(onDisk, 1).contains("SET IGNORE_CATALOGS"), "a setting that is part of the state is left out");
         } finally {
             onDisk.close();
         }

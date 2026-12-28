@@ -26,6 +26,8 @@ import java.lang.annotation.Target;
  *       only the first method discovered by reflection (order is non-deterministic and JVM-dependent).
  *       Applications should enforce this constraint during development and testing.
  *   <li>Exit actions must NOT call push() or pop() - this causes pending transitions to elide (be skipped)
+ *   <li>Exit actions must NOT fire a transition of their own state machine, which is on its way to another state. This
+ *       throws an IllegalStateException
  *   <li>Exit action exceptions propagate to the transition caller
  * </ul>
  *

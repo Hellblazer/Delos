@@ -56,4 +56,15 @@ public class BatchVerifierTest {
             assertArrayEquals(expected, verifier.batchVerify(messages, signatures, keys));
         }
     }
+
+    /** Also when it is the only one */
+    @Test
+    public void aResultIsAtTheIndexItWasAddedWith() throws Exception {
+        var key = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var message = new byte[] { 1 };
+        var context = new BatchVerificationContext();
+        context.add(3, message, sign(key, message), key.getPublic());
+
+        assertArrayEquals(new boolean[] { false, false, false, true }, context.verify());
+    }
 }

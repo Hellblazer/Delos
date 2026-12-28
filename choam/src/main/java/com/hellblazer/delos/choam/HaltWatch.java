@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 
 /**
- * Records that a member's Ethereal has halted, see {@link Ethereal#whenHalted}. It only records it: what the record is used
- * for is the owner's affair, and the next view's consensus has a record of its own.
+ * Records where a member's Ethereal has halted, see {@link Ethereal#whenHalted}. It only records it: what the record is
+ * used for is the owner's affair, and the next view's consensus has a record of its own.
  *
  * @author hal.hildebrand
  */
@@ -25,14 +25,16 @@ final class HaltWatch implements IntConsumer {
 
     private static final Logger        log   = LoggerFactory.getLogger(HaltWatch.class);
     private final        AtomicInteger epoch = new AtomicInteger(-1);
+    private final        Ethereal      ethereal;
     private final        String        label;
 
-    private HaltWatch(String label) {
+    private HaltWatch(Ethereal ethereal, String label) {
+        this.ethereal = ethereal;
         this.label = label;
     }
 
     static HaltWatch of(Ethereal ethereal, String label) {
-        var watch = new HaltWatch(label);
+        var watch = new HaltWatch(ethereal, label);
         ethereal.whenHalted(watch);
         return watch;
     }
@@ -40,12 +42,12 @@ final class HaltWatch implements IntConsumer {
     @Override
     public void accept(int halted) {
         epoch.set(halted);
-        log.error("Consensus halted at epoch: {}, this member gets no further preblock of it on: {}", halted, label);
+        log.error("Consensus halted at epoch: {}, this member gets no further preblock unless it still orders that epoch, on: {}", halted, label);
     }
 
-    /** The epoch this member did not get past, if it has halted */
+    /** The epoch this member does not get past, if it has halted. None again if it got past it after all */
     OptionalInt halted() {
         var at = epoch.get();
-        return at < 0 ? OptionalInt.empty() : OptionalInt.of(at);
+        return at < 0 || !ethereal.isHalted() ? OptionalInt.empty() : OptionalInt.of(at);
     }
 }

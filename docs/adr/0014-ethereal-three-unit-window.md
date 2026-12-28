@@ -4,7 +4,7 @@
 
 Implemented; provisionally accepted by the owner on 2026-12-25, review to come.
 
-The owner decided the epoch rules in the Decision section on 2026-12-24: opening the next epoch on f+1 members' dealings, keeping an epoch live after a member has finished it, and what a halted member does. The owner asked for the three-height window to be built. The records do not show a separate acceptance of its final form.
+The owner decided the epoch rules in the Decision section on 2026-12-24: opening the next epoch on f+1 members' dealings, keeping an epoch live after a member has finished it, and what a halted member does. On 2026-12-28 the owner decided that a member which was told that it is too far behind, and has caught up, takes transactions again before the view changes. The owner asked for the three-height window to be built. The records do not show a separate acceptance of its final form.
 
 ## Context
 
@@ -42,7 +42,7 @@ A member which hears a peer name a later epoch asks for the next epoch with noth
 
 ### Epochs kept live
 
-A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, CHOAM sets 30, and it is to be the same for all members.
+A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, CHOAM sets 50, and it is to be the same for all members.
 
 So a member that lags by fewer epochs than that can get all it lacks from the others, and catches up. In its gossip a member names the two newest epochs and the first it has not wholly ordered (`Ethereal.isNamed`), so a message does not grow with the epochs held. It answers for any epoch it holds.
 
@@ -82,9 +82,9 @@ An epoch closes before all of its preblocks were ordered here (`EpochOrder.close
 
 Or more than f members' first units of an epoch arrive which is `epochsHeld` or more after the first that is not wholly ordered here (`Ethereal.countFarDealers`). One of those members is honest, and has dropped the epoch this member lacks. Another may still hold it, so the member goes on asking for it until it drops the epoch itself.
 
-On halting, `Ethereal` calls the action set by `whenHalted`, once, with the epoch the member does not get past. The member then:
+On halting, `Ethereal` calls the action set by `whenHalted`, once for an epoch, with the epoch the member does not get past. While `Ethereal.isHalted` says so the member:
 
-logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on;
+logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on. Once it has ordered that epoch it has not halted any more, and takes transactions again;
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
@@ -111,7 +111,7 @@ A change must keep these true.
 3. At most `epochsHeld` epochs are held: the current one and those just before it.
 4. A member opens `e+1` only by its own first unit after finishing `e`, or by more than f verified first units of `e+1` from distinct, non-blacklisted creators.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
-6. A halted member signals once. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
+6. A halted member signals once for an epoch. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
 
@@ -129,7 +129,7 @@ Invariant 4: `EpochDealingsTest.fMembersDealingsOpenNothingAndOneMoreOpensTheEpo
 
 Invariant 5: `EpochOrderTest.roundsOfTheNextEpochAreHeldUntilTheLastOfThisOne`, `anEpochClosedUnfinishedStopsAllThatFollows`.
 
-Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne`, and the choam test `HaltedMemberTest`, which shows the refusal and its end at a view change.
+Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne`, `EpochKeptLiveTest.aMemberToldTooEarlyThatItHaltedGoesOn`, and the choam test `HaltedMemberTest`, which shows the refusal and its end at a view change.
 
 Invariant 7: `EpochLeftRoundTest.oneMemberAloneMovesItNoFurtherThanOnePastTheOthers`, `followsTheOthersOnceItMakesNoMore`.
 
@@ -183,7 +183,7 @@ The value 3 follows the `Extender`, which decides a round at the earliest three 
 
 Time-based drop of waiting units after five seconds. Removed on the owner's decision, following Aleph. In every measured run zero units were dropped by time. The time limit is no longer enforced, and `unitTimeoutMillis` is deprecated and has no effect.
 
-Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
+Halting options. The owner chose: stop and log, and refuse new transactions until the view changes. Since 2026-12-28 this holds for a member that lacks an epoch for good. One that was told so by others, and orders the epoch after all, takes transactions again from then on. Rejected: stop and log only, which leaves clients with no signal; carry on with a gap, which the harness showed as holes in the output; keep an epoch until all members finish it, which needs every member's progress.
 
 A halted member that goes on making units. Replaced on the owner's decision of 2026-12-27 by the rule under "Making units of the next epoch". Stopping only the members which have halted already was not enough: a second member could still halt in the epoch that the first had helped to end.
 

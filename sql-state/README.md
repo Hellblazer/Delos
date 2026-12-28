@@ -184,6 +184,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- `SET IGNORECASE`, which would change the type of the `VARCHAR` columns there are on a member that restores a checkpoint.
+  Use the type `VARCHAR_IGNORECASE`
 - `ALTER TABLE ... SET REFERENTIAL_INTEGRITY`, which the database does not write down, so a member that restores a checkpoint
   would not have it. `SET REFERENTIAL_INTEGRITY` is for all tables, and can be used
 - a query in a default, `ON UPDATE`, generated value or check. After a table or view that it reads was renamed or replaced,
@@ -257,7 +259,7 @@ or reaches what is outside of the database and not the same on all members:
   `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, and `ESTIMATED_ENVELOPE`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
 - `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
-  `IGNORECASE`, `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,
+  `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,
   `SCHEMA_SEARCH_PATH`, `TIME ZONE`, `TRUNCATE_LARGE_LENGTH` and `VARIABLE_BINARY`. The others are of the process, its time
   or its memory
 - regular expressions: `REGEXP`, `~` and `!~`, `REGEXP_LIKE`, `REGEXP_REPLACE` and
@@ -300,6 +302,10 @@ functions. This results in deterministic SQL execution across the system.
 Likewise, it's important in the Java stored procedures, functions and triggers to be deterministically executed. This is
 not
 enforced at the moment.
+
+The `init` of a trigger can run at other times on other members: when the trigger is made, when a member restores a
+checkpoint or opens its database, and at the next use after its table, a column of it or its schema was given another
+name. So it should only keep what it is told, and leave the reading and writing of tables to `fire`.
 
 ## Checkpointing and Bootstrapping
 

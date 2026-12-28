@@ -14,6 +14,7 @@ import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
+import com.hellblazer.delos.choam.support.SubmittedTransaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
@@ -122,7 +123,8 @@ abstract class Administration implements Committee {
     }
 
     @Override
-    public SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
+    public SubmitResult submitTxn(SubmittedTransaction submitted) {
+        final var transaction = submitted.transaction();
         if (!choam.controlState().isStarted()) {
             log.trace("Failed submitting txn: {} no servers available in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), viewId, choam.params().member().getId());
@@ -148,21 +150,23 @@ abstract class Administration implements Committee {
             var result = link.submit(transaction);
             switch (result.getResult()) {
             case NO_COMMITTEE, INACTIVE -> servers.avoid(target);
-            case INVALID_SUBMIT, ERROR_SUBMITTING, INVALID_RESULT, UNRECOGNIZED -> refusedBy.add(target.getId());
+            case INVALID_SUBMIT, ERROR_SUBMITTING, INVALID_RESULT, UNRECOGNIZED -> submitted.refusedBy().add(target.getId());
             default -> {
             }
             }
             return result;
         } catch (StatusRuntimeException e) {
+            submitted.answerLost().set(true); // the member may have taken it all the same
             servers.avoid(target);
             log.trace("Failed submitting txn: {} status:{} to: {} in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), e.getStatus(), target.getId(), viewId,
                       choam.params().member().getId());
             return SubmitResult.newBuilder()
-                               .setResult(SubmitResult.Result.UNAVAILABLE) // the member may have taken it all the same
+                               .setResult(SubmitResult.Result.UNAVAILABLE)
                                .setErrorMsg(e.getStatus().toString())
                                .build();
         } catch (Throwable e) {
+            submitted.answerLost().set(true);
             servers.avoid(target);
             log.debug("Failed submitting txn: {} to: {} in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), target.getId(), viewId,

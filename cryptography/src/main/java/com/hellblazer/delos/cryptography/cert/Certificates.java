@@ -94,9 +94,8 @@ public class Certificates {
         }
     }
 
+    /** Positive, and no more than 20 bytes: RFC 5280, 4.1.2.2 */
     private static BigInteger serialNumber() {
-        byte[] sn = new byte[64];
-        Entropy.nextSecureBytes(sn);
-        return new BigInteger(sn);
+        return Entropy.applySecure(entropy -> new BigInteger(159, entropy).setBit(158));
     }
 }

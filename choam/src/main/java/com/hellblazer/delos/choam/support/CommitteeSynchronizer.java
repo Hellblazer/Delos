@@ -13,7 +13,6 @@ import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.Assemble;
 import com.hellblazer.delos.choam.proto.SubmitResult;
-import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
@@ -21,7 +20,6 @@ import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -96,9 +94,9 @@ public class CommitteeSynchronizer implements Committee {
     }
 
     @Override
-    public SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
-        return client == null ? Committee.super.submitTxn(transaction, refusedBy)
-                              : client.get().submitTxn(transaction, refusedBy);
+    public SubmitResult submitTxn(SubmittedTransaction submitted) {
+        return client == null ? Committee.super.submitTxn(submitted)
+                              : client.get().submitTxn(submitted);
     }
 
     @Override

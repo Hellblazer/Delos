@@ -128,6 +128,9 @@ public abstract class Table extends SchemaObject {
                 constraint.rebuild();
             }
         }
+        if (triggers != null) {
+            triggers.forEach(TriggerObject::initAgain); // Delos
+        }
     }
 
     public boolean isView() {
@@ -461,7 +464,7 @@ public abstract class Table extends SchemaObject {
         if (sequences != null) {
             children.addAll(sequences);
         }
-        children.addAll(dependentViews);
+        children.addAll(getDependentViews());
         if (synonyms != null) {
             children.addAll(synonyms);
         }
@@ -517,6 +520,9 @@ public abstract class Table extends SchemaObject {
         columnMap.remove(column.getName());
         column.rename(newName);
         columnMap.put(newName, column);
+        if (triggers != null) {
+            triggers.forEach(TriggerObject::initAgain); // Delos: it may have read the names of the columns
+        }
     }
 
     /**
@@ -578,8 +584,20 @@ public abstract class Table extends SchemaObject {
         }
     }
 
+    /**
+     * Delos: in the order a script has. H2 has the order they came to the table in, which another database does not have that
+     * was restored from a script or in which the table was changed. The first view that a change would break is in the
+     * answer of a transaction, and the work until then counts.
+     */
     public CopyOnWriteArrayList<TableView> getDependentViews() {
-        return dependentViews;
+        if (dependentViews.size() < 2) {
+            return dependentViews;
+        }
+        ArrayList<Table> views = new ArrayList<>(dependentViews);
+        ViewOrder.sort(views);
+        CopyOnWriteArrayList<TableView> sorted = new CopyOnWriteArrayList<>();
+        views.forEach(view -> sorted.addIfAbsent((TableView) view));
+        return sorted;
     }
 
     public CopyOnWriteArrayList<MaterializedView> getDependentMaterializedViews() {
@@ -589,8 +607,11 @@ public abstract class Table extends SchemaObject {
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
         while (!dependentViews.isEmpty()) {
-            TableView view = dependentViews.remove(0);
-            database.removeSchemaObject(session, view);
+            for (TableView view : getDependentViews()) { // put in order once, not for each
+                if (dependentViews.remove(view)) { // else it went with another
+                    database.removeSchemaObject(session, view);
+                }
+            }
         }
         while (synonyms != null && !synonyms.isEmpty()) {
             TableSynonym synonym = synonyms.remove(0);

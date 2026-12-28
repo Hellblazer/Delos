@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.List;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -41,8 +42,10 @@ public class BatchingQueueTest {
         assertFalse(q.offer("EventToFail"), "Offer not failing when queue is full");
         assertNotNull(q.take(Duration.ofMillis(100)), "No batch available.");
         assertNotNull(q.take(Duration.ofMillis(100)), "No batch available.");
-        assertFalse(q.offer("EventToGoThrough"), "Offer succeeding after total met");
-        assertNull(q.take(Duration.ofMillis(100)), "No batch available.");
+        assertTrue(q.offer("Next"), "Refused with an empty queue");
+        assertNull(q.take(Duration.ofMillis(100)), "More taken than in a period");
+        q.renew();
+        assertEquals(List.of("Next"), q.take(Duration.ofMillis(100)));
 
     }
 

@@ -161,7 +161,7 @@ public class Digest implements Comparable<Digest> {
             return 0;
         }
         if (hash.length != id.hash.length) {
-            return -1;
+            return Integer.compare(hash.length, id.hash.length);
         }
         for (int i = 0; i < hash.length; i++) {
             int compare = Long.compareUnsigned(hash[i], id.hash[i]);
@@ -169,7 +169,8 @@ public class Digest implements Comparable<Digest> {
                 return compare;
             }
         }
-        return 0;
+        // Last, as the place on a ring of what is looked up may not depend on its algorithm
+        return Byte.compare(algorithm.digestCode(), id.algorithm.digestCode());
     }
 
     /**
@@ -255,12 +256,7 @@ public class Digest implements Comparable<Digest> {
         for (long l : hash) {
             if (l != 0) {
                 int proposed = (int) (BUZ.buzhash(l) % Hash.MERSENNE_31);
-                if (proposed == 0) {
-                    hashCode = 31;
-                } else {
-                    hashCode = proposed;
-                }
-                return proposed;
+                return hashCode = proposed == 0 ? 31 : proposed;
             }
         }
         return hashCode = 31;

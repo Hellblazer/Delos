@@ -40,6 +40,7 @@ import org.h2.schema.TriggerObject;
 import org.h2.table.Column;
 import org.h2.table.Table;
 import org.h2.table.TableBase;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableView;
 import org.h2.util.HasSQL;
 import org.h2.util.Utils;
@@ -119,7 +120,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     @Override
     public long update() {
         Table table = getSchema().resolveTableOrView(session, tableName);
-        if (table == null) {
+        // Delos: H2 takes a synonym here, though not to rename the table or to add a constraint. The copy of the table would be
+        // in the schema of the synonym
+        if (table == null || getSchema().findTableOrView(session, tableName) == null) {
             if (ifTableExists) {
                 return 0;
             }
@@ -330,6 +333,14 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                     removeSequence(table, sequence);
                 }
                 db.updateMeta(session, table);
+                // Delos: else a view keeps the old type until the database is opened again
+                table.setModified();
+                Work work = Work.completing();
+                try {
+                    compileAgain(new ArrayList<>(table.getDependentViews()));
+                } finally {
+                    Work.completed(work);
+                }
             } else {
                 oldColumn.setSequence(null, false);
                 oldColumn.setDefaultExpression(session, null);
@@ -530,6 +541,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         for (TableView view : dependentViews) {
             table.removeDependentView(view);
         }
+        moveSynonyms(synonymsOf(table), newTable); // else they go with the old table
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         table.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS).append(" IGNORE");
         execute(builder.toString());
@@ -557,7 +569,11 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 db.renameSchemaObject(session, so, name);
             }
         }
-        for (TableView view : dependentViews) {
+        compileAgain(dependentViews);
+    }
+
+    private void compileAgain(ArrayList<TableView> views) {
+        for (TableView view : views) {
             String sql = view.getCreateSQL(true, true);
             execute(sql);
         }
@@ -799,6 +815,22 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             } finally {
                 db.renameSchemaObject(session, sourceTable, sourceTableName);
             }
+        }
+    }
+
+    private static ArrayList<TableSynonym> synonymsOf(Table table) {
+        ArrayList<TableSynonym> synonyms = new ArrayList<>();
+        for (DbObject child : table.getChildren()) {
+            if (child instanceof TableSynonym) {
+                synonyms.add((TableSynonym) child);
+            }
+        }
+        return synonyms;
+    }
+
+    private static void moveSynonyms(ArrayList<TableSynonym> synonyms, Table table) {
+        for (TableSynonym synonym : synonyms) {
+            synonym.pointTo(table);
         }
     }
 

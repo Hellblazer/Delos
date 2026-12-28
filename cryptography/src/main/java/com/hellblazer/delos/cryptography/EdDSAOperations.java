@@ -7,9 +7,6 @@
  */
 package com.hellblazer.delos.cryptography;
 
-import com.codevasp.lazysodium.LazySodium;
-import com.codevasp.lazysodium.LazySodiumJava;
-import com.codevasp.lazysodium.SodiumJava;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
@@ -23,7 +20,6 @@ import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
 import org.bouncycastle.crypto.params.Ed448PrivateKeyParameters;
 import org.bouncycastle.crypto.params.Ed448PublicKeyParameters;
-import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.bouncycastle.crypto.signers.Ed448Signer;
 import org.bouncycastle.math.ec.rfc7748.X25519;
@@ -293,36 +289,6 @@ public class EdDSAOperations {
         return pA.y;
     }
 
-    public static PublicKey ed25519ToX25519(PublicKey ed25519PublicKey)
-    throws NoSuchAlgorithmException, NoSuchProviderException, InvalidKeySpecException {
-        byte[] x25519PublicKeyBytes = new byte[32];
-        LazySodium lazySodium = new LazySodiumJava(new SodiumJava());
-        byte[] ed25519PublicKeyBytes = new byte[32];
-        System.arraycopy(ed25519PublicKey.getEncoded(), 12, ed25519PublicKeyBytes, 0, 32);
-        boolean conversion_success = lazySodium.convertPublicKeyEd25519ToCurve25519(x25519PublicKeyBytes,
-                                                                                    ed25519PublicKeyBytes);
-        if (!conversion_success) {
-            System.out.println("Conversion failed!");
-            System.exit(1);
-        }
-
-        byte[] x509Header = new byte[] { 0x30, 0x2a, // SEQUENCE, length 42
-                                         0x30, 0x05, // SEQUENCE, length 5
-                                         0x06, 0x03, 0x2b, 0x65, 0x6e, // OID for X25519
-                                         0x03, 0x21, 0x00 // BIT STRING, length 33
-        };
-        // Combine the header and the key bytes
-        byte[] x509EncodedKey = new byte[x509Header.length + x25519PublicKeyBytes.length];
-        System.arraycopy(x509Header, 0, x509EncodedKey, 0, x509Header.length);
-        System.arraycopy(x25519PublicKeyBytes, 0, x509EncodedKey, x509Header.length, x25519PublicKeyBytes.length);
-
-        X509EncodedKeySpec keySpec = new X509EncodedKeySpec(x509EncodedKey);
-        KeyFactory keyFactory = KeyFactory.getInstance("X25519");
-        PublicKey x25519PublicKey = keyFactory.generatePublic(keySpec);
-
-        return x25519PublicKey;
-    }
-
     public static byte[] toX25519PublicKey(byte[] ed25519PublicKey) {
         int[] one = new int[X25519Field.SIZE];
         X25519Field.one(one);
@@ -423,14 +389,6 @@ public class EdDSAOperations {
         var tmp = arr[i];
         arr[i] = arr[j];
         arr[j] = tmp;
-    }
-
-    public static X25519PrivateKeyParameters ToX25519PrivateKey(Ed25519PrivateKeyParameters key) {
-        byte[] data = key.getEncoded();
-        data[0] &= 248;
-        data[31] &= 127;
-        data[31] |= 64;
-        return new X25519PrivateKeyParameters(data);
     }
 
     public byte[] encode(PublicKey publicKey) {

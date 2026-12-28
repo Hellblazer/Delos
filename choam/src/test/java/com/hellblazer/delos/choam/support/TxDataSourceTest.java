@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
 import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -24,13 +25,71 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author hal.hildebrand
  */
 public class TxDataSourceTest {
+
+    /** Near its end an epoch has no unit left for a transaction. One that comes then waits for the next epoch */
+    @Test
+    public void aTransactionAfterTheLastUnitIsAReasonToGoOnToTheNextEpoch() throws Exception {
+        var ds = new TxDataSource(mock(Member.class), 2, null, 1024, Duration.ofMillis(1), 100);
+        var told = new AtomicInteger();
+        ds.whenFilled(told::incrementAndGet);
+        ds.getData();
+        ds.getData();
+        assertFalse(ds.hasData());
+
+        var txn = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build();
+        assertTrue(ds.offer(txn), "refused, though the next epoch can carry it");
+        assertEquals(1, told.get());
+        assertTrue(ds.hasData());
+        assertEquals(List.of(), take(ds), "in a unit too many");
+        assertTrue(ds.hasData());
+
+        ds.reset();
+        assertEquals(List.of("one"), take(ds));
+        assertFalse(ds.hasData());
+    }
+
+    /** What a member that rests goes by: whether there is something to say, and that it is told when there is */
+    @Test
+    public void tellsWhenThereIsSomethingToSay() {
+        var busy = new AtomicBoolean();
+        var ds = new TxDataSource(mock(Member.class), 100, null, 1024,
+                                  Duration.ofSeconds(10), 100, busy::get);
+        var told = new AtomicInteger();
+        ds.whenFilled(() -> {
+            assertTrue(ds.hasData(), "told before there is anything");
+            told.incrementAndGet();
+        });
+        assertFalse(ds.hasData());
+        // nothing is waited for, as what comes after this has another unit made
+        assertTimeout(Duration.ofSeconds(5), () -> assertTrue(ds.getData().isEmpty(), "data that says nothing"));
+
+        var txn = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build();
+        assertTrue(ds.offer(txn));
+        ds.getData();
+        assertFalse(ds.hasData());
+        assertTrue(ds.offer(Validate.newBuilder().setHash(DigestAlgorithm.DEFAULT.getLast().toDigeste()).build()));
+        ds.getData();
+        assertTrue(ds.offer(Assemblies.getDefaultInstance()));
+        ds.getData();
+        ds.offerAgain(List.of(txn));
+        assertEquals(4, told.get());
+
+        // they are not taken any more, so they are no reason to go on
+        ds.drain();
+        assertFalse(ds.hasData());
+        busy.set(true);
+        assertTrue(ds.hasData());
+    }
 
     @Test
     public void func() throws Exception {
@@ -53,7 +112,7 @@ public class TxDataSourceTest {
         assertNotNull(data);
         assertEquals(1012, data.size());
 
-        assertFalse(ds.offer(tx));
+        assertTrue(ds.offer(tx), "there is room for what comes in place of the batch taken");
 
         data = ds.getData();
         assertNotNull(data);
@@ -81,11 +140,15 @@ public class TxDataSourceTest {
             assertEquals(1012, data.size());
         }
 
-        assertEquals(0, ds.getRemainingTransactions());
+        assertEquals(1, ds.getRemainingTransactions());
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(0, data.size());
+        assertEquals(0, data.size(), "the epoch's units have all been made");
+
+        ds.reset();
+        assertEquals(1, take(ds).size());
+        assertEquals(0, ds.getRemainingTransactions());
     }
 
     /** Small transactions, whose tags and lengths add up. The other members refuse a unit over the limit */
@@ -195,10 +258,8 @@ public class TxDataSourceTest {
         assertEquals(List.of("a"), take(ds));
         assertTrue(ds.offer(tx("b")));
         assertEquals(List.of("b"), take(ds));
-        assertFalse(ds.offer(tx("refused")), "the epoch's two units are taken");
-
-        ds.reset();
-        assertTrue(ds.offer(tx("c")));
+        assertTrue(ds.offer(tx("c")), "there is room in the queue");
+        assertEquals(List.of(), take(ds), "the epoch's two units are taken");
         ds.reset();
 
         // c was carried over, and the queue still holds two batches of two, c included
@@ -209,6 +270,30 @@ public class TxDataSourceTest {
         assertEquals(List.of("c", "d"), take(ds));
         assertEquals(List.of("e", "f"), take(ds));
         assertEquals(List.of(), take(ds));
+    }
+
+    /** Nothing accepted then may wait for an epoch that carries none: its submitter would be told it was published */
+    @Test
+    public void theLastEpochTakesOnlyWhatItsOwnUnitsHaveRoomFor() throws Exception {
+        var ds = dataSource(3, 2);
+        assertTrue(ds.offer(tx("a")));
+        assertEquals(List.of("a"), take(ds));
+        ds.lastEpoch();
+        for (var name : List.of("b", "c", "d", "e")) {
+            assertTrue(ds.offer(tx(name)), name);
+        }
+        assertFalse(ds.offer(tx("refused")), "two units of two are left");
+        assertEquals(List.of("b", "c"), take(ds));
+        assertEquals(List.of("d", "e"), take(ds));
+        assertFalse(ds.offer(tx("refused")), "no unit is left");
+        assertTrue(ds.hasData(), "rests, though a transaction waits for the next committee");
+
+        // it was not the last after all: the next committee is not chosen yet
+        ds.reset();
+        assertEquals(List.of(), take(ds));
+        assertEquals(List.of(), take(ds));
+        assertEquals(List.of(), take(ds));
+        assertTrue(ds.offer(tx("f")), "refused, though there is another epoch");
     }
 
     private static TxDataSource dataSource(int maxElements, int maxBatchCount) throws Exception {

@@ -8,6 +8,8 @@
 package com.hellblazer.delos.cryptography;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.crypto.KeyAgreement;
 import java.security.SecureRandom;
@@ -31,6 +33,14 @@ public class XTest {
         var decodedPublic = algorithm.publicKey(encodedPublic);
         assertNotNull(decodedPublic);
         assertEquals(pair.getPublic(), decodedPublic);
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncryptionAlgorithm.class)
+    public void theAlgorithmOfAKeyIsFound(EncryptionAlgorithm algorithm) {
+        var pair = algorithm.generateKeyPair();
+        assertEquals(algorithm, EncryptionAlgorithm.lookup(pair.getPublic()));
+        assertEquals(algorithm, EncryptionAlgorithm.lookup(pair.getPrivate()));
     }
 
     @Test

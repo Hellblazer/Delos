@@ -45,6 +45,11 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     private final    Map<UUID, MembershipListener<T>> membershipListeners = new ConcurrentHashMap<>();
     private final    double                           pByz;
     private final    List<Ring<T>>                    rings               = new CopyOnWriteArrayList<>();
+    /**
+     * Held to change which members or rings there are, so that every member is on every ring when it is let go. Those that
+     * read do not hold it, and can find a member that comes or goes on some of the rings. Nothing is called under it
+     */
+    private final    Object                           membership          = new Object();
     private volatile int                              cardinality;
 
     public DynamicContextImpl(Digest id, int cardinality, double pbyz, int bias) {
@@ -162,11 +167,13 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public boolean add(T m) {
-        if (members.containsKey(m.getId())) {
-            return false;
+        synchronized (membership) {
+            if (members.containsKey(m.getId())) {
+                return false;
+            }
+            tracking(m);
+            return true;
         }
-        tracking(m);
-        return true;
     }
 
     @Override
@@ -197,10 +204,12 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public void clear() {
-        for (Ring<T> ring : rings) {
-            ring.clear();
+        synchronized (membership) {
+            for (Ring<T> ring : rings) {
+                ring.clear();
+            }
+            members.clear();
         }
-        members.clear();
     }
 
     @Override
@@ -300,12 +309,13 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public Digest hashFor(T m, int ring) {
-        assert ring >= 0 && ring < rings.size() : "Invalid ring: " + ring + " max: " + (rings.size() - 1);
+        assert ring >= 0 : "Invalid ring: " + ring;
         var tracked = members.get(m.getId());
         if (tracked == null) {
             return hashFor(m.getId(), ring);
         }
-        return tracked.hash(ring);
+        final var hashes = tracked.hashes;
+        return ring < hashes.length ? hashes[ring] : hashFor(m.getId(), ring); // of a ring from before it came
     }
 
     @Override
@@ -528,28 +538,27 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public void rebalance(int newCardinality) {
+        synchronized (membership) {
+            changeRings(newCardinality);
+        }
+    }
+
+    private void changeRings(int newCardinality) {
         this.cardinality = Math.max(bias + 1, newCardinality);
         final var ringCount = ringsOf(newCardinality);
         members.values().forEach(t -> t.rebalance(ringCount, this));
         final var currentCount = rings.size();
         if (ringCount < currentCount) {
+            // not cleared: someone may still be reading them
             for (int i = 0; i < currentCount - ringCount; i++) {
-                var removed = rings.removeLast();
-                removed.clear();
+                rings.removeLast();
             }
         } else if (ringCount > currentCount) {
-            final var added = new ArrayList<Ring<T>>();
             for (int i = currentCount; i < ringCount; i++) {
                 final var ring = new Ring<>(i, this);
-                rings.add(ring);
-                added.add(ring);
+                members.values().forEach(t -> ring.insert(t.member));
+                rings.add(ring); // whole, as it is read from now on
             }
-            assert rings.size() == ringCount : "Whoops: " + rings.size() + " != " + ringCount;
-            members.values().forEach(t -> {
-                for (var ring : added) {
-                    ring.insert(t.member);
-                }
-            });
         }
         assert rings.size() == ringCount : "Ring count: " + rings.size() + " does not match: " + ringCount;
         log.debug("Rebalanced: {} from: {} to: {} tolerance: {}", id, currentCount, rings.size(), toleranceLevel());
@@ -569,10 +578,12 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public void remove(Digest id) {
-        var removed = members.remove(id);
-        if (removed != null) {
-            for (Ring<T> ring : rings) {
-                ring.delete(removed.member);
+        synchronized (membership) {
+            var removed = members.remove(id);
+            if (removed != null) {
+                for (Ring<T> ring : rings) {
+                    ring.delete(removed.member);
+                }
             }
         }
     }
@@ -603,7 +614,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
      */
     @Override
     public <N extends T> List<T> sample(int range, BitsStreamGenerator entropy, Predicate<T> excluded) {
-        return rings.get(entropy.nextInt(rings.size())).stream().collect(new ReservoirSampler<>(range, excluded));
+        return anyRing(entropy).stream().collect(new ReservoirSampler<>(range, excluded));
     }
 
     /**
@@ -617,7 +628,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     @Override
     public <N extends T> List<T> sample(int range, BitsStreamGenerator entropy, Digest exc) {
         Member excluded = exc == null ? null : getMember(exc);
-        return rings.get(entropy.nextInt(rings.size()))
+        return anyRing(entropy)
                     .stream()
                     .collect(new ReservoirSampler<T>(range, t -> t.equals(excluded)));
     }
@@ -792,19 +803,31 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
      * @return the indexed Ring<T>
      */
     private Ring<T> ring(int index) {
-        if (index < 0 || index >= rings.size()) {
+        try {
+            return rings.get(index);
+        } catch (IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("Not a valid ring #: " + index + " max: " + (rings.size() - 1));
         }
-        return rings.get(index);
+    }
+
+    private Ring<T> anyRing(BitsStreamGenerator entropy) {
+        var present = List.copyOf(rings); // there can be fewer the next moment
+        return present.get(entropy.nextInt(present.size()));
     }
 
     private Tracked<T> tracking(T m) {
-        return members.computeIfAbsent(m.getId(), id1 -> {
-            for (var ring : rings) {
-                ring.insert(m);
-            }
-            return new Tracked<>(m, () -> hashesFor(m));
-        });
+        var known = members.get(m.getId());
+        if (known != null) {
+            return known;
+        }
+        synchronized (membership) {
+            return members.computeIfAbsent(m.getId(), _ -> {
+                for (var ring : rings) {
+                    ring.insert(m);
+                }
+                return new Tracked<>(m, () -> hashesFor(m));
+            });
+        }
     }
 
     /**
@@ -814,7 +837,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
         final AtomicBoolean active = new AtomicBoolean(false);
         final M             member;
-        Digest[] hashes;
+        volatile Digest[]   hashes;
 
         public Tracked(M member, Supplier<Digest[]> hashes) {
             this.member = member;
@@ -854,10 +877,14 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
             return String.format("%s:%s %s", member.getId(), active.get(), Arrays.asList(hashes));
         }
 
+        /** Those of rings that are gone are kept: someone may still be reading such a ring */
         void rebalance(int ringCount, Context<M> context) {
-            final var newHashes = new Digest[ringCount];
-            System.arraycopy(hashes, 0, newHashes, 0, Math.min(ringCount, hashes.length));
-            for (int i = Math.min(ringCount, hashes.length); i < newHashes.length; i++) {
+            final var known = hashes;
+            if (ringCount <= known.length) {
+                return;
+            }
+            final var newHashes = Arrays.copyOf(known, ringCount);
+            for (int i = known.length; i < ringCount; i++) {
                 newHashes[i] = context.hashFor(member.getId(), i);
             }
             hashes = newHashes;

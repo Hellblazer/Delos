@@ -14,23 +14,25 @@ import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.ControlStateHolder;
+import com.hellblazer.delos.choam.support.SubmittedTransaction;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import io.grpc.Status;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -64,24 +66,35 @@ public class AdministrationSubmissionTest {
     @Test
     public void onlyAMemberThatRefusesIsNoted() {
         for (var refusal : List.of(Result.INVALID_SUBMIT, Result.ERROR_SUBMITTING, Result.INVALID_RESULT)) {
-            var refusedBy = new HashSet<Digest>();
-            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(refusal).build(), refusedBy);
-            assertEquals(Set.of(DigestAlgorithm.DEFAULT.digest("member-3")), refusedBy, refusal.toString());
+            var submitted = submitted();
+            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(refusal).build(), submitted);
+            assertEquals(Set.of(DigestAlgorithm.DEFAULT.digest("member-3")), submitted.refusedBy(), refusal.toString());
+            assertFalse(submitted.answerLost().get(), refusal.toString());
         }
-        for (var other : List.of(Result.NO_COMMITTEE, Result.INACTIVE, Result.BUFFER_FULL, Result.RATE_LIMITED)) {
-            var refusedBy = new HashSet<Digest>();
-            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(other).build(), refusedBy);
-            assertEquals(Set.of(), refusedBy, other.toString());
+        for (var other : List.of(Result.NO_COMMITTEE, Result.INACTIVE, Result.BUFFER_FULL, Result.RATE_LIMITED,
+                                   Result.UNAVAILABLE)) {
+            var submitted = submitted();
+            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(other).build(), submitted);
+            assertEquals(Set.of(), submitted.refusedBy(), other.toString());
+            assertFalse(submitted.answerLost().get(), other.toString());
         }
-        var refusedBy = new HashSet<Digest>();
-        callsToTheFailingMember(() -> {
-            throw Status.UNAVAILABLE.asRuntimeException();
-        }, refusedBy);
-        assertEquals(Set.of(), refusedBy, "its answer may have been lost");
+        for (var lost : List.of(Status.UNAVAILABLE.asRuntimeException(), new IllegalStateException("no status"))) {
+            var submitted = submitted();
+            callsToTheFailingMember(() -> {
+                throw lost;
+            }, submitted);
+            assertEquals(Set.of(), submitted.refusedBy(), lost.toString());
+            assertTrue(submitted.answerLost().get(), lost.toString());
+        }
+    }
+
+    private static SubmittedTransaction submitted() {
+        return new SubmittedTransaction(ULong.valueOf(0), DigestAlgorithm.DEFAULT.getOrigin(),
+                                        Transaction.getDefaultInstance(), new CompletableFuture<>(), 0);
     }
 
     private int callsToTheFailingMember(Supplier<SubmitResult> failure) {
-        return callsToTheFailingMember(failure, new HashSet<>());
+        return callsToTheFailingMember(failure, submitted());
     }
 
     /**
@@ -89,7 +102,7 @@ public class AdministrationSubmissionTest {
      * was sent.
      */
     @SuppressWarnings("unchecked")
-    private int callsToTheFailingMember(Supplier<SubmitResult> failure, Set<Digest> refusedBy) {
+    private int callsToTheFailingMember(Supplier<SubmitResult> failure, SubmittedTransaction submitted) {
         var members = IntStream.range(0, 4).mapToObj(i -> member("member-" + i)).toList();
         var failing = members.getLast();
 
@@ -123,7 +136,7 @@ public class AdministrationSubmissionTest {
                                                   .collect(Collectors.toMap(m -> m, _ -> mock(Verifier.class)));
         var committee = new Client(choam, validators, validators.size(), DigestAlgorithm.DEFAULT.getOrigin());
         for (int i = 0; i < 100; i++) {
-            committee.submitTxn(Transaction.getDefaultInstance(), refusedBy);
+            committee.submitTxn(submitted);
         }
         return (int) mockingDetails(links.get(failing)).getInvocations()
                                                        .stream()

@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -348,8 +349,12 @@ public class Session {
         return submission.signed;
     }
 
-    /** @param asking run once a member is about to be asked */
-    private Offer offer(SubmittedTransaction stx, Runnable asking) {
+    /**
+     * @param asking run once a member is about to be asked, as the limiter can hold the offer until then. False if none is
+     *               to be asked any more
+     * @return null if none was asked
+     */
+    private Offer offer(SubmittedTransaction stx, BooleanSupplier asking) {
         var listener = limiter.acquire(null);
         if (listener.isEmpty()) {
             log.debug("Transaction submission: {} rejected on: {}", stx.hash(), params.member().getId());
@@ -360,7 +365,10 @@ public class Session {
             return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener);
         }
         log.debug("Submitting txn: {} on: {}", stx.hash(), params.member().getId());
-        asking.run();
+        if (!asking.getAsBoolean()) {
+            listener.get().onIgnore();
+            return null;
+        }
         return new Offer(service.apply(stx), listener);
     }
 
@@ -386,8 +394,10 @@ public class Session {
         private          Entered                  in;
         private          boolean                  mayBeTaken; // the transaction as it is signed now
         private          int                      unanswered; // offers of the same
+        private          boolean                  failed; // said to be so, as no member may have it. None may get it then
         private          ScheduledFuture<?>       next;
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
+        private          SubmitResult.Result      refusal; // the last answer with which it was not taken
 
         private Submission(Message content, Entered in) throws InvalidTransaction {
             this.content = content;
@@ -440,8 +450,11 @@ public class Session {
 
         private void timedOut() {
             boolean unknown;
+            String offers;
             synchronized (this) {
                 unknown = mayBeTaken || unanswered > 0;
+                offers = "%s offers, the last answer: %s".formatted(turn, refusal);
+                failed = !unknown;
             }
             if (taken || unknown) {
                 log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
@@ -450,7 +463,7 @@ public class Session {
                 if (params.metrics() != null) {
                     params.metrics().transactionSubmitRetriesExhausted();
                 }
-                result.completeExceptionally(new TransactionFailed("Submission retries exhausted"));
+                result.completeExceptionally(new TransactionFailed("Submission retries exhausted, " + offers));
             }
         }
 
@@ -486,7 +499,11 @@ public class Session {
                 params.metrics().transactionSubmitRetry();
             }
             log.trace("Submitting: {} on: {}", transaction.hash(), params.member().getId());
-            var pause = answered(transaction, offer(transaction, () -> asked(transaction, mine)));
+            var offer = offer(transaction, () -> asked(transaction, mine));
+            if (offer == null) {
+                return;
+            }
+            var pause = answered(transaction, offer);
             synchronized (this) {
                 if (pause != null && mine == turn && !result.isDone()) {
                     if (next != null) {
@@ -497,14 +514,22 @@ public class Session {
             }
         }
 
-        /** A member may not answer for long, or at all. It is not waited for longer than for a result */
-        private synchronized void asked(SubmittedTransaction transaction, int asking) {
+        /**
+         * A member may not answer for long, or at all. It is not waited for longer than for a result
+         *
+         * @return false if no member is to be asked any more
+         */
+        private synchronized boolean asked(SubmittedTransaction transaction, int asking) {
+            if (failed || result.isDone()) {
+                return false;
+            }
             if (transaction == signed) {
                 unanswered++;
             }
-            if (asking == turn && !result.isDone()) {
+            if (asking == turn) {
                 next = schedule(this::offerAgain, again);
             }
+            return true;
         }
 
         /**
@@ -530,6 +555,7 @@ public class Session {
             backoff = params.submitPolicy().build(); // the refusals were by the committee of the view before
             again = OFFER_AGAIN;
             mayBeTaken = false;
+            refusal = null;
             unanswered = 0;
             signed = sign();
             submitted.put(signed.hash(), this);
@@ -549,8 +575,10 @@ public class Session {
          * say, and it is not refused.
          */
         private synchronized boolean isRefused(SubmittedTransaction transaction) {
-            return transaction == signed && !mayBeTaken && unanswered == 0
+            final var refused = transaction == signed && !mayBeTaken && unanswered == 0
             && transaction.refusedBy().size() > params.context().toleranceLevel();
+            failed |= refused;
+            return refused;
         }
 
         /** @return how long to wait before it is offered again, null if that is settled */
@@ -561,9 +589,9 @@ public class Session {
                     if (transaction == signed) {
                         unanswered--;
                         taken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED;
-                        // also if it is unavailable: only its answer may have been lost
+                        // a member that answers that it is unavailable has not taken it
                         mayBeTaken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED
-                        || offer.result.getResult() == SubmitResult.Result.UNAVAILABLE;
+                        || transaction.answerLost().get();
                     }
                 }
             }
@@ -627,6 +655,7 @@ public class Session {
                 if (transaction != signed) {
                     return null; // the pauses are those of the view after, in which it was offered already
                 }
+                refusal = offer.result.getResult();
                 var pause = backoff.nextBackoff();
                 log.debug("Not taken: {} because: {} {} trying again in: {} ms on: {}", signed.hash(),
                           offer.result.getResult(), offer.result.getErrorMsg(), pause.toMillis(),

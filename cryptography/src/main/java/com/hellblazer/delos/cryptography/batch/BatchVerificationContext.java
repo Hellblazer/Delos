@@ -7,9 +7,6 @@
  */
 package com.hellblazer.delos.cryptography.batch;
 
-import com.hellblazer.delos.cryptography.EdDSAOperations;
-
-import java.io.InputStream;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,7 +21,6 @@ public class BatchVerificationContext {
     private final List<byte[]>    messages       = new ArrayList<>();
     private final List<byte[]>    signatures     = new ArrayList<>();
     private final List<byte[]>    publicKeyBytes = new ArrayList<>();
-    private final List<PublicKey> publicKeys     = new ArrayList<>();
 
     /**
      * Add a signature to the batch for verification.
@@ -38,7 +34,6 @@ public class BatchVerificationContext {
         indices.add(originalIndex);
         messages.add(message);
         signatures.add(signature);
-        publicKeys.add(publicKey);
         publicKeyBytes.add(publicKey.getEncoded());
     }
 
@@ -53,11 +48,6 @@ public class BatchVerificationContext {
             return new boolean[0];
         }
 
-        if (size() == 1) {
-            // Single signature: use simple verification
-            return verifySingle();
-        }
-
         // Use batch verifier
         var verifier = BatchVerifierFactory.createVerifier();
         var results = verifier.batchVerify(
@@ -68,25 +58,6 @@ public class BatchVerificationContext {
 
         // Map results back to original indices
         return mapResultsToOriginalOrder(results);
-    }
-
-    /**
-     * Verify a single signature.
-     */
-    private boolean[] verifySingle() {
-        byte[] message = messages.get(0);
-        byte[] signature = signatures.get(0);
-        PublicKey publicKey = publicKeys.get(0);
-
-        // Create a simple verifier for single signature
-        return new boolean[] { verifySignature(message, signature, publicKey) };
-    }
-
-    /**
-     * Verify a single signature.
-     */
-    private boolean verifySignature(byte[] message, byte[] signature, PublicKey publicKey) {
-        return EdDSAOperations.verify(publicKey, signature, message);
     }
 
     /**
@@ -141,7 +112,6 @@ public class BatchVerificationContext {
         messages.clear();
         signatures.clear();
         publicKeyBytes.clear();
-        publicKeys.clear();
     }
 
     /**

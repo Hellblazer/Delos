@@ -26,9 +26,13 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 /**
@@ -93,6 +97,69 @@ public class ServerConnectionCacheCircuitBreakerTest {
 
         when(mockFactory.isNowhere(member)).thenReturn(false);
         assertThat(cache.borrow(contextDigest, member)).isNotNull();
+    }
+
+    /** However many wait for it */
+    @Test
+    public void oneAttemptIsOneFailure() throws Exception {
+        var member = testMembers.get(0);
+        var waiting = new CountDownLatch(8);
+        when(mockFactory.endpointFor(member)).thenAnswer(_ -> {
+            waiting.countDown();
+            return null;
+        });
+        when(mockFactory.connectTo(member)).thenAnswer(_ -> {
+            waiting.await(10, TimeUnit.SECONDS);
+            Thread.sleep(200); // from there to the attempt
+            return null;
+        });
+        var breaker = new ConnectionCircuitBreaker(CircuitBreakerConfig.defaults(), mutableClock);
+        cache = cacheWith(breaker);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 8; i++) {
+                executor.execute(() -> cache.borrow(contextDigest, member));
+            }
+        }
+
+        // on a busy machine one may come late and make a second attempt
+        verify(mockFactory, atMost(2)).connectTo(member);
+        assertThat(breaker.getState(member)).isEqualTo(ConnectionCircuitBreaker.State.CLOSED);
+    }
+
+    /** Failures of an earlier attempt can be counted after a later one has succeeded */
+    @Test
+    public void aMemberWithAConnectionIsNotRejectedForGood() {
+        var member = testMembers.get(0);
+        when(mockFactory.connectTo(member)).thenReturn(mock(ManagedChannel.class));
+        var breaker = new ConnectionCircuitBreaker(CircuitBreakerConfig.defaults(), mutableClock);
+        cache = cacheWith(breaker);
+        assertThat(cache.borrow(contextDigest, member)).isNotNull();
+        for (int i = 0; i < 3; i++) {
+            breaker.recordFailure(member);
+        }
+
+        mutableClock.advance(Duration.ofMinutes(10));
+
+        assertThat(cache.borrow(contextDigest, member)).isNotNull();
+        assertThat(cache.borrow(contextDigest, member)).isNotNull();
+    }
+
+    @Test
+    public void closedWhileItIsAskedForAConnection() {
+        var member = testMembers.get(0);
+        when(mockFactory.endpointFor(member)).thenAnswer(_ -> {
+            cache.close();
+            return null;
+        });
+        cache = cacheWith(new ConnectionCircuitBreaker(CircuitBreakerConfig.defaults(), mutableClock));
+
+        assertThatThrownBy(() -> cache.borrow(contextDigest, member)).isInstanceOf(IllegalStateException.class);
+    }
+
+    private ServerConnectionCache cacheWith(ConnectionCircuitBreaker breaker) {
+        return new ServerConnectionCache(memberDigest, mockCredentials, mockFactory, 5, Duration.ZERO, mutableClock,
+                                         mockMetrics, breaker, Duration.ofSeconds(20));
     }
 
     @Test
@@ -508,13 +575,11 @@ public class ServerConnectionCacheCircuitBreakerTest {
         // a second attempt may occur due to CAS timing, but typically only 1-2 calls.
         assertThat(callCount.get()).isGreaterThanOrEqualTo(1).isLessThanOrEqualTo(3);
 
-        // Subsequent attempt should fast-fail
-        cache.borrow(contextDigest, member);
-        var finalCallCount = callCount.get();
-
-        // No additional factory calls
-        cache.borrow(contextDigest, member);
-        assertThat(callCount.get()).isEqualTo(finalCallCount);
+        // Each attempt counts once, so it takes as many attempts as the threshold to open the circuit
+        for (int i = 0; i < 10; i++) {
+            cache.borrow(contextDigest, member);
+        }
+        assertThat(callCount.get()).isEqualTo(config.failureThreshold());
     }
 
     // ========== Helper Methods ==========

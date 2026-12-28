@@ -94,18 +94,31 @@ class CommitteeProcess implements AutoCloseable {
     }
 
     CommitteeProcess(File directory, boolean found, File log, int cardinality) throws IOException {
-        this(directory, found, log, cardinality, 0);
+        this(directory, found, log, cardinality, 0, false);
     }
 
     /**
      * @param epochs - of a view, or 0 for as many as usual
      */
     CommitteeProcess(File directory, boolean found, File log, int cardinality, int epochs) throws IOException {
+        this(directory, found, log, cardinality, epochs, false);
+    }
+
+    /**
+     * @param rests - whether members rest while there is nothing to order, for up to a minute, which is much more than
+     *              anything may take in a test. The views are short then
+     */
+    CommitteeProcess(File directory, boolean found, File log, int cardinality, boolean rests) throws IOException {
+        this(directory, found, log, cardinality, 0, rests);
+    }
+
+    private CommitteeProcess(File directory, boolean found, File log, int cardinality, int epochs, boolean rests)
+    throws IOException {
         var java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
         process = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                                      CommitteeProcess.class.getName(), directory.getAbsolutePath(),
                                      Boolean.toString(found), Integer.toString(cardinality),
-                                     Integer.toString(epochs)).redirectError(
+                                     Integer.toString(epochs), Boolean.toString(rests)).redirectError(
         ProcessBuilder.Redirect.appendTo(log)).start();
         commands = new PrintStream(process.getOutputStream(), true, UTF_8);
         Thread.ofVirtual().start(() -> {
@@ -125,7 +138,8 @@ class CommitteeProcess implements AutoCloseable {
 
     public static void main(String[] args) throws Exception {
         var committee = new Members(new File(args[0]), Boolean.parseBoolean(args[1]),
-                                    Integer.parseInt(args[2]), Integer.parseInt(args[3]));
+                                    Integer.parseInt(args[2]), Integer.parseInt(args[3]),
+                                    Boolean.parseBoolean(args[4]));
         var reader = new BufferedReader(new InputStreamReader(System.in, UTF_8));
         for (var command = reader.readLine(); command != null; command = reader.readLine()) {
             var words = command.split(" ", 2);
@@ -133,6 +147,7 @@ class CommitteeProcess implements AutoCloseable {
             try {
                 reply = switch (words[0]) {
                     case "start" -> committee.start(words.length == 1 ? "" : words[1]);
+                    case "restart" -> committee.restart(Integer.parseInt(words[1]));
                     case "load" -> committee.load(words[1]);
                     case "chains" -> committee.chains();
                     case "split" -> committee.split(Integer.parseInt(words[1]));
@@ -153,6 +168,7 @@ class CommitteeProcess implements AutoCloseable {
                     case "behind" -> committee.choams.stream().map(CHOAM::behindTheStores).map(
                     kept -> kept.map(ULong::toString).orElse("no")).toList().toString();
                     case "execute" -> committee.execute(words[1]);
+                    case "execute-by" -> committee.executeBy(words[1]);
                     case "query" -> committee.query(words[1]);
                     case "stop" -> committee.stop();
                     default -> throw new IllegalArgumentException(command);
@@ -275,57 +291,91 @@ class CommitteeProcess implements AutoCloseable {
         private final Map<Digest, AtomicInteger>      steps    = new ConcurrentHashMap<>();
         private final List<DynamicContextImpl<Member>> contexts = new ArrayList<>(); // what each member knows
 
-        private Members(File directory, boolean found, int cardinality, int epochs) throws Exception {
+        private final File                             directory;
+        private final String                           prefix   = UUID.randomUUID().toString();
+        private final int                              epochs;
+        private final boolean                          rests;
+
+        private Members(File directory, boolean found, int cardinality, int epochs, boolean rests) throws Exception {
+            this.directory = directory;
+            this.epochs = epochs;
+            this.rests = rests;
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
             var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
             for (int i = 0; i < cardinality; i++) {
                 members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
-            var prefix = UUID.randomUUID().toString();
             for (int i = 0; i < cardinality; i++) {
-                var member = members.get(i);
                 var context = new DynamicContextImpl<Member>(DigestAlgorithm.DEFAULT.getOrigin(), cardinality, 0.2, 3);
                 members.forEach(context::activate);
                 contexts.add(context);
-                var home = new File(directory, "member-" + i);
-                home.mkdirs();
-                var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(30),
-                                                                     RouterImpl::defaultServerLimit, null,
-                                                                     List.of(gate(member.getId())));
-                routers.add(router);
-                var state = new SqlStateMachine(member.getId(),
-                                                "jdbc:h2:file:" + new File(home, "state").getAbsolutePath(),
-                                                new Properties(), new File(home, "checkpoints"));
-                states.add(state);
-                var params = Parameters.newBuilder()
-                                       .setGossipDuration(Duration.ofMillis(10))
-                                       .setCheckpointBlockDelta(10) // a member is soon too late for the blocks
-                                       .setMvBuilder(new MvStoreBuilder().setFileName(new File(home, "blocks")))
-                                       .setProducer(ProducerParameters.newBuilder()
-                                                                      .setGossipDuration(Duration.ofMillis(10))
-                                                                      .setBatchInterval(Duration.ofMillis(15))
-                                                                      .build());
-                if (epochs > 0) {
-                    params.getProducer().ethereal().setNumberOfEpochs(epochs).setEpochsHeld(5);
-                }
-                var founding = Founding.of(members, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast());
-                if (found) {
-                    params.setFounding(founding);
-                } else {
-                    params.setGenesisViewId(founding.digest(params.getDigestAlgorithm()));
-                }
-                params.getProducer().ethereal().setSigner(member);
-                choams.add(new CHOAM(params.build(RuntimeParameters.newBuilder()
-                                                                   .setContext(context)
-                                                                   .setMember(member)
-                                                                   .setCommunications(router)
-                                                                   .setCheckpointer(state.getCheckpointer())
-                                                                   .setRestorer(state.getBootstrapper())
-                                                                   .setGenesisData(_ -> CHOAM.toGenesisData(List.of()))
-                                                                   .setProcessor(state.getExecutor())
-                                                                   .build())));
+                routers.add(null);
+                states.add(null);
+                choams.add(null);
+                create(i, found);
             }
+        }
+
+        // the member of this number, on what it has in its files
+        private void create(int i, boolean found) throws Exception {
+            var member = members.get(i);
+            var context = contexts.get(i);
+            var home = new File(directory, "member-" + i);
+            home.mkdirs();
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(30),
+                                                                 RouterImpl::defaultServerLimit, null,
+                                                                 List.of(gate(member.getId())));
+            routers.set(i, router);
+            var state = new SqlStateMachine(member.getId(),
+                                            "jdbc:h2:file:" + new File(home, "state").getAbsolutePath(),
+                                            new Properties(), new File(home, "checkpoints"));
+            states.set(i, state);
+            var params = Parameters.newBuilder()
+                                   .setGossipDuration(Duration.ofMillis(10))
+                                   .setCheckpointBlockDelta(10) // a member is soon too late for the blocks
+                                   .setMvBuilder(new MvStoreBuilder().setFileName(new File(home, "blocks")))
+                                   .setProducer(ProducerParameters.newBuilder()
+                                                                  .setGossipDuration(Duration.ofMillis(10))
+                                                                  .setBatchInterval(Duration.ofMillis(15))
+                                                                  .build());
+            if (epochs > 0) {
+                params.getProducer().ethereal().setNumberOfEpochs(epochs).setEpochsHeld(5);
+            }
+            if (rests) {
+                params.getProducer()
+                      .ethereal()
+                      .setNumberOfEpochs(2)
+                      .setEpochLength(11)
+                      .setSlowestPace(Duration.ofMinutes(1));
+            }
+            var founding = Founding.of(members, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast());
+            if (found) {
+                params.setFounding(founding);
+            } else {
+                params.setGenesisViewId(founding.digest(params.getDigestAlgorithm()));
+            }
+            params.getProducer().ethereal().setSigner(member);
+            choams.set(i, new CHOAM(params.build(RuntimeParameters.newBuilder()
+                                                               .setContext(context)
+                                                               .setMember(member)
+                                                               .setCommunications(router)
+                                                               .setCheckpointer(state.getCheckpointer())
+                                                               .setRestorer(state.getBootstrapper())
+                                                               .setGenesisData(_ -> CHOAM.toGenesisData(List.of()))
+                                                               .setProcessor(state.getExecutor())
+                                                               .build())));
+        }
+
+        // stop one member and start it again, while the others go on
+        private String restart(int i) throws Exception {
+            routers.get(i).close(Duration.ZERO);
+            if (!choams.get(i).close(Duration.ofSeconds(30))) {
+                throw new IllegalStateException("Still at work: " + i);
+            }
+            states.get(i).close();
+            create(i, false);
+            return start(String.valueOf(i));
         }
 
         private String execute(String sql) throws Exception {
@@ -338,6 +388,12 @@ class CommitteeProcess implements AutoCloseable {
                   .execute(Mutator.batch(sql), 3, Duration.ofSeconds(10))
                   .get(60, TimeUnit.SECONDS);
             return "ok";
+        }
+
+        // <member> <sql>
+        private String executeBy(String how) throws Exception {
+            var words = how.split(" ", 2);
+            return execute(words[1], Integer.parseInt(words[0]));
         }
 
         // the hash of block 0 of each member

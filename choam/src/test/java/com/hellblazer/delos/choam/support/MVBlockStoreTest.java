@@ -34,9 +34,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,6 +75,26 @@ public class MVBlockStoreTest {
     public void tearDown() {
         if (mvStore != null) {
             mvStore.close();
+        }
+    }
+
+    /** Its heights would be read as others, without an error */
+    @Test
+    public void aStoreOfAnotherFormatIsRefused(@TempDir Path directory) {
+        var name = directory.resolve("blocks").toString();
+        try (var file = new MVStore.Builder().fileName(name).open()) {
+            file.<ULong, byte[]>openMap("BLOCKS").put(ULong.valueOf(1), new byte[] { 1 });
+        }
+        try (var file = new MVStore.Builder().fileName(name).open()) {
+            assertThrows(IllegalStateException.class, () -> new MVBlockStore(DigestAlgorithm.DEFAULT, file));
+        }
+
+        try (var file = new MVStore.Builder().fileName(name + "-new").open()) {
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+        }
+        try (var file = new MVStore.Builder().fileName(name + "-new").readOnly().open()) {
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
         }
     }
 
@@ -253,6 +276,63 @@ public class MVBlockStoreTest {
         assertTrue(commits > 100, "commits: " + commits);
     }
 
+    /** H2 finds out the type of a key by itself when a map has none, and gets it wrong when two threads come first */
+    @Test
+    public void theFirstReadsOfAStoreCanBeAtTheSameTime() throws Exception {
+        var failures = new ConcurrentLinkedQueue<Throwable>();
+        for (int round = 0; round < 2_000 && failures.isEmpty(); round++) {
+            try (var memory = new MVStore.Builder().open()) {
+                var fresh = new MVBlockStore(digestAlgorithm, memory);
+                // one block, as after a genesis: the put of a second one compares keys, and is on one thread
+                fresh.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(0, createBlockBytes(0, 0))));
+                var start = new CyclicBarrier(4);
+                var readers = IntStream.range(0, 4).mapToObj(_ -> Thread.ofPlatform().start(() -> {
+                    try {
+                        start.await();
+                        assertNotNull(fresh.block(ULong.valueOf(0)));
+                        assertNotNull(fresh.hash(ULong.valueOf(0)));
+                        assertNotNull(fresh.certifications(ULong.valueOf(0)));
+                    } catch (Throwable e) {
+                        failures.add(e);
+                    }
+                })).toList();
+                for (var reader : readers) {
+                    reader.join();
+                }
+            }
+        }
+        assertEquals(List.of(), List.copyOf(failures));
+    }
+
+    /** The race above does not show itself in each run, so the maps are asked as well */
+    @Test
+    public void theMapsByHeightHaveTheirType() {
+        try (var memory = new MVStore.Builder().open()) {
+            new MVBlockStore(digestAlgorithm, memory);
+            for (var name : List.of("BLOCKS", "HASHES", "CERTIFICATIONS", "VIEW_CHAIN")) {
+                assertInstanceOf(HeightType.class, memory.openMap(name).getKeyType(), name);
+            }
+        }
+    }
+
+    /** The order of the heights is that of numbers without a sign, also on the disk */
+    @Test
+    public void heightsKeepTheirOrder(@TempDir Path directory) {
+        var heights = List.of(ULong.MIN, ULong.valueOf(1), ULong.valueOf(127), ULong.valueOf(128),
+                              ULong.valueOf(Long.MAX_VALUE), ULong.valueOf(Long.MIN_VALUE), ULong.MAX);
+        var type = new MVMap.Builder<ULong, ULong>().keyType(new HeightType()).valueType(new HeightType());
+        try (var file = new MVStore.Builder().fileName(directory.resolve("heights").toString()).open()) {
+            var map = file.openMap("heights", type);
+            heights.reversed().forEach(height -> map.put(height, height));
+        }
+        type = new MVMap.Builder<ULong, ULong>().keyType(new HeightType()).valueType(new HeightType());
+        try (var file = new MVStore.Builder().fileName(directory.resolve("heights").toString()).open()) {
+            var map = file.openMap("heights", type);
+            assertEquals(heights, List.copyOf(map.keySet()));
+            heights.forEach(height -> assertEquals(height, map.get(height)));
+        }
+    }
+
     /** Such a commit can hold the removal of a hash and not that of its block */
     @Test
     public void aBlockWithoutItsHashIsCollected() {
@@ -263,6 +343,19 @@ public class MVBlockStoreTest {
 
         assertFalse(store.containsBlock(ULong.valueOf(2)));
         assertFalse(store.containsBlock(ULong.valueOf(3)));
+    }
+
+    /** The block the collection goes down to can be missing itself */
+    @Test
+    public void nothingBelowTheLowestIsCollected() {
+        store(1, 5, 16);
+        mvStore.openMap("BLOCKS").remove(ULong.valueOf(2));
+
+        store.gcFrom(ULong.valueOf(5), ULong.valueOf(2));
+
+        assertTrue(store.containsBlock(ULong.valueOf(1)));
+        assertFalse(store.containsBlock(ULong.valueOf(3)));
+        assertFalse(store.containsBlock(ULong.valueOf(4)));
     }
 
     /** A commit in the middle of a put can hold the view chain entry of a block, and not the block */
@@ -362,12 +455,6 @@ public class MVBlockStoreTest {
         Map<ULong, Digest> hashes2 = store.hashes();
         assertEquals(2, hashes2.size());
     }
-
-    // ============ Tests for gcFrom ============
-    // Note: gcFrom has complex semantics involving reverse iteration and
-    // checkpoint boundaries. Testing it properly requires understanding
-    // the full context of checkpoint management. The method is covered
-    // in integration tests like CheckpointValidationRaceTest.
 
     // ============ Tests for rollbackTo ============
 

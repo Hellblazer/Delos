@@ -41,12 +41,16 @@ Builder setGenesisViewId(Digest id)
 Builder setMvBuilder(MvStoreBuilder store)
     // Where the blocks are kept. A founder needs a file
 Builder setGossipDuration(Duration duration)
-    // Of the broadcast of blocks. Default 1 second. The ordering has its own in ProducerParameters, default 100 ms
+    // Of the broadcast of blocks. Default 1 second. The ordering has its own in ProducerParameters, default 100 ms. In a
+    // round of that a member gossips once with each of the others, so n members gossip n(n - 1) times a round
 Builder setSubmitTimeout(Duration timeout)
     // Default 30 seconds
 Builder setProducer(ProducerParameters producer)
     // Batching: setMaxBatchByteSize (default 2 MB), setMaxBatchCount
-    // (default 10,000), setBatchInterval (default 100 ms)
+    // (default 10,000), setBatchInterval (default 100 ms).
+    // getEthereal().setSlowestPace(Duration): members rest while there is nothing to order. Default 1 second, 0 for
+    // members that do not. Writes do not wait for it, but the next view does, and so a member that joins, a checkpoint
+    // and a change of the committee: about a minute in an idle group, and up to two for a member that is lost
 Parameters build(RuntimeParameters runtime)
 
 // Parameters.RuntimeParameters.newBuilder()
@@ -1009,8 +1013,8 @@ try (Connection conn = state.newConnection();
 | `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
 | `CancellationException` from `get` | `cancelAll()`, as when the member stops, or a checkpoint taken up without the blocks before it, with no retries | It may still be applied, and a retry can apply it twice: check first |
 | `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or every member asked within the timeout refused it | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
-| `ExecutionException` of `TimeoutException` | Not completed within the timeout, and a member may have taken it: it said so, its answer was lost, or it was unavailable or could not be reached | It may still commit: check before retrying, check cluster health |
+| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or no member asked within the timeout took it: each refused, was full, had halted, was behind or could not be connected to | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
+| `ExecutionException` of `TimeoutException` | Not completed within the timeout, and a member may have taken it: it said so, or was asked and its answer did not come | It may still commit: check before retrying, check cluster health |
 | `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
 
 With retries, the exception reported is the last attempt's, and an earlier attempt may have committed. See

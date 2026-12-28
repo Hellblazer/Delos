@@ -160,4 +160,42 @@ public class KeyMaterialSecurityTest {
         }
     }
 
+    /** The next key of an event becomes the current one of the rotation, and only then is it removed as the next key */
+    @Test
+    public void aKeyIsDestroyedWithItsLastUse() throws Exception {
+        var destroyed = new java.util.concurrent.atomic.AtomicBoolean();
+        var real = generateKeyPair();
+        var keyPair = new KeyPair(real.getPublic(), new PrivateKey() {
+            @Override
+            public void destroy() {
+                destroyed.set(true);
+            }
+
+            @Override
+            public String getAlgorithm() {
+                return real.getPrivate().getAlgorithm();
+            }
+
+            @Override
+            public byte[] getEncoded() {
+                return real.getPrivate().getEncoded();
+            }
+
+            @Override
+            public String getFormat() {
+                return real.getPrivate().getFormat();
+            }
+        });
+        var before = createTestCoordinates();
+        var after = new KeyCoordinates(before.getEstablishmentEvent(), 1);
+        var store = new MemKeyStore();
+        store.storeNextKey(before, keyPair);
+        store.storeKey(after, keyPair);
+
+        store.removeNextKey(before);
+        assertFalse(destroyed.get());
+
+        store.removeKey(after);
+        assertTrue(destroyed.get());
+    }
 }

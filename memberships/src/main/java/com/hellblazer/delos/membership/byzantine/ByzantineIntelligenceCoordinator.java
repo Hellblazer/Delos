@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Coordinator for cross-layer Byzantine intelligence.
@@ -500,7 +501,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
             recentResponses.put(memberId, now);
         }
 
-        responseHandler.handleCritical(memberId, profile)
+        respond(() -> responseHandler.handleCritical(memberId, profile))
             .thenAccept(success -> {
                 pendingResponses.remove(memberId);
                 metrics.decrementPendingResponses();
@@ -543,7 +544,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
             recentResponses.put(memberId, now);
         }
 
-        responseHandler.handleWarning(memberId, profile)
+        respond(() -> responseHandler.handleWarning(memberId, profile))
             .thenRun(() -> {
                 pendingResponses.remove(memberId);
                 metrics.decrementPendingResponses();
@@ -569,6 +570,18 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
     }
 
     // ==================== Phase 5: Anti-Feedback Helpers ====================
+
+    /**
+     * What a handler throws is a response that failed, else the member would stay pending for good and the ones after it
+     * would not be looked at
+     */
+    private static <T> CompletableFuture<T> respond(Supplier<CompletableFuture<T>> handler) {
+        try {
+            return Objects.requireNonNull(handler.get(), "handler gave no future");
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
 
     /**
      * Check if a signal is a duplicate of a recently seen signal.
@@ -627,5 +640,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         var window = config.signalDeduplicationWindow();
         seenSignals.entrySet().removeIf(e ->
             Duration.between(e.getValue(), now).compareTo(window) > 0);
+        recentResponses.entrySet().removeIf(e ->
+            Duration.between(e.getValue(), now).compareTo(config.responseCooldown()) >= 0);
     }
 }

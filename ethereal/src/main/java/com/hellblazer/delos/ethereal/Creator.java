@@ -18,12 +18,14 @@ import java.util.NavigableMap;
 import java.util.Queue;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntPredicate;
+import java.util.function.LongSupplier;
 
 /**
  * Creator is a component responsible for producing new units. It processes units produced by other committee members
@@ -68,21 +70,35 @@ public class Creator {
     private final        int                                  quorum;
     private final        Consumer<Unit>                       send;
     private final        Verifier[]                           verifiers;
+    // whether this member may make units of an epoch
     private final        IntPredicate                         mayEnter;
     private final        NavigableMap<Integer, ByteString>    ahead      = new TreeMap<>(); // the epochs it may not enter yet
+    private volatile     boolean                              waiting; // for one of those
+    // whether the epoch has a unit with data which has been output, and not ordered
+    private final        IntPredicate                         unordered;
+    private final        LongSupplier                         nanoTime;
+    // most nanoseconds from one unit to the next while there is nothing to order, 0 if this does not rest
+    private final        long                                 slowestPace;
+    private              long                                 lastMade;
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
                    Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers) {
-        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true);
+        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true, _ -> true, System::nanoTime);
     }
 
     /**
-     * @param mayEnter - whether this member may make units of an epoch. If not it stays in the one it is in, and
-     *                 {@link #resume} has it look again
+     * @param mayEnter  - whether this member may make units of an epoch. If not it stays in the one it is in, and
+     *                  {@link #resume} has it look again
+     * @param unordered - whether the epoch has a unit with data which has been output here and is not ordered yet
      */
     Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
-            Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers, IntPredicate mayEnter) {
+            Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers, IntPredicate mayEnter,
+            IntPredicate unordered, LongSupplier nanoTime) {
         this.mayEnter = mayEnter;
+        this.unordered = unordered;
+        this.nanoTime = nanoTime;
+        this.slowestPace = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
+        this.lastMade = nanoTime.getAsLong();
         this.conf = config;
         this.ds = ds;
         this.epochProofBuilder = epochProofBuilder;
@@ -163,12 +179,48 @@ public class Creator {
     public synchronized void consume(Unit u) {
         log.trace("Processing next unit: {} on: {}", u, conf.logLabel());
         update(u);
+        createUnits();
+    }
+
+    /**
+     * Make the units that this rested from, if there is a reason for them now. To be called when the data source may have
+     * something, and after the time this returns.
+     *
+     * @return the nanoseconds until the next unit is due though there is nothing to order
+     */
+    synchronized long wake() {
+        createUnits();
+        final var left = slowestPace - (nanoTime.getAsLong() - lastMade);
+        // one that is due and was not made lacks parents, and is made when they come
+        return left > 0 ? left : slowestPace;
+    }
+
+    private void createUnits() {
         var built = ready();
         while (built != null) {
             log.trace("Ready, creating unit on: {}", conf.logLabel());
             createUnit(built.parents, built.level, getData(built.level));
             built = ready();
         }
+    }
+
+    /**
+     * Whether there is no reason for a unit now. The reasons are: this member has something to say; a unit with data is
+     * not ordered yet, which takes units on the levels above it; another member is ahead, so it had a reason, and may need
+     * the units of this one as parents; or the last unit is old. One member ahead is enough: were this to wait for more,
+     * those with a reason could wait for each other. The first unit of an epoch does not come here and is never held back.
+     */
+    private boolean mayRest(int level) {
+        if (slowestPace == 0 || ds == null || ds.hasData() || unordered.test(epoch.get())) {
+            return false;
+        }
+        for (int i = 0; i < conf.nProc(); i++) {
+            final var other = candidates.get(i);
+            if (i != conf.pid() && other != null && other.level() > level) {
+                return false;
+            }
+        }
+        return nanoTime.getAsLong() - lastMade < slowestPace;
     }
 
     public void start() {
@@ -206,6 +258,11 @@ public class Creator {
         }
     }
 
+    /** Whether an epoch has ended and this member may not enter the next yet, so that it makes no units of it */
+    boolean isWaiting() {
+        return waiting;
+    }
+
     /** Enter the newest of the epochs that this member had to wait with and may enter by now, if any */
     synchronized void resume() {
         for (var next : ahead.descendingMap().entrySet()) {
@@ -223,6 +280,7 @@ public class Creator {
             newEpoch(target, proof, from);
             return true;
         }
+        waiting = target > epoch.get();
         if (ahead.putIfAbsent(target, proof) == null) {
             log.info("Waiting to enter epoch: {}, too much before it is not ordered here on: {}", target,
                      conf.logLabel());
@@ -302,6 +360,7 @@ public class Creator {
     private void createUnit(Unit[] parents, int level, ByteString data) {
         assert parents.length == conf.nProc();
         final int e = epoch.get();
+        lastMade = nanoTime.getAsLong();
         Unit u = PreUnit.newFreeUnit(conf.pid(), e, parents, level, data, conf.digestAlgorithm(), conf.signer(),
                                      conf.levelValues().prove(e, level));
         assert parentsOnPreviousLevel(u) >= quorum : "Parents: " + Arrays.asList(u.parents()) + " of: " + u
@@ -429,6 +488,7 @@ public class Creator {
             this.epoch.set(targetEpoch);
             resetEpoch(targetEpoch);
             ahead.headMap(targetEpoch, true).clear();
+            waiting = !ahead.isEmpty();
             epochProof.set(epochProofBuilder.apply(targetEpoch));
             log.debug("Transitioning to new epoch: {} from {} on: {}",
                       targetEpoch, currentEpoch, conf.logLabel());
@@ -458,6 +518,10 @@ public class Creator {
         }
         final int l = unit.level();
         if (epochDone.get() && l >= shareLevel + LEVELS_PAST_SHARE) {
+            return null;
+        }
+        if (mayRest(l)) {
+            log.trace("Resting at epoch: {} level: {} on: {}", epoch.get(), l, conf.logLabel());
             return null;
         }
         log.trace("Ready to create epoch: {} candidate level: {} on: {}", epoch.get(), l, conf.logLabel());

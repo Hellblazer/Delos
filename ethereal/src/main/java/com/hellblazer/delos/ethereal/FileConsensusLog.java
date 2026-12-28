@@ -226,7 +226,7 @@ public class FileConsensusLog implements ConsensusLog {
             throw new UncheckedIOException("The consensus log failed before: " + file, failure);
         }
         if (closed) {
-            throw new UncheckedIOException(new IOException("The consensus log is closed: " + file));
+            throw new ClosedLogException(file);
         }
     }
 

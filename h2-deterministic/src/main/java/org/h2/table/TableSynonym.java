@@ -54,7 +54,7 @@ public class TableSynonym extends SchemaObject {
 
     @Override
     public String getCreateSQLForCopy(Table table, String quotedName) {
-        return synonymFor.getCreateSQLForCopy(table, quotedName);
+        return null; // Delos: it is not copied, as it moves to the copy with pointTo. H2 fails here
     }
 
     @Override
@@ -115,6 +115,13 @@ public class TableSynonym extends SchemaObject {
         }
         synonymFor = data.synonymForSchema.getTableOrView(data.session, data.synonymFor);
         synonymFor.addSynonym(this);
+    }
+
+    /** Delos: the table is replaced by its copy */
+    public void pointTo(Table copy) {
+        synonymFor.removeSynonym(this);
+        synonymFor = copy;
+        copy.addSynonym(this);
     }
 
 }

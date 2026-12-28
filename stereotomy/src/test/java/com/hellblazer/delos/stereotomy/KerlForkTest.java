@@ -52,6 +52,7 @@ import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
@@ -1286,6 +1287,11 @@ public class KerlForkTest {
     }
 
     private void refusedRotationKeepsTheKeys(Function<KeyEvent, RuntimeException> refusal) {
+        refusedRotationKeepsTheKeys(refusal, kerl -> kerl);
+    }
+
+    private void refusedRotationKeepsTheKeys(Function<KeyEvent, RuntimeException> refusal,
+                                             Function<MemKERL, KERL.AppendKERL> through) {
         var refuse = new AtomicBoolean();
         var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
             @Override
@@ -1296,7 +1302,7 @@ public class KerlForkTest {
                 return super.append(event);
             }
         };
-        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), through.apply(kerl), entropy);
         var identifier = stereotomy.newIdentifier();
 
         refuse.set(true);
@@ -1308,6 +1314,33 @@ public class KerlForkTest {
         identifier.seal(InteractionSpecification.newBuilder());
         identifier.rotate();
         assertEquals(2, kerl.getKeyState(identifier.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    @Test
+    public void refusedRotationKeepsTheKeysBehindACache() {
+        refusedRotationKeepsTheKeys(UnmetSigningThresholdException::new, MemKERL::cached);
+        refusedRotationKeepsTheKeys(UnmetWitnessThresholdException::new, MemKERL::cached);
+    }
+
+    @Test
+    public void handleIsFoundAfterARotation() {
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        var identifier = stereotomy.newIdentifier();
+        var bound = identifier.bind();
+        var handles = new HashSet<Object>(List.of(identifier, bound));
+
+        identifier.rotate();
+
+        assertTrue(handles.contains(identifier));
+        assertTrue(handles.contains(bound));
+    }
+
+    @Test
+    public void identifierThatIsItsKeyIsNotRotated() {
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        var identifier = stereotomy.newIdentifier(IdentifierSpecification.newBuilder().setBasic());
+
+        assertThrows(IllegalStateException.class, identifier::rotate);
     }
 
     @Test

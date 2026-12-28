@@ -135,6 +135,12 @@ public class Schema extends DbObject {
         return children;
     }
 
+    @Override
+    public void rename(String newName) {
+        super.rename(newName);
+        triggers.values().forEach(TriggerObject::initAgain); // Delos
+    }
+
     /** Delos: whether it is being dropped, with all that is in it */
     public boolean goes() {
         return goes;

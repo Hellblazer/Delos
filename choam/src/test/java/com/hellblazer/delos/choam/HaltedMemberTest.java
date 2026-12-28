@@ -188,11 +188,23 @@ public class HaltedMemberTest {
         assertEquals(SubmitResult.Result.PUBLISHED, choam.submit(transaction, member).getResult());
 
         var ethereal = read(read(read(associate, "producer"), "consensusOracle"), "ethereal");
-        var halted = Ethereal.class.getDeclaredMethod("halted", int.class);
-        halted.setAccessible(true);
-        halted.invoke(ethereal, 1);
 
-        assertEquals(OptionalInt.of(1), choam.halted());
+        // one that is behind takes none either, until it has caught up
+        behind(ethereal, true);
+        assertEquals(SubmitResult.Result.UNAVAILABLE, choam.submit(transaction, member).getResult());
+        behind(ethereal, false);
+        assertEquals(SubmitResult.Result.PUBLISHED, choam.submit(transaction, member).getResult());
+
+        // as if the epoch had closed before all of it was ordered
+        var order = read(ethereal, "order");
+        var epoch = order.getClass().getDeclaredMethod("epoch");
+        epoch.setAccessible(true);
+        var closed = order.getClass().getDeclaredMethod("closed", int.class);
+        closed.setAccessible(true);
+        var at = (int) epoch.invoke(order) + 1;
+        closed.invoke(order, at);
+
+        assertEquals(OptionalInt.of(at), choam.halted());
         assertEquals(SubmitResult.Result.UNAVAILABLE, choam.submit(transaction, member).getResult());
 
         assertTrue(Utils.waitForCondition(90_000, 50, () -> {
@@ -204,6 +216,23 @@ public class HaltedMemberTest {
         assertTrue(Utils.waitForCondition(30_000, 50, () -> choam.submit(
         Session.transactionOf(member, 1, viewOf(choam), content, members.getFirst()), member).getResult()
         == SubmitResult.Result.PUBLISHED), "the member still refuses in the new view");
+    }
+
+    /** As if an epoch had ended after which it may not enter the next yet */
+    @SuppressWarnings("unchecked")
+    private static void behind(Object ethereal, boolean isBehind) throws Exception {
+        var creator = read(ethereal, "creator");
+        var waiting = creator.getClass().getDeclaredField("waiting");
+        waiting.setAccessible(true);
+        synchronized (creator) {
+            var ahead = (Map<Integer, ByteString>) read(creator, "ahead");
+            if (isBehind) {
+                ahead.put(Integer.MAX_VALUE, ByteString.EMPTY);
+            } else {
+                ahead.remove(Integer.MAX_VALUE);
+            }
+            waiting.set(creator, isBehind);
+        }
     }
 
     private static Digest viewOf(CHOAM choam) {

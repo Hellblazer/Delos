@@ -9,12 +9,15 @@ package com.hellblazer.delos.membership.byzantine;
 
 import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinatorTest.TestProvider;
 import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinatorTest.TestResponseHandler;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -124,5 +127,38 @@ class CoordinatorSignalTest {
                                                     .isPresent());
         less.reset();
         await("still tracked", () -> coordinator.getTrackedMemberCount() == 0);
+    }
+
+    /** A view that is closed throws. The member stayed pending, and those after it were not looked at */
+    @Test
+    void aHandlerThatThrowsIsAskedAgain() {
+        var others = java.util.List.of(new SelfAddressingIdentifier(DigestAlgorithm.DEFAULT.getLast()),
+                                       new SelfAddressingIdentifier(DigestAlgorithm.DEFAULT.getOrigin()));
+        var asked = new java.util.concurrent.ConcurrentHashMap<Identifier, Integer>();
+        var throwing = new ResponseHandler() {
+            @Override
+            public CompletableFuture<Boolean> handleCritical(Identifier memberId, MemberRiskProfile profile) {
+                asked.merge(memberId, 1, Integer::sum);
+                throw new IllegalStateException("closed");
+            }
+
+            @Override
+            public CompletableFuture<Void> handleWarning(Identifier memberId, MemberRiskProfile profile) {
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+        var provider = new TestProvider("THOTH");
+        others.forEach(id -> provider.addMemberState(id, 0.9));
+        try (var second = new ByzantineIntelligenceCoordinator(
+        IntelligenceConfig.builder()
+                          .defaultPollInterval(Duration.ofMillis(20))
+                          .layerPollIntervals(java.util.Map.of())
+                          .responseCooldown(Duration.ofMillis(1))
+                          .signalDeduplicationWindow(Duration.ofMillis(1))
+                          .build(), throwing, ByzantineIntelligenceMetrics.noOp())) {
+            second.registerProvider(provider);
+            second.start();
+            await("not asked again", () -> others.stream().allMatch(id -> asked.getOrDefault(id, 0) > 2));
+        }
     }
 }

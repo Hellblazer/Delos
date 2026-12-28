@@ -517,8 +517,7 @@ public class StereotomyImpl implements Stereotomy {
         var identifier = state.getIdentifier();
 
         if (state.getNextKeyConfigurationDigest().isEmpty()) {
-            log.warn("Identifier cannot be rotated: {}", identifier);
-            return null;
+            throw new IllegalStateException("Identifier cannot be rotated: " + identifier);
         }
 
         EstablishmentEvent establishing = getLastEstablishingEvent(state);
@@ -685,18 +684,6 @@ public class StereotomyImpl implements Stereotomy {
         }
 
         @Override
-        public boolean equals(Object obj) {
-            if (this == obj) {
-                return true;
-            }
-            if (!super.equals(obj) || !(obj instanceof BoundControllableIdentifier<?> other)
-            || !getEnclosingInstance().equals(other.getEnclosingInstance())) {
-                return false;
-            }
-            return Objects.equals(getState(), other.getState());
-        }
-
-        @Override
         @SuppressWarnings("unchecked")
         public D getIdentifier() {
             return (D) super.getIdentifier();
@@ -713,15 +700,6 @@ public class StereotomyImpl implements Stereotomy {
         }
 
         @Override
-        public int hashCode() {
-            final int prime = 31;
-            int result = super.hashCode();
-            result = prime * result + getEnclosingInstance().hashCode();
-            result = prime * result + Objects.hash(getState());
-            return result;
-        }
-
-        @Override
         public KeyState_ toKeyState_() {
             return getState().toKeyState_();
         }
@@ -734,10 +712,6 @@ public class StereotomyImpl implements Stereotomy {
 
         void setState(KeyState delegatingState) {
             this.state = delegatingState;
-        }
-
-        private StereotomyImpl getEnclosingInstance() {
-            return StereotomyImpl.this;
         }
 
     }
@@ -794,18 +768,6 @@ public class StereotomyImpl implements Stereotomy {
         }
 
         @Override
-        public boolean equals(Object obj) {
-            if (this == obj) {
-                return true;
-            }
-            if (!super.equals(obj) || !(obj instanceof @SuppressWarnings("rawtypes")ControlledIdentifierImpl other)
-            || !getEnclosingInstance().equals(other.getEnclosingInstance())) {
-                return false;
-            }
-            return Objects.equals(getState(), other.getState());
-        }
-
-        @Override
         public List<EventWithAttachments> getKerl() {
             return kerl.kerl(getIdentifier());
         }
@@ -828,15 +790,6 @@ public class StereotomyImpl implements Stereotomy {
             } finally {
                 stateLock.unlock();
             }
-        }
-
-        @Override
-        public int hashCode() {
-            final int prime = 31;
-            int result = super.hashCode();
-            result = prime * result + getEnclosingInstance().hashCode();
-            result = prime * result + Objects.hash(getState());
-            return result;
         }
 
         @Override
@@ -928,10 +881,6 @@ public class StereotomyImpl implements Stereotomy {
             } finally {
                 stateLock.unlock();
             }
-        }
-
-        private StereotomyImpl getEnclosingInstance() {
-            return StereotomyImpl.this;
         }
     }
 }

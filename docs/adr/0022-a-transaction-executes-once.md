@@ -32,8 +32,8 @@ A session counts its nonces from a random number. If it began at 0, a member tha
 
 - With `retries`, each attempt is a transaction of its own. One that timed out may be executed as well as the next.
 - A future that times out does not say whether the transaction was executed or still will be.
-- Nor is a failed submission (`TransactionFailed`) proof that it was not. All members that were asked have refused it, but a faulty one can say so and have it ordered nevertheless. If every member that was asked is correct, it was not executed.
-- A member that has halted stays halted until the next view (ADR-0014).
+- Nor is a failed submission (`TransactionFailed`) proof that it was not. All members that were asked have answered that they do not take it, but a faulty one can say so and have it ordered nevertheless. If every member that was asked is correct, it was not executed.
+- A member that has halted because an epoch closed stays halted until the next view (ADR-0014).
 
 ## Consequences
 

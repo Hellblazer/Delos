@@ -30,7 +30,7 @@ public interface EtherealMetrics extends EndpointMetrics {
     /** Record gossip response message size in bytes */
     void recordGossipResponseSize(int bytes);
 
-    /** Record gossip round duration in nanoseconds */
+    /** Record how long the gossip with one member took, in nanoseconds */
     void recordGossipRoundDuration(long nanos);
 
     /** Record inbound gossip message size in bytes */

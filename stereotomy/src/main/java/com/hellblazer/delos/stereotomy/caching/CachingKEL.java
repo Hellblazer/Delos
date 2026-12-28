@@ -26,6 +26,8 @@ import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.stereotomy.processing.MissingSealException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -103,7 +105,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
     public KeyState append(KeyEvent event) {
         try {
             return complete(kel -> kel.append(event));
-        } catch (InvalidKeyEventException | MissingSealException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException
+                 | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -121,7 +124,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events));
-        } catch (InvalidKeyEventException | MissingSealException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException
+                 | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -139,7 +143,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events, attachments));
-        } catch (InvalidKeyEventException | MissingSealException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException
+                 | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -285,7 +290,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             @SuppressWarnings("unchecked")
             final var result = (T) kelSupplier.apply(func);
             return result;
-        } catch (InvalidKeyEventException | MissingSealException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException
+                 | MissingSealException e) {
             // The log did not take the event, and the caller has to know
             throw e;
         } catch (Throwable t) {

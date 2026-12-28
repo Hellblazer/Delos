@@ -134,7 +134,13 @@ public class CHOAM implements ConsensusEngine {
 
     public CHOAM(Parameters params) {
         scheduler = threads.scheduler();
-        this.store = new MVBlockStore(params.digestAlgorithm(), params.mvBuilder().clone().build());
+        final var mvStore = params.mvBuilder().clone().build();
+        try {
+            this.store = new MVBlockStore(params.digestAlgorithm(), mvStore);
+        } catch (RuntimeException e) {
+            mvStore.closeImmediately(); // or its file stays locked
+            throw e;
+        }
         this.checkpointManager = new CheckpointManagerImpl(store, params);
         this.params = params;
         this.blockChainState = new BlockChainStateHolder(params.digestAlgorithm(), params.maxPendingBlocks());
@@ -448,7 +454,7 @@ public class CHOAM implements ConsensusEngine {
 
     /**
      * The epoch at which the consensus of this member's current committee reported that it halted, if it has. The member
-     * then refuses new transactions; the next view builds a new consensus
+     * then refuses new transactions, unless it gets past that epoch after all; the next view builds a new consensus
      */
     public OptionalInt halted() {
         final var c = committeeState.getCommittee();
@@ -1657,8 +1663,9 @@ public class CHOAM implements ConsensusEngine {
                 return SubmitResult.newBuilder().setResult(Result.NO_COMMITTEE).build();
             }
             try {
-                return c.submitTxn(stx.transaction(), stx.refusedBy());
+                return c.submitTxn(stx);
             } catch (StatusRuntimeException e) {
+                stx.answerLost().set(true);
                 return SubmitResult.newBuilder()
                                    .setResult(Result.UNAVAILABLE)
                                    .setErrorMsg(e.getStatus().toString())

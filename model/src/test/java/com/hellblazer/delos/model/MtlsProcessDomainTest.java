@@ -101,7 +101,10 @@ public class MtlsProcessDomainTest {
                                                                      .setBatchInterval(Duration.ofMillis(50))
                                                                      .setEthereal(Config.newBuilder()
                                                                                         .setNumberOfEpochs(6)
-                                                                                        .setEpochLength(33))
+                                                                                        .setEpochLength(33)
+                                                                                        // it waits for the next view
+                                                                                        .setSlowestPace(
+                                                                                        Duration.ofMillis(200)))
                                                                      .build());
         params.setFounding(new Founding(nodes.stream().map(n -> n.member.getId()).toList(),
                                         Domain.settings(params, null), DigestAlgorithm.DEFAULT.getOrigin()));

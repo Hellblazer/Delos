@@ -64,6 +64,7 @@ public class ResolverClient implements ResolverService {
             metrics.recordInboundBandwidth(serializedSize);
             metrics.recordInboundLookupResponse(serializedSize);
         }
-        return Optional.ofNullable(result);
+        // the server gives an empty binding for one that it does not have
+        return Optional.of(result).filter(b -> !b.equals(Binding.getDefaultInstance()));
     }
 }

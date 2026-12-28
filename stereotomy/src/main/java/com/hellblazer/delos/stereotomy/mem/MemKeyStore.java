@@ -84,6 +84,10 @@ public class MemKeyStore implements StereotomyKeyStore {
         if (keyPair == null) {
             return;
         }
+        // The next key of an event is the current one of the rotation that follows it
+        if (Stream.of(keys, nextKeys, aliasedKeys).anyMatch(kept -> kept.containsValue(keyPair))) {
+            return;
+        }
         var privateKey = keyPair.getPrivate();
         if (privateKey instanceof Destroyable d) {
             try {

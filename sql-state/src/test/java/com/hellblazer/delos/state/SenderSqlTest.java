@@ -406,8 +406,7 @@ public class SenderSqlTest {
     public void whatIsNotReservedIsAllowed() throws Exception {
         found();
         execute(batch("create schema other", "create table other.t(id int primary key)", "insert into other.t values (1)",
-                      "alter schema other rename to another", "drop schema another cascade", "create role r",
-                      "set ignorecase true"));
+                      "alter schema other rename to another", "drop schema another cascade", "create role r"));
         try (var reader = state.newConnection(); var statement = reader.createStatement()) {
             assertTrue(statement.executeQuery("select height from delos_internal.current").next());
         }
