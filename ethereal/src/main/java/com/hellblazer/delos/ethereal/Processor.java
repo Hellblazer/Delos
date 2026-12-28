@@ -12,7 +12,10 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.ethereal.proto.EpochAnswer;
 import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
+import com.hellblazer.delos.ethereal.proto.Missing;
 import com.hellblazer.delos.ethereal.proto.Update;
+
+import java.util.function.Consumer;
 
 /**
  * @author hal.hildebrand
@@ -74,4 +77,15 @@ public interface Processor {
      * @param update - the Update from our partner
      */
     void updateFrom(Update update);
+
+    /** Have what this member has said so far outlast it. Nothing that {@link #whenNews} told may leave before this */
+    default void sync() {
+    }
+
+    /**
+     * Tell the listener of the units and votes this member makes, as it makes them. It is called by the threads of
+     * consensus and must not wait for anything. What it does not pass on, gossip does.
+     */
+    default void whenNews(Consumer<Missing> listener) {
+    }
 }

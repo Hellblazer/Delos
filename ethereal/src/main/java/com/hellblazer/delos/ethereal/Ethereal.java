@@ -102,6 +102,7 @@ public class Ethereal {
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
+    private volatile     Consumer<Missing>               news; // null if nobody wants to know
     private volatile     boolean                         stopped;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -382,6 +383,16 @@ public class Ethereal {
             }
 
             @Override
+            public void sync() {
+                journal.sync();
+            }
+
+            @Override
+            public void whenNews(Consumer<Missing> listener) {
+                news = listener;
+            }
+
+            @Override
             public Gossip gossip(Digest context) {
                 return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
             }
@@ -419,6 +430,14 @@ public class Ethereal {
             }
             log.trace("Stopped: {} on: {}", e.getMessage(), config.logLabel());
             return nothing;
+        }
+    }
+
+    /** What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later */
+    private void tell(Missing made) {
+        final var listener = news;
+        if (listener != null && !isSilent()) {
+            listener.accept(made);
         }
     }
 
@@ -817,7 +836,7 @@ public class Ethereal {
             }
         });
         final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics,
-                                    vouches, journal);
+                                    vouches, journal, this::tell);
         return new epoch(epoch, dg, adder, new AtomicBoolean(true));
     }
 

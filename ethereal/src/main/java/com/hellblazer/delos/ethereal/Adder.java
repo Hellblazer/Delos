@@ -27,6 +27,7 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -129,6 +130,8 @@ public class Adder {
     private final        int                        epoch;
     private final        Set<Digest>                failed;
     private final        ReentrantReadWriteLock     lock            = new ReentrantReadWriteLock(true);
+    private final        Consumer<Missing>          news;
+    private              Missing.Builder            made; // since the lock was taken, null if nothing. Guarded by it
     private final        int                        maxSize;
     private final        EtherealMetrics            metrics;
     private final        Map<Long, List<Waiting>>   missing         = new TreeMap<>();
@@ -204,16 +207,20 @@ public class Adder {
      */
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
-        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE);
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE, _ -> {
+        });
     }
 
     /**
      * @param journal - what this member's units and votes are written to, before the lock is released and so before a
      *                peer can be told of them
+     * @param news    - told of the units and votes this member makes, when it has made them and without the lock held.
+     *                What the journal has of them may not be on the disk yet
      */
     Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
           BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches,
-          ConsensusLog journal) {
+          ConsensusLog journal, Consumer<Missing> news) {
+        this.news = news;
         this.journal = journal;
         this.vouches = vouches;
         this.epoch = epoch;
@@ -380,6 +387,7 @@ public class Adder {
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             write(wpu); // a unit which is held is offered to others
             hold(wpu.hash(), wpu);
+            made().addUnits(wpu.serialized());
             checkIfMissing(wpu);
             prevote(wpu);
             commit(wpu);
@@ -1201,6 +1209,7 @@ public class Adder {
             journal.append(entry().setCommit(sc.signed()).build());
             wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
+            made().addCommits(sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
                 metrics.incrementUnitsCommitted();
@@ -1308,6 +1317,25 @@ public class Adder {
      * @param call
      * @return
      */
+    private Missing.Builder made() {
+        if (made == null) {
+            made = Missing.newBuilder().setEpoch(epoch);
+        }
+        return made;
+    }
+
+    /** Release the lock, and tell what was made while it was held */
+    private void release(ReentrantReadWriteLock.WriteLock writeLock) {
+        final var done = writeLock.getHoldCount() == 1 ? made : null;
+        if (done != null) {
+            made = null;
+        }
+        writeLock.unlock();
+        if (done != null) {
+            news.accept(done.build());
+        }
+    }
+
     private <T> T readLocked(Callable<T> call) {
         var readLock = lock.readLock();
         long waitStart = System.nanoTime();
@@ -1365,7 +1393,7 @@ public class Adder {
                 metrics.recordAdderLockHoldDuration(System.nanoTime() - holdStart);
                 metrics.recordBacklogSize(waiting.size());
             }
-            writeLock.unlock();
+            release(writeLock);
         }
     }
 
@@ -1396,7 +1424,7 @@ public class Adder {
                 metrics.recordAdderLockHoldDuration(System.nanoTime() - holdStart);
                 metrics.recordBacklogSize(waiting.size());
             }
-            writeLock.unlock();
+            release(writeLock);
         }
     }
 
@@ -1474,6 +1502,7 @@ public class Adder {
         journal.append(entry().setPrevote(spv.signed()).build());
         wpu.setState(State.PREVOTED);
         signedPrevotes.put(spv.hash(), spv.signed());
+        made().addPrevotes(spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {
             metrics.incrementUnitsProposed();
