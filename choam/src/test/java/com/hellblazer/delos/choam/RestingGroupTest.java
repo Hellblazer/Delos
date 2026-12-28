@@ -26,6 +26,8 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -127,20 +129,57 @@ public class RestingGroupTest {
     @ParameterizedTest(name = "members: {0}")
     @ValueSource(ints = { 4, 7 })
     public void eachTransactionIsExecutedInTime(int cardinality) throws Exception {
+        start(cardinality);
+        executeOverViews(List.copyOf(choams.values()));
+    }
+
+    /** The others have to go on without it, also into a committee that it is chosen for */
+    @Test
+    public void oneThatHaltsIsNotWaitedFor() throws Exception {
+        start(4);
+        halt();
+        executeOverViews(List.copyOf(choams.values()));
+    }
+
+    /**
+     * One of the next committee does not answer, and for its key the others wait for some epochs, in which they have
+     * nothing to say. No transaction is taken before that, and at the slowest pace it would take many minutes
+     */
+    @RepeatedTest(3)
+    public void theNextCommitteeIsChosenWithoutTransactions() throws Exception {
+        start(4);
+        halt();
+        // the checkpoint of the view is at height 1, and the committee of the next one in the block after it
+        assertTrue(Utils.waitForCondition(20_000, 20, () -> choams.values()
+                                                                  .stream()
+                                                                  .allMatch(c -> c.currentHeight() != null
+                                                                  && c.currentHeight().longValue() >= 2)),
+                   () -> "not chosen, heights: " + choams.values().stream().map(CHOAM::currentHeight).toList());
+    }
+
+    private void start(int cardinality) throws Exception {
         group(cardinality);
         routers.values().forEach(Router::start);
         choams.values().forEach(CHOAM::start);
         assertTrue(Utils.waitForCondition(30_000, 20, () -> choams.values().stream().allMatch(CHOAM::active)),
                    () -> "not active, heights: " + choams.values().stream().map(CHOAM::currentHeight).toList());
+    }
 
-        var from = List.copyOf(choams.values());
+    private void halt() {
+        var halted = choams.keySet().iterator().next();
+        routers.remove(halted).close(Duration.ofSeconds(0));
+        choams.remove(halted).stop();
+        executed.remove(halted);
+    }
+
+    private void executeOverViews(List<CHOAM> from) throws Exception {
         var views = new HashSet<Digest>();
         var slowest = 0L;
         var submitted = 0;
         while (views.size() < VIEWS) {
             assertTrue(submitted < 200, "the committee stays: " + views);
             var start = System.nanoTime();
-            submit(from.get(submitted % cardinality).getSession(), submitted++);
+            submit(from.get(submitted % from.size()).getSession(), submitted++);
             slowest = Math.max(slowest, System.nanoTime() - start);
             views.add(from.getFirst().getViewId());
             Thread.sleep(submitted % 3 * 200);
