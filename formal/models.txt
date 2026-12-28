@@ -176,6 +176,13 @@ choam/Checkpoints  CheckpointLooksOnce    RightState
 choam/Checkpoints  CheckpointSignsAgain   SignsOne
 choam/Checkpoints  CheckpointReachGoneOn  NeverGoneOn
 choam/Checkpoints  CheckpointReachNoted   NeverNoted
+choam/CheckpointTurns  TurnsHold        holds
+choam/CheckpointTurns  TurnsBefore      Starts
+choam/CheckpointTurns  TurnsErrorLost   Starts
+choam/CheckpointTurns  TurnsNoWait      FailsOfAnError
+choam/CheckpointTurns  TurnsTwoSteps    FailsOfAnError
+choam/CheckpointTurns  TurnsUnwanted    OnlyWanted
+choam/CheckpointTurns  TurnsReachMeets  NeverMeets
 recovery/LogReplay  ReplaySafe         holds
 recovery/LogReplay  ReplayLive         holds
 recovery/LogReplay  ReplayAnswers      NoContradiction
