@@ -204,6 +204,7 @@ abstract public class AbstractLifecycleTest {
         assertTrue(clearTxns, "Transactions did not clear: " + Collections.singletonList(
         transactioneers.stream().mapToInt(t -> t.inFlight()).filter(t -> t == 0).toArray()));
 
+        final var together = new AtomicReference<ULong>();
         final var synchd = Utils.waitForCondition(30_000, 1000, () -> {
 
             var max = members.stream()
@@ -213,6 +214,7 @@ abstract public class AbstractLifecycleTest {
                              .map(cb -> cb.height())
                              .max((a, b) -> a.compareTo(b))
                              .get();
+            together.set(max);
             return members.stream()
                           .map(m -> updaters.get(m))
                           .map(ssm -> ssm.getCurrentBlock())
@@ -230,28 +232,21 @@ abstract public class AbstractLifecycleTest {
 
         choams.values().forEach(e -> e.stop());
         routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
-        final ULong target = updaters.values()
-                                     .stream()
-                                     .map(ssm -> ssm.getCurrentBlock())
-                                     .filter(cb -> cb != null)
-                                     .map(cb -> cb.height())
-                                     .max((a, b) -> a.compareTo(b))
-                                     .get();
-        // Allow nodes to be within 1 block of target to account for TOCTOU race:
-        // Between the pre-stop sync check and actual stop() call, one node could advance
-        final var heights = updaters.values()
-                                    .stream()
-                                    .map(ssm -> ssm.getCurrentBlock())
-                                    .filter(cb -> cb != null)
-                                    .map(cb -> cb.height())
-                                    .toList();
-        final var minHeight = target.compareTo(ULong.valueOf(1)) >= 0 ? target.subtract(ULong.valueOf(1)) : ULong.valueOf(0);
-        final var maxHeight = target.add(ULong.valueOf(1));
-        final long outOfRange = heights.stream()
-                                      .filter(h -> h.compareTo(minHeight) < 0 ||
-                                                   h.compareTo(maxHeight) > 0)
-                                      .count();
-        assertEquals(0, outOfRange, "members diverged beyond acceptable tolerance: " + heights);
+        // The members stop one after the other, and those still at work go on without the others meanwhile. How far they get
+        // says nothing. None can be behind where all were, and those which stopped at the same height have the same block
+        final var stoppedAt = updaters.values()
+                                      .stream()
+                                      .map(ssm -> ssm.getCurrentBlock())
+                                      .filter(cb -> cb != null)
+                                      .toList();
+        final var heights = stoppedAt.stream().map(cb -> cb.height()).toList();
+        assertTrue(heights.stream().allMatch(h -> h.compareTo(together.get()) >= 0),
+                   "a member is behind: " + together.get() + ", where all were: " + heights);
+        final var hashes = new HashMap<ULong, Digest>();
+        stoppedAt.forEach(cb -> {
+            var other = hashes.putIfAbsent(cb.height(), cb.blkHash());
+            assertTrue(other == null || other.equals(cb.blkHash()), "members have different blocks at: " + cb.height());
+        });
 
         System.out.println("Final state: " + members.stream()
                                                     .map(m -> updaters.get(m))
