@@ -966,13 +966,13 @@ public class View {
 
     /**
      * Called as long as the view does not change. If there is something to change, and no vote on it has come, the
-     * observers may all be gone
+     * observers may all be gone. If there is nothing, as a member that some have voted out is back, nobody owes a vote
      */
     void awaitVoters(boolean change) {
         viewChange(() -> {
             if (change) {
                 lookForVoters();
-            } else if (votes.isEmpty()) {
+            } else {
                 awaitNobody();
             }
         });
@@ -1231,7 +1231,7 @@ public class View {
                 } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
                     hasten(1); // the others are ahead
                 }
-                lookForVoters();
+                awaitVoters(viewManagement.awaitsChange());
                 scheduleFinalizeViewChange(1);
                 return;
             }
@@ -1240,7 +1240,7 @@ public class View {
                          attempt, votes.observersAt(ViewVotes.levelOf(attempt, false)),
                          votes.observersAt(ViewVotes.levelOf(attempt, true)), viewMajority(), currentView(),
                          node.getId());
-                lookForVoters();
+                awaitVoters(viewManagement.awaitsChange());
                 scheduleFinalizeViewChange(1);
                 return;
             }
