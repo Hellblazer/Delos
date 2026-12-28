@@ -72,14 +72,14 @@ It says so: a member that is asked for a block it has dropped answers with the l
 
 The default gossip duration is one second, which is also that of the broadcast of blocks. The ordering has its own, `ProducerParameters.gossipDuration`, of 100 ms. The election waits at least one gossip duration per round.
 
-Members of a committee rest while there is nothing to order, and then make a unit once a second (`Config.Builder.setSlowestPace`, zero for members that do not rest). An idle group of four uses a third less processor time so, and writes do not wait for it: the median was 1.4 to 1.6 s, and 2.2 to 2.4 s in groups that did not rest. The next view of an idle group comes later, as a view ends after a number of epochs. While the next committee is chosen and in the last epoch, members do not rest. What waits for the next view of an idle group waits longer:
+Members of a committee rest while there is nothing to order, and then make a unit once a second (`Config.Builder.setSlowestPace`, zero for members that do not rest). An idle group of four uses a third less processor time so, and writes do not wait for it: the median was 1.4 to 1.6 s, and 2.2 to 2.4 s in groups that did not rest, measured in one JVM with pauses of up to 4 seconds between the writes. The next view of an idle group comes later, as a view ends after a number of epochs. While the next committee is chosen and in the last epoch, members do not rest. What waits for the next view of an idle group waits longer:
 
 - A member that joins from a checkpoint. `active()` is false until the next view, which takes about 7 seconds with the defaults in a busy group, and about a minute in an idle one. The time grows with the pace, `numberOfEpochs` and `epochLength`.
 - A change of the committee after a member has left or been removed, and a member whose consensus has halted. The next committee is chosen at the beginning of a view, so one that is lost after that keeps its seat in the next view too: up to two views, or two minutes in an idle group and 14 seconds in a busy one. For that long a committee of four cannot lose another member and go on.
 - The keys that the members of a committee sign with, which are new in each view.
 - The next checkpoint, so the blocks that are kept are those of a longer time.
 
-Any write wakes the members until it is ordered, so the views of a group with steady writes are not longer.
+Any write wakes the members until it is ordered, so the views of a group are not longer while its writes follow each other without a pause. With pauses between them they are longer, up to those of an idle group.
 
 ## Consequences
 

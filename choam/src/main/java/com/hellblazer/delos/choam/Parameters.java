@@ -580,7 +580,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
         /**
          * A transaction takes 10 to 50 rounds of the gossip of the ordering, until enough members have signed its block:
-         * 1 to 5 seconds at this, and 2.2 in the median, measured at the members of a committee of four and of seven. The
+         * 1 to 5 seconds at this, and about 1.5 in the median, measured at the members of a committee of four and of seven. The
          * others wait for the broadcast of the block as well. A shorter one costs an idle group more, as its units and
          * votes are signed and checked whether there is anything to order or not: at this 0.2 cores for the four together
          * and 0.7 for the seven, and half as much again if they do not rest. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
