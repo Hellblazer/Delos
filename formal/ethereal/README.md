@@ -158,7 +158,7 @@ Java at `0149f59e`: Room is `Adder.beyondWindow`, Offered is `Adder.missing`, Ou
 | FarWithoutTell | without fairness of Tell | IsTold is violated |
 | FarReachTold | | shows that a member is told |
 
-Java at `0149f59e`, in `Ethereal`: Tell is `countFarDealers`, Pulled is `epochFor`, and Holds is `newEpoch`, which drops the epoch before the last. Fairness of Tell is gossip that names the far epoch and brings its first units. `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne` is the Java test. What a member can still do after it was told is not in this result.
+Java at `0149f59e`, in `Ethereal`: Tell is `countFarDealers`, Pulled is `epochFor`, and Holds is `newEpoch`, which drops the epoch before the last. Fairness of Tell is gossip that names the far epoch and brings its first units. `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne` is the Java test. What a member can do after it was told is in [LostEpochs.tla](LostEpochs.tla), below.
 
 # May a member rest while there is nothing to order?
 
@@ -183,3 +183,30 @@ A faulty member that makes units on two levels of every epoch (LiarUnits and Lia
 Java at `1210decf`: Wants is the opposite of `Creator.mayRest`, whose reasons are `DataSource.hasData`, the units in `Ethereal.carrying`, a candidate above the own level, and `Config.slowestPaceMs` (Tick). Leave is `Creator.update` with `newEpoch`, and Again is `Ethereal.whenLost`. `RestingCreatorTest` and `RestingCommitteeTest` test the rule in Java.
 
 Assumed: every step possible at a correct member is taken in the end, and what one correct member has output the others get. Not in the model: the leader vote, so a write is ordered a fixed number of levels up; epochs that are dropped or that a member may not enter yet; restarts; more than four members; and how long anything takes.
+
+# Does a member that lost whole epochs come back?
+
+A member drops an epoch when it opens a later one, `Config.epochsHeld` further on. One that was away for longer has halted: the units it lacks are not to be had any more. It asks the others for what they ordered, epoch by epoch, and then makes units again. [Handover.tla](Handover.tla) is about what it takes from them, and [LostEpochs.tla](LostEpochs.tla) about where it goes on. Both have three correct members and a faulty one, and hold three epochs.
+
+**Result.** What f + 1 members say alike is right, and there are always as many that can say it, as long as they keep what they ordered for the whole view. The member then goes on in the first epoch that is not lost, once all before it are ordered here. With that the group never comes to a stop before the last epoch of the model (NeverStuck). It holds as well that each lost epoch is in the logs of more than f correct members (StillThere), that no correct member makes units of an epoch before the one before it has ended (UnitsAfterEnd), and that none has an epoch open whose predecessor cannot be ordered yet (OpenInTime).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| GiveHolds | nine epochs | all hold |
+| GiveOne | the word of one member is enough | NoneWrong is violated |
+| GiveThree | f + 2 have to agree | GoesOn is violated |
+| GiveKeepThree | members keep only what they ordered in the last three epochs | GoesOn is violated |
+| LostHolds | seven epochs | all hold |
+| LostOwnUnits | a member cannot order an epoch that it makes no units in | all hold |
+| LostFirst | it goes on in the first epoch that it has not ordered | NeverStuck is violated |
+| LostNewest | it goes on in the newest epoch that it may enter | NeverStuck is violated |
+| LostNext | it only ever goes to the epoch after its last | NeverStuck is violated |
+| LostReachHalt, LostReachOrdered | | show that a member halts, and that it may go on in an epoch it has ordered already |
+
+In LostFirst the member has ordered the newest epoch, but that one has not ended, as one share is missing: the one that this member would give. The epoch after it cannot begin, and nobody asks the member for its share.
+
+With seven members, two of them faulty, both models were checked once by hand: Handover with seven epochs (12,354 states), and LostEpochs with four (9,927,944 states, and 5,531,677 as in LostOwnUnits). These runs are not in the build, the second as it is too long.
+
+Java at `cd735731`: in `Ethereal`, Open is `epochFor` with `newEpoch`, MayEnter is `mayEnter`, and Past is `countFarDealers` with `lost`, which also hears the oldest epoch that a partner says it holds. Regain is `LostEpochs`, where `enough` is f + 1, and `OrderedEpochs` reads the answers from the log. Leap is `Creator.update` with `EpochOrder.reachable`.
+
+Assumed: what a member has ordered is in its log before it counts as ordered (`Ethereal.record`), the log keeps all epochs of the view, and a unit can be had while another correct member that is up holds its epoch. Not in the models: the votes on units inside an epoch, an epoch that is taken only in part, damaged logs, the change of view, and how long anything takes.
