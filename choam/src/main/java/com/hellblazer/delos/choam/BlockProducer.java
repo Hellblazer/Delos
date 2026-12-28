@@ -25,6 +25,9 @@ import java.util.Map;
  * @author hal.hildebrand
  */
 public interface BlockProducer {
+    /** @return the block with all that came with it if this member's chain has it, else null. Some of its certifications may not be valid */
+    CertifiedBlock certified(ULong height, Digest hash);
+
     Block checkpoint();
 
     void onFailure();

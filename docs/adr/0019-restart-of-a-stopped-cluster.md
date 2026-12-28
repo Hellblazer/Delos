@@ -24,13 +24,19 @@ The key of the view is the first entry of that log, and is written and synced be
 
 On start a member verifies the chain in its block store and restores the head. It then waits until the members of its committee are known in the membership, or after a number of attempts until a quorum of them is, and takes up its seat.
 
-The log is replayed epoch by epoch, and the member stays silent towards its peers until the replay is done. The replay yields the same preblocks in the same order, so block production and the assembly of the next committee go through the view again and reach the same point. Validations for blocks that are not certified yet are offered after the replay.
+The log is replayed epoch by epoch, and the member stays silent towards its peers until the replay is done. The replay yields the same preblocks in the same order, so block production and the assembly of the next committee go through the view again and reach the same point. After the replay the member sends its signatures of the blocks that are not certified yet to the others with a seat.
 
 Besides consensus itself the log holds notes (`ConsensusNotes`): the height and hash of each block the member signed, the checkpoint it made at the start of the view, and the keys of the members it knew. After a restart it signs no other block for a height it has signed. If the replay gives another block for such a height, it signs no more blocks in that view, and still votes. The keys are needed to verify transactions of a member that does not come back.
 
 The log also has the epochs that were given to this member by others: their units, and after them an entry with the order. In the replay they are handed on from that entry, and the member's own units and votes there are passed over. Units without that entry are from a stop half way. They are ignored, and the member asks again.
 
 A stop can fall in the middle of a view change, with some members a block ahead of others. A restarted member asks the others for blocks it has missed (`MissedBlocks.resume`), and goes on asking until a view begins that it did not get that way. It asks the newest membership it knows of. If more than `t` members have a next block that does not follow its own, its store is of another chain, and it fails.
+
+### Signatures of blocks are not ordered
+
+A member sends its signature of a block straight to the others with a seat (`BlockSignatures`), since the signature is of a block whose place consensus has already decided. It syncs the log first, as the note of the signature must outlast the member. A message that fails is sent again. A member that lacks a majority for a block asks the others for their signatures, one after the other, until it has one. While it has its seat in the view it answers such questions from its store too, for the blocks of the view that are still there. A member that was away for longer gets the blocks from the chain of the others, with their signatures. So does one that still lacks the last block of a view when the others have gone on to the next: they send what they had not sent yet once more, and answer no more questions.
+
+Signatures of a block the member has not made yet are kept until it makes it. Each of the others can only have its own kept, and only up to a bound of its own.
 
 ### The next committee is decided from ordered data only
 
@@ -39,7 +45,7 @@ Members that start again do not know the same membership at the same time, and c
 - The members of the committee and its majority are those listed in the view that wins the vote.
 - A join counts once more members of the present committee than can be faulty have passed on the same one. At least one of them is correct and has verified it.
 - The view proposals of a member are numbered (`Views.number`), and the one with the highest number counts. A proposal can be repeated by anyone, and an old one must not replace a newer one.
-- A vote without a majority is repeated in each epoch, over what has been ordered by then. Views, joins and validations of a member are offered again until they are ordered.
+- A vote without a majority is repeated in each epoch, over what has been ordered by then. Views and joins of a member are offered again until they are ordered.
 - A view whose committee has a size that `Dag.validate` refuses is neither proposed nor voted for.
 
 `Views.number` is the one new field on the wire. The certification of blocks does not change.

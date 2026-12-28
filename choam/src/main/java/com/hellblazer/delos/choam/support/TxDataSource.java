@@ -12,7 +12,6 @@ import com.google.protobuf.MessageLite;
 import com.hellblazer.delos.choam.proto.Assemblies;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
-import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.ethereal.DataSource;
 import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
@@ -45,9 +44,9 @@ public class TxDataSource implements DataSource {
      * to fit into one message, and gRPC refuses those over 4 MiB.
      */
     public static final  int MAX_BATCH_BYTES = 2 * 1024 * 1024;
-    /** What a unit may hold besides its transactions: assemblies, validations, and what consensus adds to its data */
+    /** What a unit may hold besides its transactions: assemblies, and what consensus adds to its data */
     private static final int UNIT_OVERHEAD   = 256 * 1024;
-    /** The most of the assemblies, and of the validations, that go into one unit. The others wait for the next */
+    /** The most of the assemblies that go into one unit. The others wait for the next */
     private static final int SHARE           = 112 * 1024;
 
     private final Duration                   batchInterval;
@@ -57,7 +56,6 @@ public class TxDataSource implements DataSource {
     private final ChoamMetrics               metrics;
     private final BatchingQueue<Transaction> processing;
     private final BlockingQueue<Assemblies>  assemblies  = new LinkedBlockingQueue<>();
-    private final BlockingQueue<Validate>    validations = new LinkedBlockingQueue<>();
     private final Queue<Transaction>         again       = new ConcurrentLinkedQueue<>();
     private final BooleanSupplier            busy;
     private volatile boolean                 refused; // a transaction, for which the next epoch or committee has room
@@ -110,10 +108,10 @@ public class TxDataSource implements DataSource {
 
     public void close() {
         if (metrics != null) {
-            metrics.dropped(processing.size(), validations.size(), assemblies.size());
+            metrics.dropped(processing.size(), assemblies.size());
         }
-        log.debug("Closing with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
-                  processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
+        log.debug("Closing with remaining txns: {}({}:{}) assemblies: {} on: {}", processing.size(),
+                  processing.added(), processing.taken(), assemblies.size(), member.getId());
     }
 
     public void drain() {
@@ -124,7 +122,7 @@ public class TxDataSource implements DataSource {
 
     @Override
     public boolean hasData() {
-        return !assemblies.isEmpty() || !validations.isEmpty() || busy.getAsBoolean()
+        return !assemblies.isEmpty() || busy.getAsBoolean()
         || (!draining.get() && (refused || getRemainingTransactions() > 0));
     }
 
@@ -161,11 +159,11 @@ public class TxDataSource implements DataSource {
             }
         }
         fill(builder);
-        if (draining.get() && builder.getAssembliesCount() == 0 && builder.getValidationsCount() == 0) {
+        if (draining.get() && builder.getAssembliesCount() == 0) {
             var target = System.currentTimeMillis() + patience().toMillis();
             while (System.currentTimeMillis() < target) {
                 fill(builder);
-                if (builder.getAssembliesCount() > 0 || builder.getValidationsCount() > 0) {
+                if (builder.getAssembliesCount() > 0) {
                     break;
                 }
                 try {
@@ -178,12 +176,10 @@ public class TxDataSource implements DataSource {
 
         ByteString bs = builder.build().toByteString();
         if (metrics != null) {
-            metrics.publishedBatch(builder.getTransactionsCount(), bs.size(), builder.getValidationsCount(),
-                                   builder.getAssembliesCount());
+            metrics.publishedBatch(builder.getTransactionsCount(), bs.size(), builder.getAssembliesCount());
         }
-        log.trace("Unit data: {} txns, {} validations, {} assemblies totalling: {} bytes  on: {}",
-                  builder.getTransactionsCount(), builder.getValidationsCount(), builder.getAssembliesCount(),
-                  bs.size(), member.getId());
+        log.trace("Unit data: {} txns, {} assemblies totalling: {} bytes  on: {}", builder.getTransactionsCount(),
+                  builder.getAssembliesCount(), bs.size(), member.getId());
         return bs;
     }
 
@@ -198,10 +194,6 @@ public class TxDataSource implements DataSource {
 
     public int getRemainingTransactions() {
         return processing.size() + again.size();
-    }
-
-    public int getRemainingValidations() {
-        return validations.size();
     }
 
     public boolean offer(Assemblies assemblies) {
@@ -222,17 +214,13 @@ public class TxDataSource implements DataSource {
         }
     }
 
-    public boolean offer(Validate generateValidation) {
-        return woken(validations.offer(generateValidation));
-    }
-
     /**
      * A new epoch: the number of units that may carry transactions applies afresh. Transactions accepted and not yet put
      * into a unit are kept for the new epoch, as their submitters were told they were published.
      */
     public void reset() {
-        log.debug("Resetting with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
-                  processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
+        log.debug("Resetting with remaining txns: {}({}:{}) assemblies: {} on: {}", processing.size(),
+                  processing.added(), processing.taken(), assemblies.size(), member.getId());
         processing.renew();
         refused = false;
     }
@@ -276,6 +264,5 @@ public class TxDataSource implements DataSource {
 
     private void fill(UnitData.Builder unit) {
         move(assemblies, unit::addAssemblies);
-        move(validations, unit::addValidations);
     }
 }

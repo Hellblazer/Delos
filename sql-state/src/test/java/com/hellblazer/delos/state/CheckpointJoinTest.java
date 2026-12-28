@@ -15,6 +15,7 @@ import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.LongStream;
 
@@ -54,6 +55,12 @@ public class CheckpointJoinTest extends AbstractLifecycleTest {
     @Override
     protected int checkpointBlockSize() {
         return 3;
+    }
+
+    /** The checkpoint comes with a later view, and nothing is written until then */
+    @Override
+    protected Duration slowestPace() {
+        return Duration.ofMillis(100);
     }
 
     @Override

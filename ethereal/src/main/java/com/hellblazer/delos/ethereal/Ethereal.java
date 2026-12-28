@@ -102,6 +102,7 @@ public class Ethereal {
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
+    private volatile     Consumer<Missing>               news; // null if nobody wants to know
     private volatile     boolean                         stopped;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -382,6 +383,16 @@ public class Ethereal {
             }
 
             @Override
+            public void sync() {
+                journal.sync();
+            }
+
+            @Override
+            public void whenNews(Consumer<Missing> listener) {
+                news = listener;
+            }
+
+            @Override
             public Gossip gossip(Digest context) {
                 return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
             }
@@ -393,13 +404,23 @@ public class Ethereal {
 
             @Override
             public Update update(Update update) {
-                return unlessStopped(() -> open.update(update), Update.getDefaultInstance());
+                return update(update, null);
+            }
+
+            @Override
+            public Update update(Update update, Digest partner) {
+                return unlessStopped(() -> open.update(update, partner), Update.getDefaultInstance());
             }
 
             @Override
             public void updateFrom(Update update) {
+                updateFrom(update, null);
+            }
+
+            @Override
+            public void updateFrom(Update update, Digest partner) {
                 unlessStopped(() -> {
-                    open.updateFrom(update);
+                    open.updateFrom(update, partner);
                     return null;
                 }, null);
             }
@@ -419,6 +440,14 @@ public class Ethereal {
             }
             log.trace("Stopped: {} on: {}", e.getMessage(), config.logLabel());
             return nothing;
+        }
+    }
+
+    /** What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later */
+    private void tell(Missing made) {
+        final var listener = news;
+        if (listener != null && !isSilent()) {
+            listener.accept(made);
         }
     }
 
@@ -506,6 +535,11 @@ public class Ethereal {
 
             @Override
             public Update update(Update update) {
+                return update(update, null);
+            }
+
+            @Override
+            public Update update(Update update, Digest partner) {
                 final var builder = Update.newBuilder();
                 if (isSilent()) {
                     return builder.build();
@@ -514,7 +548,7 @@ public class Ethereal {
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing);
+                        epoch.adder().updateFrom(missing, seatOf(partner));
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
@@ -525,17 +559,27 @@ public class Ethereal {
 
             @Override
             public void updateFrom(Update update) {
+                updateFrom(update, null);
+            }
+
+            @Override
+            public void updateFrom(Update update, Digest partner) {
                 if (isSilent()) {
                     return;
                 }
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing);
+                        epoch.adder().updateFrom(missing, seatOf(partner));
                     }
                 });
             }
         };
+    }
+
+    /** @return the partner's index in the committee, or -1 if it is unknown or its connection does not prove who it is */
+    private short seatOf(Digest partner) {
+        return partner == null ? -1 : config.seats().getOrDefault(partner, (short) -1);
     }
 
     /** Whether this has nothing to say or hear: it has not caught up with its log yet, or has been stopped */
@@ -585,8 +629,8 @@ public class Ethereal {
     }
 
     /**
-     * Have the creator look again when there is something to say, and when its last unit gets old. All else that ends a
-     * rest comes with a unit. What is told while the creator looks is seen by the next look.
+     * Have the creator look again when there is something to say, and when its last unit gets old enough. All else that ends
+     * a rest comes with a unit. What is told while the creator looks is seen by the next look.
      */
     private void pace() {
         while (started.get()) {
@@ -700,7 +744,9 @@ public class Ethereal {
 
                 // the creator already knows about units created by this node.
                 if (unit.creator() != config.pid()) {
-                    creator.consume(unit);
+                    if (creator.consume(unit)) {
+                        wake.release(); // the pacer may be waiting for the slowest pace
+                    }
                 }
             }));
         } catch (RejectedExecutionException e) {
@@ -817,7 +863,7 @@ public class Ethereal {
             }
         });
         final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics,
-                                    vouches, journal);
+                                    vouches, journal, this::tell);
         return new epoch(epoch, dg, adder, new AtomicBoolean(true));
     }
 

@@ -72,6 +72,7 @@ public class ChRbcGossip {
     private final    List<Member>                                    others;
     private final    AtomicBoolean                                   started  = new AtomicBoolean();
     private final    Allowance                                       allowance = new Allowance(System::nanoTime);
+    private final    Push                                            push;
     private final    Terminal                                        terminal = new Terminal();
     private final    ScheduledExecutorService                        scheduler;
     private final    int                                             retryLimit;
@@ -139,6 +140,7 @@ public class ChRbcGossip {
         // A turn with itself brings nothing
         others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
         committee = others.stream().map(Member::getId).collect(Collectors.toUnmodifiableSet());
+        push = new Push(id, member.getId(), others, this::send, processor::sync, scheduler);
     }
 
     /**
@@ -160,6 +162,7 @@ public class ChRbcGossip {
         Duration initialDelay = duration.plusMillis(Entropy.nextBitsStreamLong(duration.toMillis()));
         log.trace("Starting GossipService[{}] on: {}", id, member.getId());
         comm.register(id, terminal, validator);
+        processor.whenNews(push::tell);
         try {
             scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
                 try {
@@ -183,6 +186,7 @@ public class ChRbcGossip {
             return;
         }
         log.trace("Stopping GossipService [{}] for {}", id, member.getId());
+        push.stop();
         comm.deregister(id);
         final var current = scheduled;
         scheduled = null;
@@ -271,6 +275,20 @@ public class ChRbcGossip {
             takeTurn(next);
         } catch (RejectedExecutionException e) {
             log.trace("Reject scheduling on: {}", member.getId());
+        }
+    }
+
+    /** @return false if the partner cannot be reached */
+    private boolean send(Member partner, Update made) {
+        try (var link = comm.connect(partner)) {
+            if (link == null) {
+                return false;
+            }
+            link.update(ContextUpdate.newBuilder().setUpdate(made).build());
+            return true;
+        } catch (StatusRuntimeException | IOException e) {
+            log.debug("Telling[{}]: {} failed: {} on: {}", id, partner.getId(), e.getMessage(), member.getId());
+            return false;
         }
     }
 
@@ -414,7 +432,7 @@ public class ChRbcGossip {
             return;
         }
         try {
-            var u = processor.update(update);
+            var u = processor.update(update, link.getMember().getId());
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
                 link.update(ContextUpdate.newBuilder().setUpdate(u).build());
@@ -469,7 +487,7 @@ public class ChRbcGossip {
         public void update(ContextUpdate request, Digest from) {
             log.trace("gossip update with {} on: {}", from, member.getId());
             try {
-                processor.updateFrom(request.getUpdate());
+                processor.updateFrom(request.getUpdate(), from);
             } catch (IllegalStateException e) {
                 // CRITICAL (Delos-sxh3): Equivocation detected by Adder
                 // Log and continue gracefully - do not disrupt RPC or gossip service

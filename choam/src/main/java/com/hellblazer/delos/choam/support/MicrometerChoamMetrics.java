@@ -36,7 +36,6 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
     private final Counter                   completedTransactions;
     private final Counter                   droppedReassemblies;
     private final Counter                   droppedTransactions;
-    private final Counter                   droppedValidations;
     private final Counter                   failedTransactions;
     private final EtherealMetrics           producerMetrics;
     private final DistributionSummary       publishedBytes;
@@ -79,11 +78,6 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
                                      .description("Number of dropped reassemblies")
                                      .tags("context", contextTag)
                                      .register(registry);
-
-        droppedValidations = Counter.builder("choam.validations.dropped")
-                                    .description("Number of dropped validations")
-                                    .tags("context", contextTag)
-                                    .register(registry);
 
         // Transaction lifecycle counters
         cancelledTransactions = Counter.builder("choam.transactions.cancelled")
@@ -194,9 +188,8 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
     }
 
     @Override
-    public void dropped(int transactions, int validations, int reassemblies) {
+    public void dropped(int transactions, int reassemblies) {
         droppedTransactions.increment(transactions);
-        droppedValidations.increment(validations);
         droppedReassemblies.increment(reassemblies);
     }
 
@@ -216,11 +209,15 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
     }
 
     @Override
-    public void publishedBatch(int transactions, int byteSize, int validations, int joins) {
+    public void publishedBatch(int transactions, int byteSize, int joins) {
         publishedTransactions.increment(transactions);
         publishedBytes.record(byteSize);
-        publishedValidations.increment(validations);
         publishedJoins.increment(joins);
+    }
+
+    @Override
+    public void publishedValidation() {
+        publishedValidations.increment();
     }
 
     @Override

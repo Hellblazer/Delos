@@ -82,6 +82,9 @@ public class Creator {
     private final        LongSupplier                         nanoTime;
     // most nanoseconds from one unit to the next while there is nothing to order, 0 if this does not rest
     private final        long                                 slowestPace;
+    // least nanoseconds from one unit to the next, unless correct members are ahead
+    private final        long                                 fastestPace;
+    private              boolean                              early; // for the next unit, though there is a reason for it
     private              long                                 lastMade;
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
@@ -105,6 +108,7 @@ public class Creator {
         this.unordered = unordered;
         this.nanoTime = nanoTime;
         this.slowestPace = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
+        this.fastestPace = Math.min(slowestPace, TimeUnit.MILLISECONDS.toNanos(config.fastestPaceMs()));
         this.lastMade = nanoTime.getAsLong();
         this.conf = config;
         this.ds = ds;
@@ -183,26 +187,31 @@ public class Creator {
      * This prevents Byzantine nodes from exploiting the transition window between update() and
      * createUnit() to inject units with old epoch values.
      */
-    public synchronized void consume(Unit u) {
+    public synchronized boolean consume(Unit u) {
         log.trace("Processing next unit: {} on: {}", u, conf.logLabel());
         update(u);
         createUnits();
+        return early;
     }
 
     /**
      * Make the units that this rested from, if there is a reason for them now. To be called when the data source may have
      * something, and after the time this returns.
      *
-     * @return the nanoseconds until the next unit is due though there is nothing to order
+     * @return the nanoseconds until the next unit is due
      */
     synchronized long wake() {
         createUnits();
-        final var left = slowestPace - (nanoTime.getAsLong() - lastMade);
+        final var since = nanoTime.getAsLong() - lastMade;
+        if (early) {
+            return Math.max(1, fastestPace - since);
+        }
         // one that is due and was not made lacks parents, and is made when they come
-        return left > 0 ? left : slowestPace;
+        return since < slowestPace ? slowestPace - since : slowestPace;
     }
 
     private void createUnits() {
+        early = false;
         var built = ready();
         while (built != null) {
             log.trace("Ready, creating unit on: {}", conf.logLabel());
@@ -215,19 +224,32 @@ public class Creator {
      * Whether there is no reason for a unit now. The reasons are: this member has something to say; a unit with data is
      * not ordered yet, which takes units on the levels above it; another member is ahead, so it had a reason, and may need
      * the units of this one as parents; or the last unit is old. One member ahead is enough: were this to wait for more,
-     * those with a reason could wait for each other. The first unit of an epoch does not come here and is never held back.
+     * those with a reason could wait for each other.
+     * <p>
+     * With a reason, a unit waits until the last one is as old as the fastest pace. It does not if a correct member is
+     * ahead, which has waited for its own: that takes more members than may be faulty, as one that lies would have all the
+     * others go as fast as it does. The first unit of an epoch does not come here and is never held back.
      */
     private boolean mayRest(int level) {
-        if (slowestPace == 0 || ds == null || ds.hasData() || unordered.test(epoch.get())) {
+        if (slowestPace == 0 || ds == null) {
             return false;
         }
+        var ahead = 0;
         for (int i = 0; i < conf.nProc(); i++) {
             final var other = candidates.get(i);
             if (i != conf.pid() && other != null && other.level() > level) {
-                return false;
+                ahead++;
             }
         }
-        return nanoTime.getAsLong() - lastMade < slowestPace;
+        if (ahead > conf.toleranceLevel()) {
+            return false;
+        }
+        final var since = nanoTime.getAsLong() - lastMade;
+        if (ahead > 0 || ds.hasData() || unordered.test(epoch.get())) {
+            early = since < fastestPace;
+            return early;
+        }
+        return since < slowestPace;
     }
 
     public void start() {

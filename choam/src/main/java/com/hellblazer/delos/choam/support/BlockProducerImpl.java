@@ -14,7 +14,6 @@ import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.fsm.Combine;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
@@ -40,6 +39,7 @@ public class BlockProducerImpl implements BlockProducer {
     private final Combine.Transitions                            transitions;
     private final Logger                                         log;
     private final Supplier<Block>                                checkpointSupplier;
+    private final BlockStore                                     store;
 
     /**
      * Constructs a BlockProducerImpl with required dependencies.
@@ -51,11 +51,13 @@ public class BlockProducerImpl implements BlockProducer {
      * @param transitions         FSM transitions for error handling
      * @param log                 logger instance
      * @param checkpointSupplier  supplier for checkpoint blocks (delegates to CHOAM.checkpoint())
+     * @param store               the blocks of this member's chain
      */
     public BlockProducerImpl(Parameters params, BlockChainStateHolder blockChainState,
                              CheckpointManager checkpointManager,
                              com.hellblazer.delos.choam.membership.MembershipProvider combine,
-                             Combine.Transitions transitions, Logger log, Supplier<Block> checkpointSupplier) {
+                             Combine.Transitions transitions, Logger log, Supplier<Block> checkpointSupplier,
+                             BlockStore store) {
         this.params = params;
         this.blockChainState = blockChainState;
         this.checkpointManager = checkpointManager;
@@ -63,6 +65,12 @@ public class BlockProducerImpl implements BlockProducer {
         this.transitions = transitions;
         this.log = log;
         this.checkpointSupplier = checkpointSupplier;
+        this.store = store;
+    }
+
+    @Override
+    public CertifiedBlock certified(ULong height, Digest hash) {
+        return hash.equals(store.hash(height)) ? store.getCertifiedBlock(height) : null;
     }
 
     @Override

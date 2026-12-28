@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -169,6 +170,7 @@ public class LaggingValidatorTest {
                                .setPid((short) pid)
                                .setEpochLength(60)
                                .setNumberOfEpochs(-1)
+                               .setFastestPace(Duration.ZERO) // the test tells when it is their turn
                                .setConsumerThreadCount(1)
                                .setSigner(members.get(pid))
                                .build();

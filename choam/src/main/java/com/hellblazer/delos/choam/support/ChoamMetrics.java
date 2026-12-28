@@ -21,7 +21,7 @@ import com.hellblazer.delos.protocols.EndpointMetrics;
  */
 public interface ChoamMetrics extends EndpointMetrics {
 
-    void dropped(int transactions, int validations, int reassemblies);
+    void dropped(int transactions, int reassemblies);
 
     BegMetrics getCombineMetrics();
 
@@ -29,7 +29,10 @@ public interface ChoamMetrics extends EndpointMetrics {
 
     EtherealMetrics getProducerMetrics();
 
-    void publishedBatch(int batchSize, int byteSize, int validations, int joins);
+    void publishedBatch(int batchSize, int byteSize, int joins);
+
+    /** This member sent its signature on a block to the others */
+    void publishedValidation();
 
     void transactionCancelled();
 

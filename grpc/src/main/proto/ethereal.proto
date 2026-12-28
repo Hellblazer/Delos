@@ -26,6 +26,11 @@ message Have {
   crypto.Biff haveUnits = 2;
   crypto.Biff havePreVotes = 3;
   crypto.Biff haveCommits = 4;
+  // Of the votes for the units of each level, and of all units, the sum of the first 64 bits of their hashes. Where two
+  // members have the same, neither has to look for each in the filter of the other
+  repeated fixed64 prevoteSums = 5;
+  repeated fixed64 commitSums = 6;
+  repeated fixed64 unitSums = 7;
 }
 
 message Missing {

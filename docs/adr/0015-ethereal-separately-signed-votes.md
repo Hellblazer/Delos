@@ -28,7 +28,7 @@ A signature made for one kind therefore never verifies as the other. Members whi
 
 Two units at the same creator and height are a fork. Equivocation is detected when a second, different unit arrives for a height (`Adder.propose`).
 
-A unit is treated as one an honest member has committed only when more than f distinct members have sent a signed commit for it (`Adder.committedByAnHonestMember`, `commits.get(digest).size() > toleranceLevel`). The code comment states the basis: an honest member commits only after it has seen a quorum of prevotes for the unit, or was brought to commit by a member that had. The code comment states that the unit with more than f commits is the one every honest member will output at that height. Commits are only counted once their signatures verify under the commit prefix, so the count is not inflated by prevotes.
+A unit is treated as one an honest member has committed only when more than f distinct members have sent a signed commit for it (`Adder.committedByAnHonestMember`, `commits.get(digest).size() > toleranceLevel`). The code comment states the basis: an honest member commits only after it has seen a quorum of prevotes for the unit, or was brought to commit by a member that had. The code comment states that the unit with more than f commits is the one every honest member will output at that height. Commits are only counted once their signatures verify under the commit prefix, or when they come from the member that made them (ADR-0024), so the count is not inflated by prevotes.
 
 When a second unit at a height has more than f commits and the held unit is still in `PROPOSED`, `PREVOTED` or `WAITING_ON_ROUND`, the held unit is removed (`Adder.giveWay`). The new unit is then taken. If the held unit is already past that, the new unit is refused and `Equivocation` is thrown, so a unit that only faulty members commit is refused (`aForkWhichOnlyTheFaultyMemberCommitsIsRefused`).
 
@@ -70,7 +70,7 @@ Each filter that names the votes a member holds is at most `VOTE_FILTER_BYTES = 
 
 Prevote and commit maps hold, per digest, the members that voted for it. A digest whose unit is held, or which is already recorded, takes any vote. A digest that is not held is charged to the member whose vote first named it, and a member is charged for at most its share of the room, `MAX_COLLECTION_SIZE / nProc = 100,000 / nProc` (`Adder.Charges`). The cap is checked after the lookup, so votes for digests already in a map are not dropped by a full map.
 
-A member's own votes are never evicted from the signature caches (`BoundedLRUCache` exempts entries whose source is this member). The caches hold `replayCacheSize` entries, which defaults to 10,000 and can be set from 1 to 1,000,000.
+A member's own votes are never evicted from the signature caches (`BoundedLRUCache` exempts entries whose source is this member). The caches hold `replayCacheSize` entries, which can be set from 1 to 1,000,000. The default is `4 * nProc^2 * epochLength`, but 10,000 at least and 1,000,000 at most: 10,000 was too few for the votes of 31 members in one epoch.
 
 A charge is released when the unit arrives, and when the votes for a refused unit are forgotten. `Adder.close` clears the maps and the charges.
 
@@ -79,7 +79,7 @@ A charge is released when the unit arrives, and when the votes for a refused uni
 A change must keep these true.
 
 1. A prevote signature does not verify as a commit, and a commit signature does not verify as a prevote.
-2. A unit is treated as honestly committed only with more than f distinct commit signatures.
+2. A unit is treated as honestly committed only with the commits of more than f distinct members, each signed or got from its member (ADR-0024).
 3. A unit of a blacklisted creator is never prevoted by this member.
 4. The fault bound and quorum come from `Config` alone, and every quorum check in Ethereal uses the same numbers.
 5. A digest that is not held costs its voter one unit of that voter's share, and a held digest never does.

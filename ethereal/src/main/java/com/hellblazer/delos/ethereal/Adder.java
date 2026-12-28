@@ -9,24 +9,27 @@ package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
-import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.*;
-import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -118,6 +121,10 @@ public class Adder {
      */
     private static final ByteString PREVOTE = ByteString.copyFromUtf8("ethereal.prevote:");
     private static final ByteString COMMIT  = ByteString.copyFromUtf8("ethereal.commit:");
+    /** The most bytes of a signature that is kept without a check. No algorithm makes one as large */
+    private static final int        LARGEST_SIGNATURE = 512;
+    /** In place of when a vote came: its signature is not valid */
+    private static final long       REFUTED           = -1;
 
     private static final Logger                     log                = LoggerFactory.getLogger(Adder.class);
     private static final int                        MAX_COLLECTION_SIZE = 100_000; // Prevent DoS via collection exhaustion
@@ -129,6 +136,8 @@ public class Adder {
     private final        int                        epoch;
     private final        Set<Digest>                failed;
     private final        ReentrantReadWriteLock     lock            = new ReentrantReadWriteLock(true);
+    private final        Consumer<Missing>          news;
+    private              Missing.Builder            made; // since the lock was taken, null if nothing. Guarded by it
     private final        int                        maxSize;
     private final        EtherealMetrics            metrics;
     private final        Map<Long, List<Waiting>>   missing         = new TreeMap<>();
@@ -136,8 +145,20 @@ public class Adder {
     // CRITICAL (Delos-0s4b): Bounded LRU caches prevent Byzantine DoS via signature flooding
     private final        Map<Digest, SignedCommit>  signedCommits;
     private final        Map<Digest, SignedPreVote> signedPrevotes;
+    private final        Names                      namesOfCommits;
+    private final        Names                      namesOfPrevotes;
+    private final        Names                      namesOfUnits;
     private final        int                        toleranceLevel;
     private final        int                        quorum;
+    /**
+     * The votes that came from the member that cast them, and so count without a check of the signature, and when they came.
+     * REFUTED once the signature was found not to be valid. Such a vote still counts here, as its member did cast it, but
+     * no other can be shown it
+     */
+    private final        Map<Digest, Long>          unproven        = new ConcurrentHashMap<>();
+    private final        long                       started         = System.nanoTime();
+    /** The heights of each creator at which this member has given its one prevote */
+    private final        Map<Short, BitSet>         prevoted        = new HashMap<>();
     private final        Verifier[]                 verifiers;
     private final        Predicate<ByteString>      vouches;
     private final        ConsensusLog               journal;
@@ -154,12 +175,18 @@ public class Adder {
     // A creator's units are taken at the WINDOW heights which follow what the dag holds of its chain in this epoch, and no
     // others. The window moves only as the dag gains the first of them, so the unit it is waiting for always has room,
     // whatever else the creator sends and in whatever order. A unit further on is deferred: nothing of it is kept, and as
-    // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
+    // have() does not name it, it is offered again. There is one unit per (creator, height), see
     // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
     private static final int                        WINDOW          = 3;
 
     /** The most that a filter naming the votes, or the units, held may take. A response has three for each epoch */
     static final int VOTE_FILTER_BYTES = 160 * 1024;
+
+    /**
+     * One in so many answers for each member looks for all votes in the partner's filters, also for those whose sums are the
+     * same. In a round there are two answers for each, so this happens every second round at some partner
+     */
+    private static final int CHECKS_OF_ALL = 4;
 
     /** The most updates that go by before this process asks again whether it vouches for a unit */
     private static final int                        MAX_UPDATES_UNASKED = 64;
@@ -204,16 +231,20 @@ public class Adder {
      */
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
-        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE);
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE, _ -> {
+        });
     }
 
     /**
      * @param journal - what this member's units and votes are written to, before the lock is released and so before a
      *                peer can be told of them
+     * @param news    - told of the units and votes this member makes, when it has made them and without the lock held.
+     *                What the journal has of them may not be on the disk yet
      */
     Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
           BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches,
-          ConsensusLog journal) {
+          ConsensusLog journal, Consumer<Missing> news) {
+        this.news = news;
         this.journal = journal;
         this.vouches = vouches;
         this.epoch = epoch;
@@ -238,6 +269,14 @@ public class Adder {
                                                    c -> c.getCommit().getSource() == conf.pid());
         this.signedPrevotes = new BoundedLRUCache<>(conf.replayCacheSize(),
                                                     p -> p.getVote().getSource() == conf.pid());
+        this.namesOfCommits = new Names(() -> votesToName(signedCommits), names -> signedCommits.forEach(
+        (name, c) -> names.take(name, levelOf(c.getCommit().getUnit()))), conf.nProc());
+        this.namesOfPrevotes = new Names(() -> votesToName(signedPrevotes), names -> signedPrevotes.forEach(
+        (name, p) -> names.take(name, levelOf(p.getVote().getUnit()))), conf.nProc());
+        this.namesOfUnits = new Names(() -> conf.epochLength() * conf.nProc() * 4, names -> {
+            waiting.keySet().forEach(name -> names.take(name, 0));
+            dag.have(name -> names.take(name, 0));
+        }, conf.nProc());
     }
 
     /** Votes are known by what they say, whatever the signature: whoever passes one on could change that */
@@ -273,6 +312,10 @@ public class Adder {
             waitingForRound.clear();
             signedCommits.clear();
             signedPrevotes.clear();
+            unproven.clear();
+            namesOfCommits.forget();
+            namesOfPrevotes.forget();
+            namesOfUnits.forget();
             prevotes.clear();
             commits.clear();
             prevoteCharges.clear();
@@ -353,9 +396,12 @@ public class Adder {
         return readLocked(() -> {
             return Have.newBuilder()
                        .setEpoch(epoch)
-                       .setHaveCommits(haveCommits())
-                       .setHavePreVotes(havePreVotes())
-                       .setHaveUnits(haveUnits())
+                       .setHaveCommits(namesOfCommits.filter())
+                       .setHavePreVotes(namesOfPrevotes.filter())
+                       .setHaveUnits(namesOfUnits.filter())
+                       .addAllUnitSums(namesOfUnits.sums())
+                       .addAllCommitSums(namesOfCommits.sums())
+                       .addAllPrevoteSums(namesOfPrevotes.sums())
                        .build();
         });
     }
@@ -380,6 +426,7 @@ public class Adder {
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             write(wpu); // a unit which is held is offered to others
             hold(wpu.hash(), wpu);
+            made().addUnits(wpu.serialized());
             checkIfMissing(wpu);
             prevote(wpu);
             commit(wpu);
@@ -448,6 +495,14 @@ public class Adder {
      * regardless of gossip message ordering.
      */
     public void updateFrom(Missing update) {
+        updateFrom(update, (short) -1);
+    }
+
+    /**
+     * @param partner - the index of the member that this comes from, or -1 if that is not proven. Its own votes count
+     *                without a check of their signatures
+     */
+    void updateFrom(Missing update, short partner) {
         assert update.getEpoch() == epoch : "Update from incorrect epoch: " + update.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
         final var proposals = proposals(update);
@@ -488,16 +543,21 @@ public class Adder {
                     final var digest = hashOf(pv.getVote(), conf.digestAlgorithm());
                     var validated = new AtomicBoolean();
                     signedPrevotes.computeIfAbsent(digest, h -> {
-                        validated.set(validate(pv));
+                        validated.set(validate(pv, partner));
                         if (validated.get()) {
                             return pv;
                         } else {
                             return null;
                         }
                     });
-                    if (validated.get() && !prevote(hash, (short) pv.getVote().getSource())) {
-                        // not had, so that it is offered again
-                        signedPrevotes.remove(digest);
+                    if (validated.get()) {
+                        came(digest, isDirect(pv.getVote().getSource(), pv.getSignature(), partner));
+                        if (prevote(hash, (short) pv.getVote().getSource())) {
+                            namesOfPrevotes.add(digest, levelOf(pv.getVote().getUnit()));
+                        } else {
+                            signedPrevotes.remove(digest); // not had, so that it is offered again
+                            unproven.remove(digest);
+                        }
                     }
                 });
 
@@ -523,18 +583,27 @@ public class Adder {
                     final var digest = hashOf(c.getCommit(), conf.digestAlgorithm());
                     var validated = new AtomicBoolean();
                     signedCommits.computeIfAbsent(digest, h -> {
-                        validated.set(validate(c));
+                        validated.set(validate(c, partner));
                         if (validated.get()) {
                             return c;
                         } else {
                             return null;
                         }
                     });
-                    if (validated.get() && !commit(hash, (short) c.getCommit().getSource())) {
-                        signedCommits.remove(digest); // not had, so that it is offered again
+                    if (validated.get()) {
+                        came(digest, isDirect(c.getCommit().getSource(), c.getSignature(), partner));
+                        if (commit(hash, (short) c.getCommit().getSource())) {
+                            namesOfCommits.add(digest, levelOf(c.getCommit().getUnit()));
+                        } else {
+                            signedCommits.remove(digest); // not had, so that it is offered again
+                            unproven.remove(digest);
+                        }
                     }
                 });
             follow();
+            if (unproven.size() > 3 * conf.replayCacheSize()) { // two caches full of them, and some that had to go
+                unproven.keySet().removeIf(name -> !signedCommits.containsKey(name) && !signedPrevotes.containsKey(name));
+            }
         });
     }
 
@@ -877,6 +946,10 @@ public class Adder {
      * Votes are good for ever, so those of an earlier epoch can be sent again. Taken here they would use up the share of
      * the honest member which made them, and this member's own would never be evicted.
      */
+    private static int levelOf(long unit) {
+        return PreUnit.decode(unit).height();
+    }
+
     private boolean ofAnotherEpoch(long unit) {
         return PreUnit.decode(unit).epoch() != epoch;
     }
@@ -1147,6 +1220,8 @@ public class Adder {
         case PREVOTE -> {
             var vote = entry.getPrevote();
             signedPrevotes.put(hashOf(vote.getVote(), conf.digestAlgorithm()), vote);
+            var voted = PreUnit.decode(vote.getVote().getUnit());
+            prevoted.computeIfAbsent(voted.creator(), _ -> new BitSet()).set(voted.height());
             var wpu = waiting.get(Digest.from(vote.getVote().getHash()));
             if (wpu != null) {
                 wpu.setState(State.PREVOTED);
@@ -1197,10 +1272,19 @@ public class Adder {
     private void commit(Waiting wpu) {
         try {
             write(wpu);
+            if (!prevoted.computeIfAbsent(wpu.creator(), _ -> new BitSet()).get(wpu.height())
+            && (blacklistStore == null || !blacklistStore.isBlacklisted(wpu.creator()))) {
+                // It withheld its prevote. Others that do may lack those which brought this member here, and need its own.
+                // A creator that lies may be left waiting, and one that others have output comes along by their commits
+                castPrevote(wpu);
+                prevotes.computeIfAbsent(wpu.hash(), _ -> new HashSet<>()).add(conf.pid());
+            }
             Signed<SignedCommit> sc = commit(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
             journal.append(entry().setCommit(sc.signed()).build());
             wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
+            namesOfCommits.add(sc.hash(), levelOf(sc.signed().getCommit().getUnit()));
+            made().addCommits(sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
                 metrics.incrementUnitsCommitted();
@@ -1254,29 +1338,9 @@ public class Adder {
         return true;
     }
 
-    /** Room for all of them: a filter which is overfull claims votes this member lacks, and they are never sent */
+    /** Room for all of them and some more: a filter which is overfull claims votes this member lacks */
     private int votesToName(Map<Digest, ?> votes) {
-        return Math.max(conf.epochLength() * conf.nProc() * 4, votes.size());
-    }
-
-    /**
-     * Answer the bloom filter with the commits the receiver has
-     */
-    private Biff haveCommits() {
-        var n = votesToName(signedCommits);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        signedCommits.keySet().forEach(d -> bff.add(d));
-        return bff.toBff();
-    }
-
-    /**
-     * Answer the bloom filter with the prevotes the receiver has
-     */
-    private Biff havePreVotes() {
-        var n = votesToName(signedPrevotes);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        signedPrevotes.keySet().forEach(d -> bff.add(d));
-        return bff.toBff();
+        return Math.max(conf.epochLength() * conf.nProc() * 4, votes.size() + votes.size() / 4 + 1);
     }
 
     /**
@@ -1290,17 +1354,6 @@ public class Adder {
     }
 
     /**
-     * Answer the bloom filter with the units the receiver has
-     */
-    private Biff haveUnits() {
-        var n = conf.epochLength() * conf.nProc() * 4;
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        waiting.keySet().forEach(d -> bff.add(d));
-        dag.have(bff);
-        return bff.toBff();
-    }
-
-    /**
      * Acquire read lock for parallel read operations with metrics instrumentation.
      * Multiple threads can hold the read lock simultaneously.
      *
@@ -1308,6 +1361,25 @@ public class Adder {
      * @param call
      * @return
      */
+    private Missing.Builder made() {
+        if (made == null) {
+            made = Missing.newBuilder().setEpoch(epoch);
+        }
+        return made;
+    }
+
+    /** Release the lock, and tell what was made while it was held */
+    private void release(ReentrantReadWriteLock.WriteLock writeLock) {
+        final var done = writeLock.getHoldCount() == 1 ? made : null;
+        if (done != null) {
+            made = null;
+        }
+        writeLock.unlock();
+        if (done != null) {
+            news.accept(done.build());
+        }
+    }
+
     private <T> T readLocked(Callable<T> call) {
         var readLock = lock.readLock();
         long waitStart = System.nanoTime();
@@ -1365,7 +1437,7 @@ public class Adder {
                 metrics.recordAdderLockHoldDuration(System.nanoTime() - holdStart);
                 metrics.recordBacklogSize(waiting.size());
             }
-            writeLock.unlock();
+            release(writeLock);
         }
     }
 
@@ -1396,7 +1468,7 @@ public class Adder {
                 metrics.recordAdderLockHoldDuration(System.nanoTime() - holdStart);
                 metrics.recordBacklogSize(waiting.size());
             }
-            writeLock.unlock();
+            release(writeLock);
         }
     }
 
@@ -1470,15 +1542,23 @@ public class Adder {
 
     private void prevote(Waiting wpu) {
         write(wpu);
+        castPrevote(wpu);
+        wpu.setState(State.PREVOTED);
+        prevote(wpu.hash(), conf.pid());
+    }
+
+    /** Sign it, write it down and tell the others */
+    private void castPrevote(Waiting wpu) {
         Signed<SignedPreVote> spv = prevote(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
         journal.append(entry().setPrevote(spv.signed()).build());
-        wpu.setState(State.PREVOTED);
+        prevoted.computeIfAbsent(wpu.creator(), _ -> new BitSet()).set(wpu.height());
         signedPrevotes.put(spv.hash(), spv.signed());
+        namesOfPrevotes.add(spv.hash(), levelOf(wpu.id()));
+        made().addPrevotes(spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {
             metrics.incrementUnitsProposed();
         }
-        prevote(wpu.hash(), conf.pid());
     }
 
     /**
@@ -1529,6 +1609,7 @@ public class Adder {
 
     private void hold(Digest digest, Waiting wpu) {
         waiting.put(digest, wpu);
+        namesOfUnits.add(digest, 0);
         prevoteCharges.release(digest); // the unit is here: what names it is bounded with the units
         commitCharges.release(digest);
     }
@@ -1655,39 +1736,87 @@ public class Adder {
         });
     }
 
+    /** Whether the vote is from the member that cast it. One with more to it than a signature is checked as any other */
+    private static boolean isDirect(int source, Sig signature, short partner) {
+        return source == partner && signature.getSerializedSize() <= LARGEST_SIGNATURE;
+    }
+
+    /** The vote is new here. It may have been here before, and have had to go */
+    private void came(Digest vote, boolean direct) {
+        if (direct) {
+            unproven.put(vote, System.nanoTime() - started);
+        } else {
+            unproven.remove(vote);
+        }
+    }
+
+    /** Whether the vote can be passed on, as far as is known without a check. A new one is on its way from its own member */
+    private boolean mayBePassedOn(Digest vote, long now) {
+        var came = unproven.get(vote);
+        return came == null || came != REFUTED && now - came >= TimeUnit.MILLISECONDS.toNanos(conf.passOnAfterMs());
+    }
+
+    /** Whether others can be shown the vote. Its signature is checked once at most, and only when another lacks the vote */
+    private boolean isProven(Digest vote, BooleanSupplier check) {
+        if (!unproven.containsKey(vote)) {
+            return true;
+        }
+        if (check.getAsBoolean()) {
+            unproven.remove(vote);
+            return true;
+        }
+        unproven.computeIfPresent(vote, (_, _) -> REFUTED);
+        return false;
+    }
+
     /**
      * Provide the missing state from the receiver based on the supplied haves
      */
     private void update(Have have, Missing.Builder builder, Room room) {
-        final var cbf = BloomFilter.from(have.getHaveCommits());
-        var commits = new ArrayList<SignedCommit>();
-        signedCommits.entrySet().forEach(e -> {
-            if (!cbf.contains(e.getKey())) {
-                commits.add(e.getValue());
-            }
-        });
-        final var pbf = BloomFilter.from(have.getHavePreVotes());
-        var prevotes = new ArrayList<SignedPreVote>();
-        signedPrevotes.entrySet().forEach(e1 -> {
-            if (!pbf.contains(e1.getKey())) {
-                prevotes.add(e1.getValue());
-            }
-        });
-        // This member's own votes come first: the others' may be a faulty member's, made up to fill the room
-        for (var own : new boolean[] { true, false }) {
-            Room.offer(commits, c -> {
-                if (own == (c.getCommit().getSource() == conf.pid()) && room.forVote(c)) {
-                    builder.addCommits(c);
-                }
-            });
-            Room.offer(prevotes, p -> {
-                if (own == (p.getVote().getSource() == conf.pid()) && room.forVote(p)) {
-                    builder.addPrevotes(p);
+        // now and then whatever the sums say, as a faulty member can have those of two others be the same
+        final var all = ThreadLocalRandom.current().nextInt(CHECKS_OF_ALL * conf.nProc()) == 0;
+        final var differingCommits = namesOfCommits.differing(all ? List.of() : have.getCommitSumsList());
+        final var differingPrevotes = namesOfPrevotes.differing(all ? List.of() : have.getPrevoteSumsList());
+        final var now = System.nanoTime() - started;
+        var commits = new ArrayList<Signed<SignedCommit>>();
+        if (Names.any(differingCommits)) {
+            final var had = BloomFilter.from(have.getHaveCommits());
+            signedCommits.forEach((name, c) -> {
+                if (differingCommits[levelOf(c.getCommit().getUnit()) % Names.SUMS] && mayBePassedOn(name, now)
+                && !had.contains(name)) {
+                    commits.add(new Signed<>(name, c));
                 }
             });
         }
-        final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
-        missing(pubf, builder, room);
+        var prevotes = new ArrayList<Signed<SignedPreVote>>();
+        if (Names.any(differingPrevotes)) {
+            final var had = BloomFilter.from(have.getHavePreVotes());
+            signedPrevotes.forEach((name, p) -> {
+                if (differingPrevotes[levelOf(p.getVote().getUnit()) % Names.SUMS] && mayBePassedOn(name, now)
+                && !had.contains(name)) {
+                    prevotes.add(new Signed<>(name, p));
+                }
+            });
+        }
+        // This member's own votes come first: the others' may be a faulty member's, made up to fill the room
+        for (var own : new boolean[] { true, false }) {
+            Room.offer(commits, c -> {
+                if (own == (c.signed().getCommit().getSource() == conf.pid()) && room.forVote(c.signed())
+                && isProven(c.hash(), () -> isSigned(c.signed()))) {
+                    builder.addCommits(c.signed());
+                }
+            });
+            Room.offer(prevotes, p -> {
+                if (own == (p.signed().getVote().getSource() == conf.pid()) && room.forVote(p.signed())
+                && isProven(p.hash(), () -> isSigned(p.signed()))) {
+                    builder.addPrevotes(p.signed());
+                }
+            });
+        }
+        if (Names.any(namesOfUnits.differing(all ? List.of() : have.getUnitSumsList()))) {
+            final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
+            missing(pubf, builder, room);
+        }
     }
 
     /**
@@ -1695,7 +1824,7 @@ public class Adder {
      * CRITICAL: Fails CLOSED (rejects) when verifiers unavailable.
      * Never accepts signatures when verifiers cannot validate them (fail-safe design).
      */
-    private boolean validate(SignedCommit c) {
+    private boolean validate(SignedCommit c, short partner) {
         if (verifiers == null || verifiers.length == 0) {
             log.warn("Cannot validate commit - verifiers unavailable on: {}", conf.logLabel());
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
@@ -1723,6 +1852,13 @@ public class Adder {
             log.warn("No verifier for commit source: {} on: {}", source, conf.logLabel());
             return false;
         }
+        return isDirect(source, c.getSignature(), partner) || isSigned(c);
+    }
+
+    private boolean isSigned(SignedCommit c) {
+        final var commit = c.getCommit();
+        final var source = commit.getSource();
+        final var verifier = verifiers[source];
         var signature = JohnHancock.from(c.getSignature());
         final long startVerify = System.nanoTime();
         var valid = verifier.verify(signature, COMMIT, commit.toByteString());
@@ -1741,7 +1877,7 @@ public class Adder {
      * CRITICAL: Fails CLOSED (rejects) when verifiers unavailable.
      * Never accepts signatures when verifiers cannot validate them (fail-safe design).
      */
-    private boolean validate(SignedPreVote pv) {
+    private boolean validate(SignedPreVote pv, short partner) {
         if (verifiers == null || verifiers.length == 0) {
             log.warn("Cannot validate prevote - verifiers unavailable on: {}", conf.logLabel());
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
@@ -1769,6 +1905,13 @@ public class Adder {
             log.warn("No verifier for prevote source: {} on: {}", source, conf.logLabel());
             return false;
         }
+        return isDirect(source, pv.getSignature(), partner) || isSigned(pv);
+    }
+
+    private boolean isSigned(SignedPreVote pv) {
+        final var vote = pv.getVote();
+        final var source = vote.getSource();
+        final var verifier = verifiers[source];
         var signature = JohnHancock.from(pv.getSignature());
         final long startVerify = System.nanoTime();
         var valid = verifier.verify(signature, PREVOTE, vote.toByteString());

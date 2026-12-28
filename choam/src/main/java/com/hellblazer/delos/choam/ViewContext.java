@@ -77,6 +77,27 @@ public class ViewContext {
                              algo.digest(vm.getSignature().toByteString()));
     }
 
+    /**
+     * What this member's chain has of the block. A block is taken with enough valid signatures and whatever else whoever
+     * passed it on has added to them, so they are verified here.
+     *
+     * @return the valid signatures by members of this committee, or null if the chain does not have the block
+     */
+    Map<Member, Validate> certified(ULong height, Digest hash) {
+        final var stored = blockProducer.certified(height, hash);
+        if (stored == null) {
+            return null;
+        }
+        final var block = new HashedBlock(params.digestAlgorithm(), stored.getBlock());
+        return validateBatch(block, stored.getCertificationsList()
+                                          .stream()
+                                          .map(c -> Validate.newBuilder()
+                                                            .setHash(hash.toDigeste())
+                                                            .setWitness(c)
+                                                            .build())
+                                          .toList());
+    }
+
     public Block checkpoint() {
         return blockProducer.checkpoint();
     }
