@@ -20,12 +20,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.delos.ethereal.TestMembers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -432,6 +435,138 @@ public class EpochKeptLiveTest {
             assertEquals(all.getFirst().out.subList(0, common), m.out.subList(0, common));
         }
         assertTrue(gone.creatorEpoch() <= 1, "it has halted in epoch 0, and makes units of: " + gone.creatorEpoch());
+    }
+
+    /**
+     * Of four members one was away for so long that it halted, and then another falls silent, which had worked until then:
+     * a liar may do that whenever it likes. The two that are left output nothing more, also after all three have been
+     * started again (Delos-lygu)
+     *
+     * @param until how far the others get while the one is away. At 3 they still hold the epochs by which it gets to
+     *              theirs, and it has all later ones open. At 4 it has not, and at 8 it is behind by more than they hold
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aMemberFallsSilentAfterAnotherHasHalted(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var left = List.of(all.get(0), all.get(1), all.get(3));
+
+        rounds(left, null, 100, new AtomicInteger());
+        var had = left.stream().map(m -> List.copyOf(m.out)).toList();
+        rounds(left, null, 200, new AtomicInteger());
+        assertEquals(had, left.stream().map(m -> List.copyOf(m.out)).toList(), "they go on");
+
+        left.forEach(m -> m.ethereal.stop());
+        var again = new ArrayList<Member>();
+        for (var pid : List.of(0, 1, 3)) {
+            again.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        rounds(again, null, 300, new AtomicInteger());
+        assertEquals(had, again.stream().map(m -> List.copyOf(m.out)).toList(), "they go on after a restart");
+    }
+
+    /** The same, but the other does not fall silent: the three go on without the one that has halted */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void theOthersGoOnWithoutOneThatHasHalted(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var to = "begins|" + (all.getFirst().opened.getLast() + 4);
+
+        for (var i = 0; i < 300 && !all.subList(0, 3).stream().allMatch(m -> m.out.contains(to)); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+
+        assertTrue(all.subList(0, 3).stream().allMatch(m -> m.out.contains(to)), "stopped at: " + all.getFirst().out.getLast());
+    }
+
+    /**
+     * The way out: the halted member counts as having ordered all that is lost to it, and goes straight to the first epoch
+     * which the others still hold. They made their units there long ago. It gets its own through all levels, orders the
+     * epoch by itself, gets to the newest, and the three go on (Delos-lygu). What it would be handed is set by hand here
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 4, 8 })
+    public void aMemberEntersAnEpochLongAfterTheOthers(int until, @TempDir Path dir) throws Exception {
+        var all = halted(until, dir);
+        var late = all.get(3);
+        var left = List.of(all.get(0), all.get(1), late);
+        rounds(left, null, 100, new AtomicInteger());
+        var newest = Math.max(all.get(0).opened.getLast(), all.get(1).opened.getLast());
+        var first = newest - 2;
+        // at 3 it is in the first of these already, or a later one, and has none to pass over
+        assertEquals(until > 3, late.creatorEpoch() < first, "setup: makes units of: " + late.creatorEpoch() + " first: " + first);
+
+        var order = field(Ethereal.class, late.ethereal, "order");
+        set(EpochOrder.class, order, "halted", false);
+        set(EpochOrder.class, order, "epoch", first);
+        var open = Ethereal.class.getDeclaredMethod("newEpoch", int.class);
+        open.setAccessible(true);
+        for (var e = late.opened.getLast() + 1; e <= first; e++) {
+            open.invoke(late.ethereal, e);
+        }
+        assertFalse(late.ethereal.isHalted(), "setup");
+        if (late.creatorEpoch() < first) {
+            enter(late, first, left);
+        }
+
+        var to = "begins|" + (newest + 4);
+        for (var i = 0; i < 400 && !left.stream().allMatch(m -> m.out.contains(to)); i++) {
+            rounds(left, null, 1, new AtomicInteger());
+        }
+        assertTrue(left.stream().allMatch(m -> m.out.contains(to)),
+                   "stopped at: " + left.stream().map(m -> m.out.getLast()).toList() + " its units: " + late.creatorEpoch());
+        // from the first epoch it ordered by itself it has what the others have
+        assertEquals(from(all.getFirst(), first, newest + 3), from(late, first, newest + 3));
+        assertEquals(from(all.getFirst(), first, newest + 3), from(all.get(1), first, newest + 3));
+    }
+
+    /** With the proof from a dealing that was output at this member, which has no unit in the epoch yet */
+    private void enter(Member late, int first, List<Member> left) throws Exception {
+        var proof = new AtomicReference<ByteString>();
+        for (var i = 0; i < 50 && proof.get() == null; i++) {
+            rounds(left, null, 1, new AtomicInteger());
+            adder(late.ethereal, first).getDag().iterateUnits(u -> {
+                if (u.dealing()) {
+                    proof.set(u.data());
+                }
+                return true;
+            });
+        }
+        assertNotNull(proof.get(), "no dealing of epoch: " + first + " is output at a member with no unit there");
+        assertTrue(late.creatorEpoch() < first, "setup: it got there by itself");
+        var enter = Creator.class.getDeclaredMethod("newEpoch", int.class, ByteString.class, int.class);
+        enter.setAccessible(true);
+        enter.invoke(late.creator(), first, proof.get(), late.creatorEpoch());
+    }
+
+    private static List<String> from(Member member, int first, int last) {
+        return member.out.subList(member.out.indexOf("begins|" + (first + 1)), member.out.indexOf("begins|" + last));
+    }
+
+    private static void set(Class<?> type, Object target, String name, Object value) throws ReflectiveOperationException {
+        var f = type.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    /** Four members with logs that hold three epochs. The last was away until the others were in the epoch, and has halted */
+    private List<Member> halted(int until, Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        rounds(all, null, 2, new AtomicInteger());
+        var others = all.subList(0, 3);
+        for (var i = 0; i < 600 && others.stream().anyMatch(m -> !m.out.contains("begins|" + until)); i++) {
+            rounds(others, null, 1, new AtomicInteger());
+        }
+        var gone = all.get(3);
+        assertEquals(List.of(0), gone.opened, "setup");
+        for (var i = 0; i < 100 && !(gone.ethereal.isHalted() && (until > 3 || gone.opened.getLast() >= 3)); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertTrue(gone.ethereal.isHalted(), "setup");
+        return all;
     }
 
     /** Before it would halt a member stops making units, and goes on when it has got what it lacked */
