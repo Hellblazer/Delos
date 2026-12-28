@@ -815,10 +815,10 @@ public class CheckpointRestoreTest {
         try {
             for (var state : List.of(inMemory, onDisk)) {
                 state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
-                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignorecase true");
+                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignore_catalogs true");
             }
             same(inMemory, onDisk, 1, "with other settings");
-            assertTrue(script(onDisk, 1).contains("SET IGNORECASE"), "a setting that is part of the state is left out");
+            assertTrue(script(onDisk, 1).contains("SET IGNORE_CATALOGS"), "a setting that is part of the state is left out");
         } finally {
             onDisk.close();
         }

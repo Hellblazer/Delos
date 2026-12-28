@@ -268,6 +268,8 @@ public class Set extends Prepared {
             break;
         }
         case SetTypes.IGNORECASE: {
+            // Delos: it changes the meaning of VARCHAR in what the database wrote before, which each member reads at another time
+            SenderSql.ends("SET IGNORECASE");
             session.getUser().checkAdmin();
             int value = getIntValue();
             synchronized (database) {

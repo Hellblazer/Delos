@@ -473,6 +473,53 @@ public class SameWorkTest {
         assertTrue(!tables(member, 7).toString().contains("VIEW"), "the views went with the table");
     }
 
+    /** Not each change makes a copy of the table, and only with one were the views compiled again */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d alter column s varchar(50)", "alter table d alter column s set data type varchar(50)", "alter table d alter column p decimal(20, 2)",
+                             "alter table d alter column b varbinary(50)", "alter table d alter column a int array[50]", "alter table d alter column n set not null",
+                             "alter table d alter column m drop not null", "alter table d alter column s varchar(50) not null",
+                             "alter table d alter column s set invisible", "alter table d alter column s set default 'x'", "alter table d alter column n selectivity 1" })
+    public void aViewFollowsAChangeInPlace(String change) throws Exception {
+        var views = List.of("create view v as select * from d", "create view w as select * from (select * from v) t",
+                            "create view x as select n from d where n is null", "create view y as select m from d where m is null or s is not null",
+                            "create view z as select count(m) as c, count(n) as d, coalesce(m, n) as e from d group by m, n");
+        var member = machine(true);
+        var other = machine(true);
+        var genesis = Stream.concat(Stream.of("create table d(s varchar(5), p decimal(10, 2), b varbinary(5), a int array[5], n int, m int not null)",
+                                                "insert into d values('a', 1, x'01', array[1], 1, 1)"), views.stream()).toArray(String[]::new);
+        genesis(member, genesis);
+        genesis(other, genesis);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.endsWith("done"), did);
+        var restored = restored(member, 2, true);
+        assertEquals(did, execute(other, 2, List.of(change)));
+        var again = startedAgain(other);
+        var height = 3;
+        for (var next : List.of(List.of("insert into d values('0123456789', 12345678901.25, x'01020304050607', array[1, 2, 3, 4, 5, 6, 7], null, null)"),
+                                List.of("insert into d values('b', 2, x'02', array[2], 3, 3)"), List.of("create table made as select * from w"),
+                                List.of("create table made2 as select * from v"), List.of("create table made3 as select x.n, y.m from x, y"), List.of("create table made4 as select * from z"),
+                                List.of("alter table d alter column m drop not null", "insert into d values('c', 2, x'02', array[2], 3, null)"),
+                                List.of("create table made5 as select x.n, y.m from x, y"), List.of("alter table d add column more int"))) {
+            did = execute(member, height, next);
+            assertEquals(did, execute(restored, height, next), next.toString());
+            assertEquals(did, execute(again, height, next), next.toString());
+            assertEquals(tables(member, height), tables(restored, height), next.toString());
+            assertEquals(tables(member, height), tables(again, height), next.toString());
+            height++;
+        }
+    }
+
+    /** What the database wrote says VARCHAR, and a member that restores it would read that as another type */
+    @Test
+    public void whatVarcharMeansDoesNotChange() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(s varchar)", "insert into d values('a')");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of("set ignorecase true"));
+        assertTrue(did.contains("SET IGNORECASE in a transaction"), did);
+        assertEquals(before, tables(member, 2));
+    }
+
     /** A database that has a synonym and a table or view of one name does not open again */
     @ParameterizedTest
     @ValueSource(strings = { "alter table t rename to s", "alter table a.u rename to t2", "alter table v rename to s", "create view s as select 1 as c", "create force view s as select 1 as c",

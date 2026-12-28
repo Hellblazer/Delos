@@ -333,6 +333,14 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                     removeSequence(table, sequence);
                 }
                 db.updateMeta(session, table);
+                // Delos: else a view keeps the old type until the database is opened again
+                table.setModified();
+                Work work = Work.completing();
+                try {
+                    compileAgain(new ArrayList<>(table.getDependentViews()));
+                } finally {
+                    Work.completed(work);
+                }
             } else {
                 oldColumn.setSequence(null, false);
                 oldColumn.setDefaultExpression(session, null);
@@ -561,7 +569,11 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 db.renameSchemaObject(session, so, name);
             }
         }
-        for (TableView view : dependentViews) {
+        compileAgain(dependentViews);
+    }
+
+    private void compileAgain(ArrayList<TableView> views) {
+        for (TableView view : views) {
             String sql = view.getCreateSQL(true, true);
             execute(sql);
         }
