@@ -473,6 +473,17 @@ public class ServerConnectionCache {
         });
     }
 
+    /** Retire the connection, unless it is already, or closed */
+    private void replace(ReleasableManagedChannel connection) {
+        lock(() -> {
+            if (cache.get(connection.member) == connection) {
+                log.debug("Replacing connection to: {} on: {}", connection.member.getId(), member);
+                retire(connection);
+            }
+            return null;
+        });
+    }
+
     private boolean close(ReleasableManagedChannel connection) {
         if (connection.isCloseable()) {
             try {
@@ -736,6 +747,11 @@ public class ServerConnectionCache {
         public void release() {
             log.trace("Release connection to: {} on: {}", getMember().getId(), getFrom());
             ServerConnectionCache.this.release(this);
+        }
+
+        @Override
+        public void retire() {
+            ServerConnectionCache.this.replace(this);
         }
 
         @Override

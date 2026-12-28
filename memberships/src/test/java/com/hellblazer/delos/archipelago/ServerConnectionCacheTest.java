@@ -137,6 +137,35 @@ public class ServerConnectionCacheTest {
         verify(mockMetrics, times(1)).recordCloseConnection();
     }
 
+    /** Several calls can fail on one connection. That replaces it once, and those that still have it can go on */
+    @Test
+    public void aRetiredConnectionIsReplacedOnce() {
+        var to = testMembers.getFirst();
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .setMetrics(mockMetrics)
+                                     .build();
+        var one = cache.borrow(contextDigest, to);
+        var two = cache.borrow(contextDigest, to);
+        one.retire();
+        one.release();
+        assertThat(two.isShutdown()).isFalse();
+
+        var next = cache.borrow(contextDigest, to);
+        verify(mockFactory, times(2)).connectTo(to);
+        two.retire();
+        two.release();
+        assertThat(two.isShutdown()).isTrue();
+        assertThat(next.isShutdown()).isFalse();
+
+        next.release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+        verify(mockMetrics, times(1)).recordCloseConnection();
+    }
+
     /** The members know this one by what it showed when it connected */
     @Test
     public void aMemberWithAnotherIdentityConnectsAgain() {

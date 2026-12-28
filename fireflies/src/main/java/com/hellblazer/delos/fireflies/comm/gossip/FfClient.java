@@ -25,8 +25,8 @@ import java.util.concurrent.TimeUnit;
  */
 public class FfClient implements Fireflies {
     /**
-     * The time a member has to answer a call. One that does not is accused. It can rebut, for as long as the rebuttal
-     * timers of the others run.
+     * The time a member has to answer a call. One that does not is asked again on another connection, and accused if it
+     * does not answer that either. It can rebut, for as long as the rebuttal timers of the others run.
      */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
 
@@ -57,6 +57,11 @@ public class FfClient implements Fireflies {
     @Override
     public void close() {
         channel.release();
+    }
+
+    @Override
+    public void retire() {
+        channel.retire();
     }
 
     @Override

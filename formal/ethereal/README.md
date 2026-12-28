@@ -210,3 +210,71 @@ With seven members, two of them faulty, both models were checked once by hand: H
 Java at `cd735731`: in `Ethereal`, Open is `epochFor` with `newEpoch`, MayEnter is `mayEnter`, and Past is `countFarDealers` with `lost`, which also hears the oldest epoch that a partner says it holds. Regain is `LostEpochs`, where `enough` is f + 1, and `OrderedEpochs` reads the answers from the log. Leap is `Creator.update` with `EpochOrder.reachable`.
 
 Assumed: what a member has ordered is in its log before it counts as ordered (`Ethereal.record`), the log keeps all epochs of the view, and a unit can be had while another correct member that is up holds its epoch. Not in the models: the votes on units inside an epoch, an epoch that is taken only in part, damaged logs, the change of view, and how long anything takes.
+
+# Are units and votes safe to send at once?
+
+A member sends its new units and votes to all others as it makes them (`Push`), and gossip repairs what is lost. [PushedVotes.tla](PushedVotes.tla) is UnitVotes with what each member has been told. A message that was sent may come in any order, or never, and what a member was told is gone after a crash.
+
+**Result.** The outputs agree, also after a crash (OneUnit, OneCommit, OnePrevote). If every message that was sent at once is lost, gossip alone still brings the unit of a correct member to all (Comes), and what one member has output all others output (AllAtRest). For that, gossip has to go on also while a member knows of nothing unfinished.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| PushSafe | two units, without a crash | OneUnit, OneCommit and OnePrevote hold |
+| PushNoSync | one crash; a message leaves before the log is on disk | OneUnit is violated |
+| PushComes | one unit of a correct member | Comes holds |
+| PushComesNever | no gossip | Comes is violated |
+| PushComesUnfinished | a member gossips only while it holds something unfinished | Comes is violated |
+
+PushNoSync looks only at part of the behaviours, to be quick (Narrow). With SyncFirst TRUE the same part has nothing wrong.
+
+These larger runs were done by hand on 2026-12-28 and are not part of the check, as they take from two minutes to ten:
+
+* PushSafe with one crash holds, with 600,354 states.
+* AllAtRest with OneUnit and OneCommit for two units, with Each TRUE and the members and units taken as alike (Alike): it holds with 2,155,086 states, and with one crash with 25,225,041. Without gossip it is violated.
+* PushComes with one crash holds.
+
+AllAtRest looks only at the states in which no step is left that a correct member must take. No step is undone but by a crash, so each behaviour comes to such a state. That is an argument in the module, not something TLC checks.
+
+Java at `25c1715f`: Arrives is a message of [Push.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/memberships/Push.java), Sync the `sync` it runs before each one, and Gossip is `ChRbcGossip`. The others are as in UnitVotes. `PushTest` tests the rules of sending, `nothingLeavesBeforeTheSync` among them.
+
+Assumed: gossip with each correct member comes about again and again. The rest is as for UnitVotes. The filters and sums by which two members find out what the other lacks are not in the model.
+
+# May a vote count before its signature is checked?
+
+By [ADR-0024](../../docs/adr/0024-direct-votes-count-unchecked.md) a vote that comes from its own member counts at once. A faulty member can then have a vote count at one member that this one cannot show to the others. [DirectVotes.tla](DirectVotes.tla) has the units x and y of one creator at one height, in committees of four and of seven with one and two faulty members. A correct member may withhold its prevote, as it does not vouch for the data yet, and one crash may come.
+
+**Result.** The outputs and the commits agree (OneUnit, OneCommit), and what one correct member outputs all output (AllAtRest). The unit of a correct creator is output by all (Comes) because a member that commits a unit gives its prevote for it too, if it has given none at that height. Without that a committee of seven can stop.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| DirectFour, DirectSeven | two units; any member may have blacklisted the creator before | OneUnit, OneCommit and AllAtRest hold |
+| DirectComesFour, DirectComes | the unit of a correct creator, with four and with seven members | OneUnit and Comes hold |
+| DirectNoPrevote | as DirectComes, but a member that commits gives no prevote | Comes is violated |
+| DirectChecked | the same, but each vote is checked before it counts | OneUnit and Comes hold |
+| DirectReach | | shows an output at a member that has blacklisted the creator |
+
+In DirectNoPrevote the two faulty members show their prevotes to one that withheld its own, and it commits. The others then have four prevotes where five are needed, and two commits where three are.
+
+Java at `25c1715f`, in `Adder`: the votes of liars, `l`, are those that `updateFrom(Missing, short)` counts and keeps as `unproven`. Commit is `commit(Waiting)`, which gives the prevote first, Vouch is `vouchLater`, and Second is `propose` with `giveWay`. Crash is a stop and `restore`. `DirectVotesTest` tests the rules in Java.
+
+Assumed: the connection proves who sent the vote, the votes of correct members reach all in the end, those that withhold come to vouch (for Comes only), and what is written is on disk at once. PushedVotes has the writes that are not. Not in the model: parents, more than one height, epochs that are dropped, and committees of more than seven. The ADR names a case with dropped epochs in which members that are behind have to wait.
+
+# How fast may units follow each other?
+
+A member with something to order waits until its last unit has the least age `Config.fastestPaceMs`, unless enough others are ahead of it. [LeastTime.tla](LeastTime.tla) asks how fast the levels can then follow each other, and [PaceWake.tla](PaceWake.tla) whether a unit that had to wait is made as soon as it may be.
+
+**Result.** A member follows at once only if more than f others are ahead. One faulty member alone then cannot make the others go faster than the least time (NotFaster), and all reach the last level (GoesOn). No unit that is due is left waiting for the slowest pace (NotForgotten).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| TimeLiarTwo | one faulty member; two have to be ahead | NotFaster and GoesOn hold |
+| TimeHolds | nobody is faulty; one ahead is enough | NotFaster and GoesOn hold |
+| TimeLiar | one faulty member; one ahead is enough | NotFaster is violated |
+| WakeRested | | NotForgotten holds |
+| WakeEarly | whether it is too early is asked anew, after the creator has looked | NotForgotten is violated |
+
+In WakeEarly the least time ends between the two looks. The first finds the unit too early and the second does not, so nobody wakes the pacer.
+
+Java at `25c1715f`, in `Creator`: Unit is `mayRest`, with `ahead > toleranceLevel`. Looks and AsksEarly are `consume`, which returns whether the unit was too early, and `Ethereal`, which then releases `wake`.
+
+Not in the models: that members have different clocks, and the slowest pace as such, which Resting has.
