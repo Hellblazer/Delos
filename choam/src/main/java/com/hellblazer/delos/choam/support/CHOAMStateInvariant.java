@@ -122,15 +122,6 @@ public enum CHOAMStateInvariant {
     ),
 
     /**
-     * AWAITING_REGENERATION state: Waiting for view regeneration trigger.
-     * System started but may not have full committee or view.
-     */
-    AWAITING_REGENERATION_INVARIANT(snapshot ->
-        snapshot.started(),
-        "System must be started in AWAITING_REGENERATION state"
-    ),
-
-    /**
      * PROTOCOL_FAILURE state: Absorbing failure state.
      * Accepts any state configuration (no invariants).
      * System has failed and transitions are disabled.
@@ -188,7 +179,6 @@ public enum CHOAMStateInvariant {
             case OPERATIONAL -> OPERATIONAL_INVARIANT;
             case CHECKPOINTING -> CHECKPOINTING_INVARIANT;
             case REGENERATING -> REGENERATING_INVARIANT;
-            case AWAITING_REGENERATION -> AWAITING_REGENERATION_INVARIANT;
             case PROTOCOL_FAILURE -> PROTOCOL_FAILURE_INVARIANT;
         };
     }

@@ -14,6 +14,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Comparator;
+import java.util.List;
+import java.util.PriorityQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +36,9 @@ import static org.mockito.Mockito.*;
  */
 class KeyRotationOrchestratorTest {
 
+    private final PriorityQueue<Due> due = new PriorityQueue<>(Comparator.comparingLong(Due::at));
+    private       long               now;
+
     private ScheduledExecutorService scheduler;
     private ByzantineDetectionMetrics metrics;
     private KeyRotationOrchestrator orchestrator;
@@ -40,7 +46,7 @@ class KeyRotationOrchestratorTest {
 
     @BeforeEach
     void setUp() {
-        scheduler = Executors.newScheduledThreadPool(2);
+        scheduler = stoppedScheduler();
         metrics = spy(new NoOpByzantineDetectionMetrics());
         // Use short timeouts for testing
         var preRotationDelay = Duration.ofMillis(100);
@@ -56,19 +62,47 @@ class KeyRotationOrchestratorTest {
         scheduler.shutdownNow();
     }
 
-    /**
-     * Poll until the orchestrator reaches the expected phase, with timeout.
-     * This is more reliable than Thread.sleep with fixed delays in CI environments.
-     */
-    private void waitForPhase(String rotationId, KeyRotationPhase expected, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            if (orchestrator.getCurrentPhase(rotationId) == expected) {
-                return;
-            }
-            Thread.sleep(10); // Poll interval
+    /** A scheduler that runs nothing until {@link #pass(long)}, so that no pause of the machine skips a phase */
+    private ScheduledExecutorService stoppedScheduler() {
+        var held = mock(ScheduledExecutorService.class);
+        when(held.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class))).thenAnswer(call -> {
+            var delay = call.getArgument(2, TimeUnit.class).toMillis(call.getArgument(1, Long.class));
+            due.add(new Due(now + delay, call.getArgument(0, Runnable.class)));
+            return null;
+        });
+        when(held.shutdownNow()).thenAnswer(_ -> {
+            due.clear();
+            return List.of();
+        });
+        return held;
+    }
+
+    /** Let the time pass for the scheduler, and run what is due in it, in order */
+    private void pass(long millis) {
+        var end = now + millis;
+        while (!due.isEmpty() && due.peek().at <= end) {
+            var next = due.poll();
+            now = next.at;
+            next.task.run();
         }
-        // Final assertion will fail with useful message if not reached
+        now = end;
+    }
+
+    /** Let the time pass until the rotation reaches the phase, for so long at most */
+    private void waitForPhase(String rotationId, KeyRotationPhase expected, long timeoutMs) {
+        var deadline = now + timeoutMs;
+        while (now < deadline && orchestrator.getCurrentPhase(rotationId) != expected) {
+            pass(10);
+        }
+    }
+
+    /** One whose phases follow the clock of the machine */
+    private KeyRotationOrchestrator timed() {
+        scheduler = Executors.newScheduledThreadPool(2);
+        return new KeyRotationOrchestrator(scheduler, metrics, Duration.ofMillis(100), Duration.ofMillis(50));
+    }
+
+    private record Due(long at, Runnable task) {
     }
 
     @Test
@@ -83,7 +117,7 @@ class KeyRotationOrchestratorTest {
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.INITIATED);
 
-        // Wait for transition to PRE_ROTATION with polling (more CI-reliable than fixed sleep)
+        // Wait for transition to PRE_ROTATION
         waitForPhase(rotationId, KeyRotationPhase.PRE_ROTATION, 200);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
@@ -117,13 +151,13 @@ class KeyRotationOrchestratorTest {
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.INITIATED);
 
-        // Wait for transition to PRE_ROTATION with polling
+        // Wait for transition to PRE_ROTATION
         waitForPhase(rotationId, KeyRotationPhase.PRE_ROTATION, 200);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
 
         // Verify still in PRE_ROTATION after a short wait (well before 100ms preRotationDelay)
-        Thread.sleep(30);
+        pass(30);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
 
@@ -140,14 +174,14 @@ class KeyRotationOrchestratorTest {
 
         // When: Start rotation and wait for pre-rotation
         orchestrator.startRotation(rotationId, testMemberId);
-        Thread.sleep(130); // Wait for INITIATED → PRE_ROTATION (10ms) + preRotationDelay (100ms) + buffer
+        pass(130); // Wait for INITIATED → PRE_ROTATION (10ms) + preRotationDelay (100ms) + buffer
 
         // Then: Phase is GRACE_PERIOD
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.GRACE_PERIOD);
 
         // Still in grace period before timeout (wait 10ms of 50ms grace period)
-        Thread.sleep(10);
+        pass(10);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.GRACE_PERIOD);
     }
@@ -159,7 +193,7 @@ class KeyRotationOrchestratorTest {
 
         // When: Start rotation and wait for full ceremony
         var resultFuture = orchestrator.startRotation(rotationId, testMemberId);
-        Thread.sleep(250); // Wait for all phases: INITIATED→PRE_ROTATION(10ms) + preRotation(100ms) + grace(50ms)
+        pass(250); // Wait for all phases: INITIATED→PRE_ROTATION(10ms) + preRotation(100ms) + grace(50ms)
 
         // Then: Phase is ACTIVATED
         assertThat(orchestrator.getCurrentPhase(rotationId))
@@ -200,7 +234,7 @@ class KeyRotationOrchestratorTest {
 
         // When: Complete full rotation ceremony
         orchestrator.startRotation(rotationId, testMemberId);
-        Thread.sleep(250); // Wait for all transitions
+        pass(250); // Wait for all transitions
 
         // Then: Metrics recorded for each phase transition
         // Verify rotation initiated
@@ -232,7 +266,7 @@ class KeyRotationOrchestratorTest {
 
         // Then: Should handle gracefully (no exception thrown)
         // Future may complete with failure or remain incomplete
-        Thread.sleep(100);
+        pass(100);
         // No exceptions thrown, orchestrator remains functional
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isNotNull();
@@ -247,7 +281,7 @@ class KeyRotationOrchestratorTest {
         orchestrator.startRotation(rotationId, testMemberId);
 
         // And complete it manually (simulating recovery)
-        Thread.sleep(200); // Wait for activation
+        pass(200); // Wait for activation
         orchestrator.completeRotation(rotationId);
 
         // Then: Phase is COMPLETED
@@ -347,7 +381,7 @@ class KeyRotationOrchestratorTest {
 
         // When: Start rotation and wait for activation
         var resultFuture = orchestrator.startRotation(rotationId, testMemberId);
-        Thread.sleep(200);
+        pass(200);
 
         // Then: Can manually complete it
         orchestrator.completeRotation(rotationId);
@@ -365,12 +399,14 @@ class KeyRotationOrchestratorTest {
         var rotationId = "rotation-123";
 
         // When: Complete full rotation ceremony
-        var resultFuture = orchestrator.startRotation(rotationId, testMemberId);
-        var result = resultFuture.get(500, TimeUnit.MILLISECONDS);
+        var began = System.nanoTime();
+        var resultFuture = timed().startRotation(rotationId, testMemberId);
+        var result = resultFuture.get(10, TimeUnit.SECONDS);
+        var took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
 
         // Then: Duration recorded in result
-        assertThat(result.durationMs()).isGreaterThan(0);
-        assertThat(result.durationMs()).isLessThan(500); // Should be around 150ms
+        // At least both delays, and no longer than it took here. The clocks may differ by a little
+        assertThat(result.durationMs()).isBetween(140L, took + 20);
     }
 
     @Test
@@ -387,17 +423,17 @@ class KeyRotationOrchestratorTest {
         assertThat(initialPhase)
             .isIn(KeyRotationPhase.INITIATED, KeyRotationPhase.PRE_ROTATION);
 
-        // Wait for PRE_ROTATION with polling
+        // Wait for PRE_ROTATION
         waitForPhase(rotationId, KeyRotationPhase.PRE_ROTATION, 200);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
 
-        // Wait for GRACE_PERIOD with polling (preRotationDelay=100ms)
+        // Wait for GRACE_PERIOD (preRotationDelay=100ms)
         waitForPhase(rotationId, KeyRotationPhase.GRACE_PERIOD, 300);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.GRACE_PERIOD);
 
-        // Wait for ACTIVATED with polling (gracePeriodDuration=50ms)
+        // Wait for ACTIVATED (gracePeriodDuration=50ms)
         waitForPhase(rotationId, KeyRotationPhase.ACTIVATED, 200);
         assertThat(orchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.ACTIVATED);
@@ -417,14 +453,15 @@ class KeyRotationOrchestratorTest {
         when(member3.getDigest()).thenReturn(mock(com.hellblazer.delos.cryptography.Digest.class));
 
         // When: Start concurrent rotations
+        var orchestrator = timed();
         var future1 = orchestrator.startRotation("rotation-1", member1);
         var future2 = orchestrator.startRotation("rotation-2", member2);
         var future3 = orchestrator.startRotation("rotation-3", member3);
 
         // Then: All complete successfully
-        var result1 = future1.get(500, TimeUnit.MILLISECONDS);
-        var result2 = future2.get(500, TimeUnit.MILLISECONDS);
-        var result3 = future3.get(500, TimeUnit.MILLISECONDS);
+        var result1 = future1.get(10, TimeUnit.SECONDS);
+        var result2 = future2.get(10, TimeUnit.SECONDS);
+        var result3 = future3.get(10, TimeUnit.SECONDS);
 
         assertThat(result1.success()).isTrue();
         assertThat(result2.success()).isTrue();
@@ -436,7 +473,7 @@ class KeyRotationOrchestratorTest {
         // Given: A completed rotation
         var rotationId = "rotation-123";
         orchestrator.startRotation(rotationId, testMemberId);
-        Thread.sleep(200);
+        pass(200);
         orchestrator.completeRotation(rotationId);
 
         // When: Start new rotation for same member
@@ -468,7 +505,7 @@ class KeyRotationOrchestratorTest {
             .isEqualTo(KeyRotationPhase.INITIATED);
 
         // Wait less than timeout (5ms of 10ms)
-        Thread.sleep(5);
+        pass(5);
 
         // Verify still in early phase (INITIATED or PRE_ROTATION)
         var earlyPhase = shortTimeoutOrchestrator.getCurrentPhase(rotationId);
@@ -476,7 +513,7 @@ class KeyRotationOrchestratorTest {
             .isIn(KeyRotationPhase.INITIATED, KeyRotationPhase.PRE_ROTATION);
 
         // Wait for complete ceremony with buffer (10ms initial + 10ms pre-rotation + 50ms grace + buffer)
-        Thread.sleep(80);
+        pass(80);
 
         // Rotation should progress to completion without exceptions
         var result = resultFuture.get(100, TimeUnit.MILLISECONDS);
@@ -499,19 +536,19 @@ class KeyRotationOrchestratorTest {
         var resultFuture = shortGraceOrchestrator.startRotation(rotationId, testMemberId);
 
         // Wait for rotation to reach GRACE_PERIOD (10ms initial + 60ms pre-rotation + buffer)
-        Thread.sleep(85);
+        pass(85);
 
         // Then: Phase correctly identified as GRACE_PERIOD
         assertThat(shortGraceOrchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.GRACE_PERIOD);
 
         // Sample phase state during grace period (wait 5ms of 30ms grace period)
-        Thread.sleep(5);
+        pass(5);
         assertThat(shortGraceOrchestrator.getCurrentPhase(rotationId))
             .isEqualTo(KeyRotationPhase.GRACE_PERIOD);
 
         // Wait for grace period to complete (remaining 25ms + buffer 15ms)
-        Thread.sleep(40);
+        pass(40);
 
         // Transitions to ACTIVATED after timeout
         assertThat(shortGraceOrchestrator.getCurrentPhase(rotationId))
@@ -559,7 +596,7 @@ class KeyRotationOrchestratorTest {
             .isEqualTo(KeyRotationPhase.INITIATED);
 
         // Wait for all to transition to PRE_ROTATION
-        Thread.sleep(30);
+        pass(30);
         assertThat(orchestrator.getCurrentPhase(rotation1))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
         assertThat(orchestrator.getCurrentPhase(rotation2))
@@ -568,6 +605,7 @@ class KeyRotationOrchestratorTest {
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
 
         // Each completes successfully
+        pass(200);
         var result1 = future1.get(500, TimeUnit.MILLISECONDS);
         var result2 = future2.get(500, TimeUnit.MILLISECONDS);
         var result3 = future3.get(500, TimeUnit.MILLISECONDS);
@@ -591,7 +629,7 @@ class KeyRotationOrchestratorTest {
         var resultFuture = orchestrator.startRotation(failureRotationId, testMemberId);
 
         // Wait for it to reach PRE_ROTATION phase
-        Thread.sleep(30);
+        pass(30);
         assertThat(orchestrator.getCurrentPhase(failureRotationId))
             .isEqualTo(KeyRotationPhase.PRE_ROTATION);
 
@@ -599,7 +637,7 @@ class KeyRotationOrchestratorTest {
         scheduler.shutdownNow();
 
         // Wait for potential failure (rotation won't complete normally)
-        Thread.sleep(200);
+        pass(200);
 
         // Then: Verify metrics were recorded for successful transitions before failure
         // Rotation initiation should have been recorded

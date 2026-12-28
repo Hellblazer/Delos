@@ -7,9 +7,11 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.chiralbehaviors.tron.Fsm;
 import com.hellblazer.delos.choam.CheckpointManager;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.fsm.Combine;
+import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.impl.SigningMemberImpl;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.*;
 
@@ -45,7 +48,8 @@ public class CheckpointBlockBuilderTest {
     }
 
     private void failsWith(Function<ULong, File> checkpointer) {
-        var transitions = mock(Combine.Transitions.class);
+        var context = mock(Combine.class);
+        var fsm = Fsm.construct(context, Combine.Transitions.class, Mercantile.OPERATIONAL, true);
         SigningMember member = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
         var params = RuntimeParameters.newBuilder()
                                       .setMember(member)
@@ -55,13 +59,12 @@ public class CheckpointBlockBuilderTest {
                                       .build();
         var state = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 10);
         state.setHead(new NullBlock(DigestAlgorithm.DEFAULT));
-        var builder = new CheckpointBlockBuilder(params, state, mock(CheckpointManager.class), transitions,
+        var builder = new CheckpointBlockBuilder(params, state, mock(CheckpointManager.class), fsm.getTransitions(),
                                                  LoggerFactory.getLogger(getClass()), DigestAlgorithm.DEFAULT);
 
-        assertNull(builder.createCheckpoint());
+        assertNull(builder.createCheckpoint(() -> true));
 
-        verify(transitions).beginCheckpoint();
-        verify(transitions).fail();
-        verify(transitions, never()).finishCheckpoint();
+        assertEquals(Mercantile.PROTOCOL_FAILURE, fsm.getCurrentState());
+        verify(context).fail();
     }
 }

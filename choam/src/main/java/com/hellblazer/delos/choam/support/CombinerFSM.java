@@ -70,29 +70,6 @@ public class CombinerFSM implements Combine {
     }
 
     @Override
-    public void awaitRegeneration() {
-        if (!choam.controlState().isStarted()) {
-            return;
-        }
-        final HashedCertifiedBlock g = choam.blockChainState().getGenesis();
-        if (g != null) {
-            return;
-        }
-        HashedCertifiedBlock anchor = nextAnchor();
-        if (anchor != null) {
-            log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
-            choam.transitionsBootstrap(anchor);
-            return;
-        }
-        log.info("No anchor to synchronize, waiting: {} cycles on: {}", choam.params().synchronizationCycles(),
-                 choam.params().member().getId());
-        choam.roundScheduler().schedule(AWAIT_REGEN, () -> {
-            choam.cancelSynchronization();
-            awaitRegeneration();
-        }, choam.params().regenerationCycles());
-    }
-
-    @Override
     public void awaitSynchronization() {
         if (!choam.controlState().isStarted() || choam.startFromFounding() || asking.get()) {
             return;

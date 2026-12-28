@@ -74,9 +74,11 @@ public class ReconfigurationMemoryPressureTest {
         var callbacks = mock(ReconfigurationCallbacks.class);
         var next = mock(Committee.class);
         when(callbacks.createClient(any(), anyInt(), any())).thenReturn(next);
+        var control = mock(ControlStateHolder.class);
+        when(control.isStarted()).thenReturn(true);
         var coordinator = new ReconfigurationCoordinator(viewState, new ReentrantLock(), committeeState,
                                                          mock(BlockChainStateHolder.class),
-                                                         mock(ControlStateHolder.class), mock(Session.class), params,
+                                                         control, mock(Session.class), params,
                                                          mock(Combine.Transitions.class), callbacks);
         var view = DigestAlgorithm.DEFAULT.getOrigin().prefix(7);
 

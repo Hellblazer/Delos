@@ -35,6 +35,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +45,7 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -54,6 +56,9 @@ import static org.mockito.Mockito.when;
  */
 public class BootstrapperTest {
     private static final int CARDINALITY = 10;
+
+    private int                             patience = 60; // in seconds
+    private Predicate<HashedCertifiedBlock> full     = _ -> false; // which views below the checkpoint the store has no room for
 
     /**
      * Test that validateCheckpointChain correctly validates checkpoint hash references.
@@ -120,6 +125,15 @@ public class BootstrapperTest {
     public void aLongChainOfViewsIsJoinedAsLongAsEachPassBringsOne() throws Exception {
         var asked = new AtomicInteger();
         synchronize(_ -> true, _ -> asked.incrementAndGet() % CARDINALITY == 0, 20, 1);
+    }
+
+    /** The disk is full, as one of the chain of views comes. The attempt fails, and does not wait for more to come */
+    @Test
+    public void aViewThatCannotBeStoredEndsTheAttempt() {
+        patience = 10;
+        full = _ -> true;
+        var failed = assertThrows(ExecutionException.class, () -> synchronize(_ -> true, _ -> true, 0, 100));
+        assertTrue(Bootstrapper.isUnobtainable(failed.getCause()), () -> "failed with: " + failed.getCause());
     }
 
     /**
@@ -189,6 +203,12 @@ public class BootstrapperTest {
                 if (!heights.equals(heights.stream().distinct().sorted(Comparator.reverseOrder()).toList())) {
                     disorder.set(heights);
                 }
+                if (several.stream()
+                           .filter(b -> b.height().compareTo(testChain.getSynchronizeView().height()) < 0)
+                           .filter(b -> b.block.hasReconfigure())
+                           .anyMatch(full)) {
+                    throw new IllegalStateException("no room");
+                }
                 super.putAll(several);
             }
         };
@@ -206,7 +226,7 @@ public class BootstrapperTest {
                                              comms, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
 
         CompletableFuture<SynchronizedState> syncFuture = boot.synchronize();
-        SynchronizedState state = syncFuture.get(60, TimeUnit.SECONDS);
+        SynchronizedState state = syncFuture.get(patience, TimeUnit.SECONDS);
         assertNotNull(state);
         assertNotNull(state.genesis());
         assertNotNull(state.checkpoint());

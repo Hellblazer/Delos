@@ -378,8 +378,17 @@ public class Bootstrapper {
         Blocks blocks = futureSailor.get();
         log.debug("View chain completion reply ({} to {}) from: {} on: {}", start.get(), end, member.getId(),
                   params.member().getId());
-        adoptViewChain(blocks);
-        if (store.completeFrom(start.get())) {
+        boolean complete;
+        try {
+            adoptViewChain(blocks);
+            complete = store.completeFrom(start.get());
+        } catch (RuntimeException e) {
+            // nobody is asked after this, so nothing else would end the attempt
+            sync.completeExceptionally(
+            new Unobtainable("The views below: %s cannot be kept".formatted(checkpointView.hash), e));
+            return false;
+        }
+        if (complete) {
             validateViewChain();
             log.debug("View chain complete ({} to {}) from: {} on: {}", start.get(), end, member.getId(),
                       params.member().getId());

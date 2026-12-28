@@ -114,6 +114,16 @@ public class CheckpointAssemblerTest {
         assertEquals(0, store.createCheckpoint(HEIGHT).size());
     }
 
+    /** The disk is full, or the store has been closed. The attempt to join ends, and does not wait for more segments */
+    @Test
+    public void endsWhenTheStoreFails() {
+        var assembler = assembler();
+        store.close();
+        assertFalse(assembler.process(genuineFrom(0), members.get(1)));
+        assertTrue(assembler.assembled.isCompletedExceptionally());
+        assertTrue(Bootstrapper.isUnobtainable(assembler.assembled.exceptionNow()));
+    }
+
     /** What an earlier attempt left may be of another checkpoint, or have been made up */
     @Test
     public void startsFromWhatIsStoredOnlyIfItIsOfTheCheckpoint() throws Exception {

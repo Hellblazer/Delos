@@ -63,3 +63,23 @@ Larger ones were run once and are not part of the build, all without an error: V
 Java at `acaf3517`: Confirm and Allows are `ViewVotes.settle`, with `votes` and `confirmations`, and Installs is `ViewVotes.won`. Picks is `View.finalizeViewChange` with `agreed`. The run that counts is `ViewManagement.mayVote` and `listed`, what is stored is `VoteStore`, and the reason for a view change is `ViewManagement.listsAnew`. The rules of the three list models are `ViewManagement.agreed`.
 
 Assumed: signatures and digests cannot be forged, and what an observer has stored is not replaced by an older copy. The models are apart from each other: ViewLists takes one round of votes for each view, as ViewAttempts shows that the rounds of one view agree. In ViewAttempts an observer whose votes show no ballot that can still win votes for its first one again, where the Java votes for the changes that Q of the votes have in common. ViewHeal has no liar, helps a member that is several views behind, which the Java does for one view only, and has no pause between two view changes for the same observer. The 1000 rounds of that pause are not in any model.
+
+# How late may a live member answer?
+
+A member that is accused has some time to answer. After that the others shun it, and an observer votes for a view without it once no shunning has come for a while. Its answer may still be on the way then. In [ComingBack.tla](ComingBack.tla) one observer hears of a live member that answers late, and of others that die at any time. Its waiting has an end, so that shunnings which go on and on do not put off the vote for ever.
+
+**Result.** The live member is kept (Kept) if its new note comes before the time to answer and Young together are over. Young is the time for which a vote does not leave out one that was given up on. Without that rule the vote can come just after the member was given up on, when all waiting ends at that moment. Then only the time to answer is sure.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| BackHolds | 5 steps to answer and 2 for Young, note after 6; the member is late three times, two others die | Kept holds |
+| BackLarge | 7 steps to answer and 2 for Young, note after 8; three others die | Kept holds |
+| BackNoRule | as BackHolds without the rule; late once, three others die | Kept is violated |
+| BackLate | the note comes after 7 steps, when the time is over | Kept is violated |
+| BackReach | | shows a vote |
+
+With the defaults a step stands for a second. The 5 and 2 steps are `rebuttalTime` and `quietTime`, and 7 steps are the 140 rounds of 50 ms that a member of a group of 100 has to answer. A member that needs longer than both times together can lose its place. The [README of Fireflies](../../fireflies/README.md) says so, and that `rebuttalTime` is to be raised where answers take longer.
+
+Java at `d4bfa95f`: Accuse and Shun are `View.hold`, `notRebut` and `gc`, and Answer is `roundsToAnswer` with `rebuttalTime`. TakenBack is a note for the present view that comes later than the one held. Old is `streamLeaving` with `roundsUntilLeaving`, and Due is `ViewManagement.roundsToWait` with `roundsToSettle`. `ViewAgreementTest` tests the rule in Java, `whoeverWasGivenUpOnAMomentBeforeIsNotLeftOut` among others.
+
+Assumed: Return is known, and it includes the asking and the way of the note to all observers. Not in the model: that observers may differ on who was given up on a moment ago, and then need another attempt; joins; members that are shunned for what they did, which a vote leaves out at once; the longer time of a member that a new view keeps; and rounds that take longer over a slow network.

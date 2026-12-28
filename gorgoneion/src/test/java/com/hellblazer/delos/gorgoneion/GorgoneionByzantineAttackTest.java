@@ -17,6 +17,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -279,23 +280,30 @@ public class GorgoneionByzantineAttackTest {
      */
     @Test
     void testPerformanceUnderReplayAttack() {
-        // Baseline: Time legitimate admission
-        long startTime = System.nanoTime();
-        var legitimateNonce = createNonceKey(baseTime);
-        boolean result = cache.tryAdmit(legitimateNonce);
-        long legitimateLatency = System.nanoTime() - startTime;
+        // One pause of the machine would decide on the time of a single call, so it is the median of many
+        int count = 1001;
+        var legitimate = new long[count];
+        var replays = new long[count];
+        for (int i = 0; i < count; i++) {
+            var nonce = createNonceKey(baseTime.minusMillis(i + 1));
 
-        assertTrue(result, "Legitimate admission should succeed");
+            // Baseline: Time legitimate admission
+            long startTime = System.nanoTime();
+            boolean result = cache.tryAdmit(nonce);
+            legitimate[i] = System.nanoTime() - startTime;
+            assertTrue(result, "Legitimate admission should succeed");
 
-        // Attack phase: Time replay detection
-        startTime = System.nanoTime();
-        boolean replayDetected = !cache.tryAdmit(legitimateNonce);
-        long replayLatency = System.nanoTime() - startTime;
-
-        assertTrue(replayDetected, "Replay should be detected");
+            // Attack phase: Time replay detection
+            startTime = System.nanoTime();
+            boolean replayDetected = !cache.tryAdmit(nonce);
+            replays[i] = System.nanoTime() - startTime;
+            assertTrue(replayDetected, "Replay should be detected");
+        }
+        Arrays.sort(legitimate);
+        Arrays.sort(replays);
 
         // Replay detection should be similarly fast (same order of magnitude)
-        double ratio = (double) replayLatency / legitimateLatency;
+        double ratio = (double) replays[count / 2] / Math.max(1, legitimate[count / 2]);
         assertTrue(ratio < 10.0, "Replay detection should not be significantly slower");
 
         // Overall latency should be acceptable (<1ms for 1000 operations)

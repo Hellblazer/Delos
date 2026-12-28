@@ -101,9 +101,35 @@ A view can begin with a checkpoint. In [Checkpoints.tla](Checkpoints.tla) three 
 
 Two crashes in the first two, one in the others.
 
-Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING.
+Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING. Blocks that were being taken when it began are, see the next model.
 
 Assumed: a member keeps the blocks it has taken, correct members have the same state after the same block, and making a checkpoint does not fail.
+
+# Does every view get its checkpoint when they overlap?
+
+A member makes one checkpoint at a time, and is in CHECKPOINTING meanwhile. The others can make that of the view without it, and end the view, before it is done. In [CheckpointTurns.tla](CheckpointTurns.tla) each of three views begins with a checkpoint, and the producer of the next one wants its own while the member still makes the last.
+
+**Result.** The producer waits until the member is done. It then makes its checkpoint, or goes on with that of the others if it has come (Starts). Only one is made at a time (OneAtATime), and none for a view that is over (OnlyWanted). The member fails if an error keeps the producer from starting, and for no other reason (FailsOfAnError). Before, the exception was only logged, and the producer stayed where it was for the whole view (TurnsBefore).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| TurnsHold | | all four hold, with one error |
+| TurnsBefore | no wait, and an error is lost | Starts is violated |
+| TurnsErrorLost | only an error is lost | Starts is violated |
+| TurnsNoWait | no wait, and an error fails the member | FailsOfAnError is violated: an overlap is enough |
+| TurnsTwoSteps | the member can leave OPERATIONAL between looking and beginning | FailsOfAnError is violated |
+| TurnsUnwanted | one that has waited does not look whether the checkpoint is still wanted | OnlyWanted is violated |
+| TurnsReachMeets | | shows a producer that wants a checkpoint while another is made |
+
+| Model | Java |
+|---|---|
+| member, Finish | `Combine` in OPERATIONAL, CHECKPOINTING and PROTOCOL_FAILURE, `finishCheckpoint` |
+| Without, IsWanted | `Producer.firstCheckpoint` |
+| Begin, Ready | `CheckpointBlockBuilder.begin` and `beginIfOperational` |
+| Throws | `orFail` in `Producer`. Before it, the thread that `Producer.start` begins logged the exception and ended |
+| Take, NextView | the blocks of the view, applied by `BlockConsumer`, and `ReconfigurationCoordinator.reconfigure` |
+
+Java as of the change that added this model. Assumed: making a checkpoint takes a finite time, and the views go on without the member if they have to. If they don't, the producer still gets its turn. The checkpoint that a member makes when it applies the block of the others is not in the model, as it does not go through `Combine`.
 
 # Do the founders agree on one join of each founder?
 
@@ -199,3 +225,21 @@ LeftHeldCrash is why the signal is a hint and the member goes on asking.
 Java at `32ad4c34`: Ask is `MissedBlocks.adopt`, End is `MissedBlocks.nothingFound` with the choice of `everyone` in `round`, and the signal is `MissedBlocks.lowestKept`. The model was compared with the code by reading.
 
 Not in this model: larger groups, changes of the view, whether a block is certified, the height that is given with the signal, and time.
+
+# Do all seats get the last block of a view certified?
+
+The seats of a view send each other their signatures on blocks directly (`BlockSignatures`), not through consensus. A message may be lost, and a member that stops and starts again has forgotten the signatures of the others. The first seat to have the last block certified leaves the view and answers no more. [DirectSignatures.tla](DirectSignatures.tla) has three correct seats and a faulty one that signs or does not, and two blocks.
+
+**Result.** All correct members come to have the last block (AllHaveIt), even if each signature sent at once is lost. It takes both ways of asking: the other seats for signatures while they are there, and the chain of a member that has the block after that.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| SigsLive | no crash | AllHaveIt holds |
+| SigsNotAsked | a seat does not ask for the signatures it lacks | AllHaveIt is violated |
+| SigsNoChain | no block is taken from the chain of another member | AllHaveIt is violated |
+
+With one crash (Crashes 1) it holds too, with 329,283 states. That run was done by hand on 2026-12-28 and is not part of the check, as it takes more than a minute.
+
+Java at `25c1715f`: Arrives is `BlockSignatures.certify`, Ask is `ask` with `lacking` at the other seat, and Certify is the majority counted in `Producer`. Gone is a seat that has completed the view. Fetch stands for the ways in which `CHOAM` gets certified blocks from others. `BlockSignaturesTest` tests the exchange in Java.
+
+Assumed: all seats make the same blocks, as consensus gives them one order, signatures cannot be forged, and what is asked again and again is answered in the end. That a signature leaves only once the log is on disk is in `SeatKeys` and `PushedVotes`, not here.

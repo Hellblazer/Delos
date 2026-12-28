@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -52,6 +53,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Members that do not answer, for good or for a while. The others go on, and come to the same verdict
@@ -73,6 +76,7 @@ public class SilentMemberTest {
     private final Set<Digest>                      slow     = ConcurrentHashMap.newKeySet();
     private       List<Duration>                   rebuttalTimes = List.of(parameters.build().rebuttalTime());
     private       boolean                          shared;
+    private final AtomicInteger                    closed   = new AtomicInteger(); // connections
 
     @AfterEach
     public void after() {
@@ -133,6 +137,27 @@ public class SilentMemberTest {
                    "nobody accuses the silent member in time");
     }
 
+    /** What it does not answer is asked again on another connection, and it answers that */
+    @Test
+    public void aMemberThatMissesSomeCallsIsNotAccused() throws Exception {
+        parameters.setCallTimeout(Duration.ofSeconds(3));
+        start(4, Duration.ofMillis(10));
+        var last = views.getLast();
+        // It has joined a moment before it makes its note for the view, both under the lock
+        var epoch = last.stable(() -> last.getNode().getEpoch());
+        var replaced = closed.get();
+        silent.set(true);
+        Thread.sleep(1_000);
+        silent.set(false);
+        var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(9); // for both tries, and more
+        while (System.nanoTime() < end) {
+            assertTrue(others().stream().noneMatch(v -> v.getAccusedMembers().findAny().isPresent()), "accused");
+            Thread.sleep(10);
+        }
+        assertEquals(epoch, last.getNode().getEpoch(), "had to rebut");
+        assertTrue(closed.get() > replaced, "no connection was replaced");
+    }
+
     @Test
     public void nobodyDropsAMemberThatStallsForAShortTime() throws Exception {
         rebuttalTimes = List.of(Duration.ZERO); // the rounds alone are enough
@@ -151,7 +176,7 @@ public class SilentMemberTest {
     public void theOthersAgreeOnAMemberThatStalls() throws Exception {
         start(12, Duration.ofMillis(10));
         var before = views.getFirst().getCurrentViewId();
-        stallTheLast(Duration.ofSeconds(15)); // a call to it, and then the time that it has to answer
+        stallTheLast(Duration.ofSeconds(20)); // two calls to it, and then the time that it has to answer
         awaitOnlyTheLastShunned(Duration.ofSeconds(90), () -> verdicts().size() == 1 && others().stream().allMatch(
         v -> !v.getCurrentViewId().equals(before) && v.getContext().size() == 11));
         var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -186,10 +211,12 @@ public class SilentMemberTest {
         assertEquals(before, told.get(60, TimeUnit.SECONDS));
     }
 
+    /** They have all given up on it, and it is back within the quiet time that follows. It keeps its place */
     @Test
     public void theOthersAgreeOnAMemberThatStallsWithSlowGossip() throws Exception {
+        parameters.setQuietTime(Duration.ofSeconds(15));
         start(12, Duration.ofMillis(100));
-        stallTheLast(Duration.ofSeconds(20));
+        stallTheLast(Duration.ofSeconds(20)); // a call to it and the time to answer take ten, two calls fifteen
         var stalled = members.getLast().getId();
         awaitOnlyTheLastShunned(Duration.ofSeconds(60),
                                 () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));
@@ -645,7 +672,9 @@ public class SilentMemberTest {
     /** Start a view of the member. The last of the views and what closes it are its */
     private CountDownLatch add(ControlledIdentifierMember member, int cardinality, AtomicBoolean silent, Duration gossip,
                                List<Seed> seeds) {
-        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(),
+        var metrics = mock(ServerConnectionCache.ServerConnectionCacheMetrics.class);
+        doAnswer(_ -> closed.incrementAndGet()).when(metrics).recordCloseConnection();
+        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setMetrics(metrics),
                                                            RouterImpl::defaultServerLimit, null,
                                                            List.of(new Delay(member.getId(), slow, latency)), null,
                                                            new Serving(silent));

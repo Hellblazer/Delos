@@ -80,13 +80,19 @@ public interface Driven {
                 return COMPLETE;
             }
         }, PROTOCOL_FAILURE {
+            // The threads of the producer may go on for a while
+            @Override
+            public Transitions assembled() {
+                return null;
+            }
+
             @Override
             public Transitions checkpoint() {
                 return null;
             }
 
             @Override
-            public Transitions establish() {
+            public Transitions checkpointed() {
                 return null;
             }
 
@@ -102,6 +108,11 @@ public interface Driven {
 
             @Override
             public Transitions start() {
+                return null;
+            }
+
+            @Override
+            public Transitions viewComplete() {
                 return null;
             }
 
@@ -137,10 +148,6 @@ public interface Driven {
         }
 
         default Transitions checkpointed() {
-            throw fsm().invalidTransitionOn();
-        }
-
-        default Transitions establish() {
             throw fsm().invalidTransitionOn();
         }
 

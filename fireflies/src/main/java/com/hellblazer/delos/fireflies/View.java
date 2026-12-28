@@ -104,6 +104,8 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
 public class View {
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
+    /** An accused member has at most so many times the time to live of a message to answer, in rounds */
+    private static final int MAX_ANSWER_TIMES = 10;
     /** The observers of a view agree on the next one if fewer than one in three of them are faulty */
     public static final int MINIMUM_BIAS = 3;
     /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
@@ -167,6 +169,8 @@ public class View {
     private final    NavigableSet<Digest>                        shunned             = new ConcurrentSkipListSet<>();
     /** Those of them that were shunned for what they did. No later note of theirs counts */
     private final    Set<Digest>                                 banned              = new ConcurrentSkipListSet<>();
+    /** Since when they are shunned */
+    private final    Map<Digest, GivenUp>                        givenUp             = new ConcurrentHashMap<>();
     /** The member of the shunned that was asked last */
     private volatile Digest                                      asked;
     /** The members that have asked to join the view that they are in, and are not back yet. Under the monitor of each */
@@ -597,7 +601,8 @@ public class View {
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since),
+                                             answerTimes(context.timeToLive())));
                 return own.get();
             });
             return true;
@@ -853,7 +858,7 @@ public class View {
                     accusers = member.getAccusations().map(AccusationWrapper::getAccuser).collect(Collectors.toSet());
                 }
                 stopRebuttalTimer(member);
-                kept = isBack(note) && shunned.remove(member.getId());
+                kept = isBack(note) && takeOff(member.getId());
                 member.setNote(note);
                 final var asking = rejoining.get(member.getId());
                 if (asking != null && asking.isOver(note)) {
@@ -996,7 +1001,7 @@ public class View {
         final var attempt = level / 2;
         final var held = attempt == 0 ? 0L : (long) roundsAfter(attempt - 1) * context.timeToLive();
         final var rounds = 2 * (viewManagement.mostRoundsToWait() + held) * awaited.times;
-        final var nanos = 4 * params.rebuttalTime().toNanos() * awaited.times;
+        final var nanos = 4 * params.rebuttalTime().plus(params.quietTime()).toNanos() * awaited.times;
         final var since = System.nanoTime() - awaited.nanos;
         final var late = round - awaited.round >= rounds && since >= nanos;
         final var missing = new TreeSet<>(viewManagement.observers());
@@ -1613,7 +1618,7 @@ public class View {
                  context.isActive(digest) ? "active" : "failed", digest, context.getId(), currentView(), node.getId());
         context.remove(digest);
         withoutView.remove(digest);
-        shunned.remove(digest);
+        takeOff(digest);
         banned.remove(digest);
         if (metrics != null) {
             metrics.recordLeave();
@@ -1741,8 +1746,88 @@ public class View {
         return shunned.stream();
     }
 
+    /**
+     * Those of the shunned that a vote of this member leaves out. One that was only silent, and was given up on a moment
+     * before, may have its answer on the way. The end of all waiting for a vote can come at just that moment.
+     */
+    Stream<Digest> streamLeaving() {
+        return shunned.stream().filter(id -> banned.contains(id) || roundsUntilLeaving(id) == 0);
+    }
+
+    /** @return the rounds until the vote may leave out the first of those that are shunned, or 0 if there is one or none */
+    long roundsUntilLeaving() {
+        return shunned.stream().mapToLong(id -> banned.contains(id) ? 0 : roundsUntilLeaving(id)).min().orElse(0);
+    }
+
+    private long roundsUntilLeaving(Digest id) {
+        final var since = givenUp.get(id);
+        if (since == null) {
+            return 1; // it is being taken back
+        }
+        final var young = ViewManagement.SHUN_QUIESCENCE_ROUNDS + (since.kept ? roundsToAnswer() : 0);
+        final var nanos = params.quietTime().toNanos() + (since.kept ? params.rebuttalTime().toNanos() : 0);
+        final var rounds = young - (currentRound() - since.round);
+        return rounds > 0 ? rounds : System.nanoTime() - since.nanos < nanos ? 1 : 0;
+    }
+
+    /** A new view keeps those that are shunned. They have to hear of it and make a note for it, so their time begins anew */
+    void keepShunned() {
+        givenUp.replaceAll((_, _) -> new GivenUp(System.nanoTime(), currentRound(), true));
+    }
+
+    /** @return whether the member was shunned */
+    private boolean takeOff(Digest id) {
+        final var was = shunned.remove(id);
+        givenUp.remove(id);
+        return was;
+    }
+
+    /** @return the rounds that an accused member has to answer. It also has {@link Parameters#rebuttalTime()} */
+    int roundsToAnswer() {
+        return roundsToAnswer(context.timeToLive());
+    }
+
+    static int roundsToAnswer(int timeToLive) {
+        return answerTimes(timeToLive) * timeToLive;
+    }
+
+    /**
+     * Over a slow network the rounds go on while the calls are under way, and an answer can take dozens of them in a small
+     * group too. So only large groups have less than the square of the time to live
+     */
+    private static int answerTimes(int timeToLive) {
+        return Math.min(timeToLive, MAX_ANSWER_TIMES);
+    }
+
     void tick() {
         roundTimers.tick();
+        countArrived();
+    }
+
+    /**
+     * Votes and confirmations count in the round in which they have come, if they decide something. The timer of
+     * {@link #scheduleFinalizeViewChange()} is for all else: votes that differ, and those that do not come.
+     */
+    private void countArrived() {
+        if (votes.takeArrived() && started.get() && stable(this::decides)) {
+            finalizeViewChange();
+        }
+    }
+
+    /** @return whether what is here installs a view, or is a majority of equal votes that this member has yet to confirm */
+    private boolean decides() {
+        if (!viewManagement.takesPart()) {
+            return false;
+        }
+        if (votes.hasWon()) {
+            return true;
+        }
+        final var attempt = attemptIn();
+        if (attempt < 0 || hasConfirmed(attempt)) {
+            return false;
+        }
+        final var quorum = votes.votes(attempt);
+        return quorum != null && quorum.ballot() != null;
     }
 
     /**
@@ -1832,6 +1917,8 @@ public class View {
                 log.trace("Failed gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
                           node.getId());
                 break;
+            case DEADLINE_EXCEEDED:
+                throw sre; // see exchange
             case UNAUTHENTICATED:
                 // The keys of this node were replaced since it connected. The next connection shows the new ones
                 log.debug("Not the current keys for gossip view: {} from: {} on: {}", currentView(), p.getId(),
@@ -2576,6 +2663,7 @@ public class View {
             if (about != null && member.getNote() != about) {
                 return;
             }
+            givenUp.putIfAbsent(member.getId(), new GivenUp(System.nanoTime(), currentRound(), false));
             shunned.add(member.getId());
             // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
             var pending = pendingRebuttals.remove(member.getId());
@@ -2642,7 +2730,10 @@ public class View {
     }
 
     /**
-     * Gossip with the member on the ring, unless the last exchange with it there is still under way
+     * Gossip with the member on the ring, unless the last exchange with it there is still under way. If a call is not
+     * answered in time, that may be due to the connection: it is replaced, and the exchange tried once more. The member
+     * is accused if that is not answered either. One that refuses the connection has no process there, and is accused at
+     * once.
      *
      * @return the exchange under way, complete when it has ended in whatever way
      */
@@ -2658,23 +2749,46 @@ public class View {
         }
         var view = currentView();
         threads.start(Utils.wrapped(() -> {
-            try (var link = comm.connect(member)) {
-                if (link != null) {
-                    gossip(gossip(link, ring, view), member, link, ring, view);
-                } else {
-                    // Connection failed (router closed, network unavailable, etc.)
-                    // Accuse the member so failure detection proceeds
-                    log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
-                    failed(member, ring, view, new IllegalStateException("Connection failed"));
+            try {
+                if (tryExchange(member, ring, view) != null && started.get() && view.equals(currentView())) {
+                    var unanswered = tryExchange(member, ring, view);
+                    if (unanswered != null) {
+                        failed(member, ring, view, unanswered);
+                    }
                 }
-            } catch (IOException e) {
-                log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
             } finally {
                 exchanges.remove(key);
                 ended.complete(null);
             }
         }, log));
         return ended;
+    }
+
+    /** @return why, if a call was not answered in time, else null. The next try is on another connection then */
+    private StatusRuntimeException tryExchange(Participant member, int ring, Digest view) {
+        try (var link = comm.connect(member)) {
+            if (link == null) {
+                // Connection failed (router closed, network unavailable, etc.)
+                // Accuse the member so failure detection proceeds
+                log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
+                failed(member, ring, view, new IllegalStateException("Connection failed"));
+                return null;
+            }
+            try {
+                gossip(gossip(link, ring, view), member, link, ring, view);
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() != Status.Code.DEADLINE_EXCEEDED) {
+                    throw e;
+                }
+                log.debug("Not answered in time by: {} on ring: {} view: {} on: {}: {}", member.getId(), ring, view,
+                          node.getId(), e.getStatus().getDescription());
+                link.retire();
+                return e;
+            }
+        } catch (IOException e) {
+            log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
+        }
+        return null;
     }
 
     /**
@@ -2850,7 +2964,7 @@ public class View {
                 if (asking == null || asking.late) {
                     asking = new Rejoin(currentView(), currentRound());
                     rejoining.put(id, asking);
-                    await(member, asking, Math.ceilDiv(context.timeToLive(), 2));
+                    await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
                 }
                 asking.run = note.getRun();
                 asking.epoch = note.getEpoch();
@@ -2867,8 +2981,7 @@ public class View {
      * @param part - 1 for all of it, 2 for half
      */
     boolean hasPassed(int part, long since, int round) {
-        final var ttl = context.timeToLive();
-        return currentRound() - round >= ttl * ttl / part
+        return currentRound() - round >= roundsToAnswer() / part
         && System.nanoTime() - since >= params.rebuttalTime().toNanos() / part;
     }
 
@@ -2949,7 +3062,7 @@ public class View {
             }
             accused = member.isAccused();
             stopRebuttalTimer(member); // and the accusations, or nobody could accuse it again
-            shunned.remove(member.getId());
+            takeOff(member.getId());
             // Another run may count its epochs from the start. It makes a later note once it hears of the one from before
             if (usable && member.getNote() != null && !note.getRun().equals(member.getNote().getRun())) {
                 member.setNote(note);
@@ -3013,6 +3126,9 @@ public class View {
                         State.newBuilder().setView(currentView().toDigeste()).setRing(ring).setUpdate(update).build());
                     }
                 } catch (StatusRuntimeException e) {
+                    if (e.getStatus().getCode() == Status.Code.DEADLINE_EXCEEDED) {
+                        throw e; // see exchange
+                    }
                     handleSRE("update", ring, member, view, e);
                 }
             } else {
@@ -3298,14 +3414,15 @@ public class View {
     /**
      * The member has not installed the present view yet, and those that have do not vote on the one before any more. It
      * gets what has installed it here. So does one that this has voted out, which would not hear of it otherwise: it is
-     * refused in all else.
+     * refused in all else. One that was only silent, and that the present view has kept, may not have heard of it either, and
+     * is back once it has.
      *
      * @return the reply, or null if the member is not one that is just behind
      */
     private Gossip handOn(Digest from, SayWhat request) {
         final var last = handedOn;
         if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
-        || shunned.contains(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
+        || banned.contains(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
             return null;
         }
         if (request.hasOffer()) {
@@ -3448,6 +3565,14 @@ public class View {
     private boolean verify(SelfAddressingIdentifier id, SigningThreshold threshold, JohnHancock signature,
                            InputStream message) {
         return verifiers.verifierFor(id).map(value -> value.verify(threshold, signature, message)).orElse(false);
+    }
+
+    /**
+     * When a member was shunned
+     *
+     * @param kept - whether that was in an earlier view, and this is when the present one was installed
+     */
+    private record GivenUp(long nanos, int round, boolean kept) {
     }
 
     /** Too few observers have said something on this level since then. Times is by how much the next warning is later */
@@ -4014,7 +4139,7 @@ public class View {
         synchronized int countRebuttal() {
             final var now = System.nanoTime();
             final var round = currentRound();
-            if (round - rebuttalRound > 4 * context.timeToLive() * context.timeToLive()
+            if (round - rebuttalRound > 4 * roundsToAnswer()
             && now - rebuttalTime > 4 * params.rebuttalTime().toNanos()) {
                 rebuttals = 0;
             }

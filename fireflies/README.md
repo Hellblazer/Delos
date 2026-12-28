@@ -108,17 +108,25 @@ using a clever windowing proxy for stability as Rapid does, Delos reuses the Acc
 protocol. Member  _instability_  is defined as existing  _rebuttal timers_  when the vote is proposed. If there are no
 rebuttal timers, the View is considered to be in a  _stable_  state for the member. As some member may always be
 accused, a member also counts as stable once it has waited for twice the time that an accused member has to answer. Those
-that may still answer stay in the view. The vote also waits until no join has come for 100 rounds and nobody was shunned
-for 200, but for 300 rounds more in all, whatever comes meanwhile. When a member is stable, and if
+that may still answer stay in the view. The vote also waits until no join has come for 20 rounds and nobody was shunned
+for 40 and for `quietTime`, but for 60 rounds and `quietTime` more in all, whatever comes meanwhile. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
-consensus on the membership.
+consensus on the membership. A majority of equal votes is confirmed, and a majority of equal confirmations installs the
+view, in the gossip round in which it is there. A timer is only for votes that differ or do not come.
 
 #### Shunning
 
 Delos Fireflies also differs from the original Fireflies by enforcing the _shunning_ of members that have failed. In
 Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
 has left it out it must rejoin the system again.
+
+An accused member has the square of the time to live of a message to answer, in rounds, but at most ten times it, and at
+least `rebuttalTime`, 5 seconds by default. Once it is shunned, an observer still does not vote to leave it out before another 40 rounds, and at
+least `quietTime`, 2 seconds by default, have passed. Its answer may be on the way. If a view keeps it nevertheless, it has
+both times again, as it first has to hear of that view. So a process that is killed keeps its place only if it is back
+before both are over. Set `rebuttalTime` higher where a restart or the answers to calls take longer. A dead member is then
+kept for as much longer. All members should have the same settings.
 
 Until then a member that was only silent can come back, as in the original protocol: whoever has shunned it takes it back
 with a note for the present view that comes after the one held. Every ten rounds a member asks one of those it has shunned
@@ -180,16 +188,15 @@ Delos Fireflies depends on the continual gossip with partners and thus the monit
 with. Delos Fireflies combines these two logical operations into one. Therefore, a member is considered  _live_  if
 they can complete gossip communication without failure or exception.
 
-Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. Members that are not
-in the same view do not communicate with each other and will treat this as a failure and thus accuse
-appropriately. Likewise when a member is shunned, or the receiving member is in the process of joining a view.
+Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. A member that
+refuses the caller because it has shunned it is accused. One that answers that it is in another view, or still joining,
+is not.
 
 This is a crisp definition of  _liveness_  that also matches the functional operation of the protocol. This does mean
 that, unlike Rapid, Delos Fireflies cannot (currently) monitor non Fireflies members; Delos requires gossip with
 monitored members to ensure liveness. Delos Fireflies view membership maintenance protocol is intimately tied to the
-functional use of the system, so this makes perfect sense to me. Also, Delos Fireflies operates over GRPC, which itself
-does  _liveness_  pings, etc. So Delos Fireflies merely leverages this existing communications infrastructure to elide
-the necessity of a separate monitoring protocol.
+functional use of the system, so this makes perfect sense to me. GRPC can send  _liveness_  pings of its own, but they
+are off by default and Delos does not switch them on. What finds a silent member is the time limit of each gossip call.
 
 ## Status
 
@@ -243,7 +250,9 @@ runs the vote that installs the next view. Applications call neither.
 
 There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
 the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
-on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is shunned, until
+on that ring: at once if its host refuses the connection, as when the process is gone. If a call is not answered within
+`callTimeout`, the exchange is tried once more on a new connection, as only the old one may be stuck. GRPC does not say
+whether a silent host is down or its process hangs. In all cases the member has the same time to rebut. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is shunned, until
 it is back with a later note. The next view leaves it out if enough of the observers have shunned it.
 
 A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
