@@ -15,9 +15,12 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.leyden.comm.binding.BinderService;
+import com.hellblazer.delos.leyden.comm.reconcile.ReconciliationService;
 import com.hellblazer.delos.leyden.proto.Binding;
 import com.hellblazer.delos.leyden.proto.Bound;
+import com.hellblazer.delos.leyden.proto.Intervals;
 import com.hellblazer.delos.leyden.proto.Key;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
@@ -335,6 +338,49 @@ public class LeydenJarTest {
         assertEquals("newer", held.get());
         replicate(jar, earlier, holders.get(context.majority()));
         assertEquals("earlier", held.get());
+    }
+
+    /**
+     * A holder that lacks more than fits in a message gets it in parts, even if it refuses some for good
+     */
+    @Test
+    public void manyBindingsAreGivenInParts() throws Exception {
+        var key = key("large-0");
+        var lacking = holders(key).getFirst();
+        var keys = IntStream.range(0, 60)
+                            .mapToObj(i -> key("large-" + i))
+                            .filter(k -> holders(k).contains(lacking))
+                            .toList();
+        var value = "v".repeat(200 * 1024);
+        assertTrue((long) keys.size() * value.length() > 4 * 1024 * 1024, "all fit in one message");
+        for (var k : keys) {
+            for (var holder : holders(k)) {
+                if (!holder.equals(lacking)) {
+                    ((BinderService) field(dhts.get(holder), "borders")).bind(binding(k, value), holder.getId());
+                }
+            }
+        }
+        var refused = Set.copyOf(keys.subList(0, 12)); // more than a message of them
+        var jar = dhts.get(lacking);
+        for (var k : refused) {
+            ((BinderService) field(jar, "borders")).unbind(k, lacking.getId());
+        }
+        var update = LeydenJar.class.getDeclaredMethod("update", List.class, Digest.class);
+        update.setAccessible(true);
+        var populate = LeydenJar.class.getDeclaredMethod("populate", long.class);
+        populate.setAccessible(true);
+        var others = dhts.keySet().stream().filter(m -> !m.equals(lacking)).toList();
+
+        for (int pass = 0; pass < 200 && !keys.stream().allMatch(k -> refused.contains(k) || holds(lacking, k)); pass++) {
+            for (var other : others) {
+                var have = Intervals.newBuilder().setHave((Biff) populate.invoke(jar, (long) pass)).build();
+                var reply = ((ReconciliationService) field(dhts.get(other), "recon")).reconcile(have, lacking.getId());
+                assertTrue(reply.getSerializedSize() < 4 * 1024 * 1024, "size: " + reply.getSerializedSize());
+                update.invoke(jar, reply.getBindingsList(), other.getId());
+            }
+        }
+
+        assertEquals(keys.size() - refused.size(), keys.stream().filter(k -> holds(lacking, k)).count());
     }
 
     /**

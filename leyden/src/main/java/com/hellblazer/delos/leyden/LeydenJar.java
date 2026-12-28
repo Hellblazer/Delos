@@ -57,6 +57,8 @@ public class LeydenJar {
     public static final  String   LEYDEN_JAR                  = "Leyden-Jar";
     private static final Logger   log                         = LoggerFactory.getLogger(LeydenJar.class);
     private static final String   DIGESTS                     = "Digests";
+    /** Of a reply to a reconciliation. The transport refuses a message of more than 4 MB */
+    static final         int      MAX_REPLY_BYTES             = 2 * 1024 * 1024;
     private static final String   TOMBSTONES                  = "Tombstones";
 
     private final Context<Member>                                                              context;
@@ -467,7 +469,8 @@ public class LeydenJar {
      *
      * @param have    - the digests of the bindings the partner already has
      * @param partner - the id of the partner
-     * @return the Update.Builder of the bindings that the partner should hold and does not have
+     * @return the Update.Builder of the bindings that the partner should hold and does not have, or of some of them if
+     * they are more than {@link #MAX_REPLY_BYTES}. Those are others each time, as the partner may refuse some for good
      */
     private Update.Builder reconcile(Biff have, Digest partner) {
         var biff = BloomFilter.<Digest>from(have);
@@ -481,11 +484,18 @@ public class LeydenJar {
             });
         }
         var update = Update.newBuilder();
-        missing.forEach((hash, bound) -> {
-            if (holds(partner, hash)) {
-                update.addBindings(bound);
+        var hashes = new ArrayList<>(missing.keySet());
+        Collections.shuffle(hashes);
+        var size = 0;
+        for (var hash : hashes) {
+            var bound = missing.get(hash);
+            // a large one goes alone
+            if (!holds(partner, hash) || size > 0 && size + bound.getSerializedSize() > MAX_REPLY_BYTES) {
+                continue;
             }
-        });
+            size += bound.getSerializedSize();
+            update.addBindings(bound);
+        }
         return update;
     }
 
