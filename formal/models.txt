@@ -353,3 +353,9 @@ ethereal/PaceWake  WakeEarly   NotForgotten
 choam/DirectSignatures  SigsLive       holds
 choam/DirectSignatures  SigsNotAsked   AllHaveIt
 choam/DirectSignatures  SigsNoChain    AllHaveIt
+
+fireflies/ComingBack  BackHolds   holds
+fireflies/ComingBack  BackLarge   holds
+fireflies/ComingBack  BackNoRule  Kept
+fireflies/ComingBack  BackLate    Kept
+fireflies/ComingBack  BackReach   NoVote
