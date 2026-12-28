@@ -2651,7 +2651,7 @@ public class ViewAgreementTest {
         assertNotEquals(others.getFirst().currentView(), late.currentView());
 
         var asked = new ArrayList<SayWhat>();
-        var reply = late.ask(link(others.getFirst(), late, asked), 0, false);
+        var reply = late.ask(link(others.getFirst(), late, asked), 0, late.currentView(), false);
         assertEquals(2, asked.size());
         assertFalse(reply.getObservations().getUpdatesList().isEmpty());
         reply.getObservations().getUpdatesList().forEach(late::add);
@@ -2666,7 +2666,7 @@ public class ViewAgreementTest {
         for (var view : views) {
             for (int ring = 0; ring < view.getContext().getRingCount(); ring++) {
                 var asked = new ArrayList<SayWhat>();
-                var reply = view.ask(link(successor(views, view, ring), view, asked), ring, false);
+                var reply = view.ask(link(successor(views, view, ring), view, asked), ring, view.currentView(), false);
                 assertEquals(Gossip.newBuilder().setCompared(Compared.SAME).build(), reply);
                 assertEquals(1, asked.size());
                 assertFalse(asked.getFirst().hasGossip());
@@ -2684,13 +2684,11 @@ public class ViewAgreementTest {
         });
         changes.put("join", (_, has) -> assertTrue(has.addJoin(note(member(), has.currentView(), has))));
         changes.put("accusation", (views, has) -> {
-            var id = has.getNode().getId();
             var accused = views.stream()
                                .filter(v -> v != has && v != successor(views, has, 0) && v != predecessor(views, has, 0))
                                .findFirst()
                                .orElseThrow();
             accuse(views, has, has.getContext().getMember(accused.getNode().getId()));
-            assertEquals(id, has.getNode().getId());
         });
         changes.put("note", (views, has) -> {
             var other = views.stream()
@@ -2709,7 +2707,7 @@ public class ViewAgreementTest {
                 var to = asks ? successor(views, has, 0) : has;
                 assertNotEquals(from.offer(), to.offer(), what);
                 var asked = new ArrayList<SayWhat>();
-                var reply = from.ask(link(to, from, asked), 0, false);
+                var reply = from.ask(link(to, from, asked), 0, from.currentView(), false);
                 assertEquals(2, asked.size(), what);
                 assertTrue(asked.getFirst().hasOffer() && !asked.getFirst().hasGossip(), what);
                 assertTrue(asked.getLast().hasGossip() && !asked.getLast().hasOffer(), what);
@@ -2730,7 +2728,7 @@ public class ViewAgreementTest {
         });
     }
 
-    /** One that says it has the same cannot hide for good what it is asked for: some exchanges are full whatever it says */
+    /** Some exchanges are full, whatever the offers would say */
     @Test
     public void aMemberThatAlwaysSaysTheSameIsSentTheFiltersNowAndThen() {
         var views = formed(8, 0.1);
@@ -2748,7 +2746,7 @@ public class ViewAgreementTest {
         }
         assertEquals(40 * View.FULL_EXCHANGE, asked.size());
         var full = asked.stream().filter(SayWhat::hasGossip).count();
-        assertTrue(full > 0 && full < 20 * View.FULL_EXCHANGE, "full: " + full);
+        assertTrue(full > 0 && full < 5 * View.FULL_EXCHANGE, "full: " + full);
     }
 
     /** One that says it differs, whatever it is sent, costs one more call and no more */
@@ -2757,10 +2755,70 @@ public class ViewAgreementTest {
         var views = formed(8, 0.1);
         var view = views.getFirst();
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(successor(views, view, 0).getNode());
         org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
                            .thenReturn(Gossip.newBuilder().setCompared(Compared.DIFFERS).build());
-        view.ask(link, 0, false);
+        view.ask(link, 0, view.currentView(), false);
         org.mockito.Mockito.verify(link, org.mockito.Mockito.times(2)).gossip(org.mockito.ArgumentMatchers.any());
+    }
+
+    /** Whatever else an offer fails for is handled as before, and the member is not asked again */
+    @Test
+    public void anOfferThatFailsIsNotFollowedByTheFilters() {
+        var views = formed(8, 0.1);
+        var view = accuser(views);
+        var ring = accusable(view);
+        var member = view.getContext().getMember(successor(views, view, ring).getNode().getId());
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(member);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
+                           .thenThrow(io.grpc.Status.UNAVAILABLE.asRuntimeException());
+        assertNull(view.ask(link, ring, view.currentView(), false));
+        org.mockito.Mockito.verify(link, org.mockito.Mockito.times(1)).gossip(org.mockito.ArgumentMatchers.any());
+        assertTrue(member.isAccused());
+    }
+
+    /** One that fails with both is accused, and one that is told of another successor is not asked again */
+    @Test
+    public void aMemberThatFailsWithTheFiltersTooIsAccused() {
+        var views = formed(8, 0.1);
+        var view = accuser(views);
+        var ring = accusable(view);
+        var member = view.getContext().getMember(successor(views, view, ring).getNode().getId());
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(member);
+        var redirect = Gossip.newBuilder().setRedirect(views.getLast().getNode().getNote().getWrapped()).build();
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenReturn(redirect);
+        assertEquals(redirect, view.ask(link, ring, view.currentView(), false));
+        org.mockito.Mockito.verify(link, org.mockito.Mockito.times(1)).gossip(org.mockito.ArgumentMatchers.any());
+        assertFalse(member.isAccused());
+
+        org.mockito.Mockito.reset(link);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(member);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
+                           .thenThrow(io.grpc.Status.INTERNAL.asRuntimeException());
+        assertNull(view.ask(link, ring, view.currentView(), false));
+        org.mockito.Mockito.verify(link, org.mockito.Mockito.times(2)).gossip(org.mockito.ArgumentMatchers.any());
+        assertTrue(member.isAccused());
+    }
+
+    /** What is wrong here is no fault of the member that would have been asked */
+    @Test
+    public void aRequestThatCannotBeMadeAccusesNobody() {
+        var views = formed(8, 0.1);
+        var view = accuser(views);
+        var ring = accusable(view);
+        var member = view.getContext().getMember(successor(views, view, ring).getNode().getId());
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(member);
+        var broken = org.mockito.Mockito.mock(Participant.class);
+        org.mockito.Mockito.when(broken.getId()).thenReturn(member().getId());
+        org.mockito.Mockito.when(broken.getNote()).thenThrow(new IllegalStateException("broken here"));
+        view.getContext().activate(broken);
+        for (boolean full : new boolean[] { true, false }) {
+            assertThrows(IllegalStateException.class, () -> view.ask(link, ring, view.currentView(), full));
+        }
+        assertFalse(member.isAccused());
     }
 
     /** One of a release before the offers cannot read a request without filters */
@@ -2771,6 +2829,7 @@ public class ViewAgreementTest {
         var old = successor(views, view, 0);
         var asked = new ArrayList<SayWhat>();
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(old.getNode());
         org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
             asked.add(call.getArgument(0));
             try {
@@ -2781,7 +2840,7 @@ public class ViewAgreementTest {
         });
         var join = note(member(), old.currentView(), old);
         assertTrue(old.addJoin(join));
-        var reply = view.ask(link, 0, false);
+        var reply = view.ask(link, 0, view.currentView(), false);
         assertEquals(2, asked.size());
         assertEquals(List.of(join), reply.getJoins().getUpdatesList());
     }
@@ -2811,6 +2870,7 @@ public class ViewAgreementTest {
     /** Calls of the one to the other, as they come */
     private static com.hellblazer.delos.fireflies.comm.gossip.Fireflies link(View to, View from, List<SayWhat> asked) {
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(to.getNode());
         org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
             asked.add(call.getArgument(0));
             return to.new Service().rumors(asked.getLast(), from.getNode().getId());

@@ -1786,12 +1786,39 @@ public class View {
             return null;
         }
 
+        return ask(link, ring, view, Entropy.nextBitsStreamInt(FULL_EXCHANGE) == 0);
+    }
+
+    /**
+     * Most of the time the other member has the same as this one, and to find that out takes one digest. Only if it has
+     * not, or does not know offers yet, does it get the filters. It is the same member that gets them, and at once, as
+     * another one may lack something else.
+     *
+     * @param full whether to send the filters without an offer first
+     * @return the answer, or null if there is none
+     */
+    Gossip ask(Fireflies link, int ring, Digest view, boolean full) {
+        if (!full && viewManagement.joined()) {
+            final var answer = call(link, ring, view, stable(() -> asks(ring).setOffer(offer().toDigeste()).build()));
+            if (answer == null || answer.getCompared() == Compared.SAME || answer.hasRedirect()) {
+                return answer;
+            }
+        }
+        return call(link, ring, view, stable(() -> asks(ring).setGossip(commonDigests()).build()));
+    }
+
+    /** @return the answer to the request, or null if there is none, which may be a reason to accuse the member */
+    private Gossip call(Fireflies link, int ring, Digest view, SayWhat request) {
         final var p = (Participant) link.getMember();
         try {
-            final var answer = ask(link, ring, Entropy.nextBitsStreamInt(FULL_EXCHANGE) == 0);
+            final var answer = link.gossip(request);
             hasView(p.getId());
             return answer;
         } catch (StatusRuntimeException sre) {
+            if (request.hasOffer() && sre.getStatus().getCode() == Status.Code.INTERNAL) {
+                // A release before the offers fails for want of the filters. That is no reason to accuse the member
+                return Gossip.getDefaultInstance();
+            }
             if (isAnswer(sre)) {
                 hasView(p.getId());
             }
@@ -1846,31 +1873,6 @@ public class View {
             return null;
         }
 
-    }
-
-    /**
-     * Most of the time the other member has the same as this one, and to find that out takes one digest. Only if it has
-     * not, or does not know offers yet, does it get the filters. It is the same member that gets them, and at once, as
-     * another one may lack something else.
-     *
-     * @param full whether to send the filters without an offer first
-     */
-    Gossip ask(Fireflies link, int ring, boolean full) {
-        if (!full && viewManagement.joined()) {
-            final var asks = stable(() -> asks(ring).setOffer(offer().toDigeste()).build());
-            try {
-                final var answer = link.gossip(asks);
-                if (answer.getCompared() == Compared.SAME || answer.hasRedirect()) {
-                    return answer;
-                }
-            } catch (StatusRuntimeException e) {
-                // A release before the offers fails for want of the filters. That is no reason to accuse the member
-                if (e.getStatus().getCode() != Status.Code.INTERNAL) {
-                    throw e;
-                }
-            }
-        }
-        return link.gossip(stable(() -> asks(ring).setGossip(commonDigests()).build()));
     }
 
     private SayWhat.Builder asks(int ring) {
@@ -2501,8 +2503,9 @@ public class View {
 
     /**
      * All that this member would offer to one that has nothing, before the limits on the size of a message. If two would
-     * offer the same, neither has anything for the other. A vote that a member has refused is not in its offer. So it
-     * differs from one that offers that vote for as long as the view lasts, which costs the filters and hides nothing.
+     * offer the same, neither has anything for the other. What only one of them takes, such as a vote that the
+     * other has refused or the note of a member that it has shunned, makes them differ for as long as that lasts. That
+     * costs the filters, and hides nothing.
      *
      * @return the digest of it. It is made anew each time, as much changes it: the keys of others, who is shunned, the view
      */
@@ -2519,12 +2522,19 @@ public class View {
      * @param kinds the hashes of each kind of message, in any order
      */
     static Digest offer(DigestAlgorithm algorithm, List<List<Digest>> kinds) {
-        final var all = new ArrayList<ByteString>();
-        for (var hashes : kinds) {
-            all.add(ByteString.copyFrom(ByteBuffer.allocate(Integer.BYTES).putInt(hashes.size()).flip()));
-            hashes.stream().sorted().map(hash -> ByteString.copyFrom(hash.getBytes())).forEach(all::add);
+        final var hashes = kinds.stream().mapToInt(List::size).sum();
+        final var all = ByteBuffer.allocate(kinds.size() * Integer.BYTES + hashes * algorithm.digestLength());
+        for (var kind : kinds) {
+            all.putInt(kind.size());
+            final var sorted = kind.toArray(Digest[]::new);
+            Arrays.sort(sorted);
+            for (var hash : sorted) {
+                for (long part : hash.getLongs()) {
+                    all.putLong(part);
+                }
+            }
         }
-        return algorithm.digest(all.toArray(ByteString[]::new));
+        return algorithm.digest(all.array(), all.position());
     }
 
     private Stream<NoteWrapper> offeredNotes() {
