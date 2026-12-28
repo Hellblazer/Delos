@@ -71,7 +71,7 @@ public class MVBlockStore implements BlockStore {
         if (store.hasMap(BLOCKS)) {
             if (store.getStoreVersion() != FORMAT) {
                 throw new IllegalStateException(
-                "The block store is of format: %s, this build reads: %s. Start with an empty one".formatted(
+                "The block store is of format: %s, this build reads: %s".formatted(
                 store.getStoreVersion(), FORMAT));
             }
         } else if (!store.isReadOnly()) {

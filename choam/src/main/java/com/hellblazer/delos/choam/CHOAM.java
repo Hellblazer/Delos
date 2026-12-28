@@ -134,7 +134,13 @@ public class CHOAM implements ConsensusEngine {
 
     public CHOAM(Parameters params) {
         scheduler = threads.scheduler();
-        this.store = new MVBlockStore(params.digestAlgorithm(), params.mvBuilder().clone().build());
+        final var mvStore = params.mvBuilder().clone().build();
+        try {
+            this.store = new MVBlockStore(params.digestAlgorithm(), mvStore);
+        } catch (RuntimeException e) {
+            mvStore.closeImmediately(); // or its file stays locked
+            throw e;
+        }
         this.checkpointManager = new CheckpointManagerImpl(store, params);
         this.params = params;
         this.blockChainState = new BlockChainStateHolder(params.digestAlgorithm(), params.maxPendingBlocks());

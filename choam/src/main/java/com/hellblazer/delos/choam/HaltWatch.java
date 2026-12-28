@@ -42,7 +42,7 @@ final class HaltWatch implements IntConsumer {
     @Override
     public void accept(int halted) {
         epoch.set(halted);
-        log.error("Consensus halted at epoch: {}, this member gets no further preblock of it on: {}", halted, label);
+        log.error("Consensus halted at epoch: {}, this member gets no further preblock unless it still orders that epoch, on: {}", halted, label);
     }
 
     /** The epoch this member does not get past, if it has halted. None again if it got past it after all */
