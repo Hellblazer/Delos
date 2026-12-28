@@ -29,14 +29,10 @@ import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.Inet6Address;
-import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.nio.ByteBuffer;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -73,13 +69,12 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     static final Context.Key<X509Certificate> CALLER  = Context.key("introduction.certificate");
     static final Context.Key<SocketAddress>   ADDRESS = Context.key("introduction.address");
 
-    private final Map<Object, Integer>       underWay = new HashMap<>(); // by address, guarded by itself
     private final Duration                   excuse;
     private final ControlledIdentifierMember member;
+    private final Places                     places   = new Places(MAX_AT_ONCE, MAX_FROM_ONE_ADDRESS);
     private final Map<Digest, Attempt>       servers  = new ConcurrentHashMap<>();
     private final CertificateValidator       validator;
     private final Verifiers                  verifiers;
-    private       int                        all; // guarded by underWay
     private volatile boolean                 closed;
     private volatile Own                     own;
 
@@ -120,9 +115,9 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     @Override
     public StreamObserver<KERL_> introduce(StreamObserver<EventsAfter> asks) {
         var certificate = CALLER.get();
-        var address = network(ADDRESS.get());
         var answers = new Answers(asks);
-        if (certificate == null || !enter(address)) {
+        var place = certificate == null ? null : places.enter(ADDRESS.get(), answers::giveUp);
+        if (place == null) {
             asks.onError((certificate == null ? Status.UNAUTHENTICATED : Status.RESOURCE_EXHAUSTED).asRuntimeException());
             return answers;
         }
@@ -142,19 +137,10 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
                 log.debug("No introduction on: {}", member.getId(), e);
                 refuse(asks, Status.fromThrowable(e));
             } finally {
-                leave(address);
+                places.leave(place);
             }
         });
         return answers;
-    }
-
-    /** Whoever has one address of IPv6 has all of its network */
-    static Object network(SocketAddress address) {
-        if (!(address instanceof InetSocketAddress inet)) {
-            return "local";
-        }
-        return inet.getAddress() instanceof Inet6Address six ? ByteBuffer.wrap(six.getAddress()).getLong()
-                                                             : inet.getAddress();
     }
 
     /** Introduces this member on the connection when the server has refused a call because it is not proven there */
@@ -336,24 +322,6 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         }
     }
 
-    boolean enter(Object address) {
-        synchronized (underWay) {
-            if (all >= MAX_AT_ONCE || underWay.getOrDefault(address, 0) >= MAX_FROM_ONE_ADDRESS) {
-                return false;
-            }
-            all++;
-            underWay.merge(address, 1, Integer::sum);
-            return true;
-        }
-    }
-
-    void leave(Object address) {
-        synchronized (underWay) {
-            all--;
-            underWay.computeIfPresent(address, (_, n) -> n == 1 ? null : n - 1);
-        }
-    }
-
     private KERL_ ownAfter(EventsAfter asked) {
         var log = own();
         var from = asked.hasAfter() ? log.digests.indexOf(Digest.from(asked.getAfter())) + 1 : 0;
@@ -455,11 +423,26 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
             } catch (TimeoutException e) {
                 throw Status.DEADLINE_EXCEEDED.asRuntimeException();
             } catch (ExecutionException e) {
-                throw Status.CANCELLED.asRuntimeException();
+                throw Status.fromThrowable(e).asRuntimeException();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw Status.CANCELLED.asRuntimeException();
             }
+        }
+
+        /**
+         * Another needs the place more. One that is at work on an answer keeps it: its thread goes on whatever it is told,
+         * and there would be more of them than places
+         */
+        private synchronized boolean giveUp() {
+            if (expected == null) {
+                return false;
+            }
+            over = true;
+            expected.completeExceptionally(
+            Status.RESOURCE_EXHAUSTED.withDescription("The place went to another").asRuntimeException());
+            expected = null;
+            return true;
         }
 
         @Override
