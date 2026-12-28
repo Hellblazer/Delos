@@ -565,9 +565,9 @@ public class Session {
                     if (transaction == signed) {
                         unanswered--;
                         taken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED;
-                        // also if it is unavailable: only its answer may have been lost
+                        // a member that answers that it is unavailable has not taken it
                         mayBeTaken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED
-                        || offer.result.getResult() == SubmitResult.Result.UNAVAILABLE;
+                        || transaction.answerLost().get();
                     }
                 }
             }

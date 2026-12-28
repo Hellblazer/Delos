@@ -138,17 +138,34 @@ public class SessionTest {
     /** The answer of a member that took the transaction can be lost. Only if none may have it, the submission has failed */
     @Test
     public void theTimeoutSaysWhetherAMemberMayHaveTheTransaction() throws Exception {
-        for (var expected : Map.of(Result.UNAVAILABLE, TimeoutException.class, Result.NO_COMMITTEE, TransactionFailed.class,
-                                   Result.BUFFER_FULL, TransactionFailed.class).entrySet()) {
-            var session = session(_ -> SubmitResult.newBuilder().setResult(expected.getKey()).build());
-            var result = session.submit(TXN, Duration.ofMillis(50));
-            var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
-            assertInstanceOf(expected.getValue(), failure.getCause(), expected.getKey().toString());
-            if (expected.getValue() == TransactionFailed.class) {
-                assertTrue(failure.getCause().getMessage().endsWith("the last answer: " + expected.getKey()),
-                           failure.getCause().getMessage());
-            }
+        assertTimesOutWith(TimeoutException.class, SessionTest::answerLost);
+        assertTimesOutWith(TimeoutException.class, _ -> SubmitResult.newBuilder().setResult(Result.PUBLISHED).build());
+        // a member that is halted, behind or in another view says that it is unavailable
+        for (var answer : List.of(Result.UNAVAILABLE, Result.NO_COMMITTEE, Result.BUFFER_FULL)) {
+            var message = assertTimesOutWith(TransactionFailed.class,
+                                             _ -> SubmitResult.newBuilder().setResult(answer).build());
+            assertTrue(message.endsWith("the last answer: " + answer), message);
         }
+        // one lost answer is enough, whatever others say after it
+        var offers = new AtomicInteger();
+        assertTimesOutWith(TimeoutException.class, stx -> offers.incrementAndGet() == 1
+                                                          ? answerLost(stx)
+                                                          : SubmitResult.newBuilder()
+                                                                        .setResult(Result.UNAVAILABLE)
+                                                                        .build());
+    }
+
+    private String assertTimesOutWith(Class<? extends Exception> expected,
+                                      Function<SubmittedTransaction, SubmitResult> service) throws Exception {
+        var result = session(service).submit(TXN, Duration.ofMillis(50));
+        var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
+        assertInstanceOf(expected, failure.getCause());
+        return failure.getCause().getMessage();
+    }
+
+    private static SubmitResult answerLost(SubmittedTransaction stx) {
+        stx.answerLost().set(true);
+        return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
     }
 
     private static SubmitResult refusedBy(String member, SubmittedTransaction stx) {
@@ -461,10 +478,11 @@ public class SessionTest {
     /** One member took the transaction, so it may be executed. That another refuses it does not make the submission fail */
     @Test
     public void aRefusalDoesNotEndWhatAnotherMemberTook() throws Exception {
-        for (var first : List.of(Result.PUBLISHED, Result.UNAVAILABLE)) {
+        for (var isLost : List.of(false, true)) {
             var offers = new AtomicInteger();
             var session = session(stx -> offers.incrementAndGet() == 1
-                                         ? SubmitResult.newBuilder().setResult(first).build()
+                                         ? isLost ? answerLost(stx)
+                                                  : SubmitResult.newBuilder().setResult(Result.PUBLISHED).build()
                                          : refusedBy("member " + offers.get(), stx),
                                   Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
             var result = session.submit(message("once"), Duration.ofMinutes(1));
@@ -490,7 +508,7 @@ public class SessionTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
+            return answerLost(stx);
         }, clock);
         var submitted = new AtomicReference<CompletableFuture<Object>>();
         var submitter = Thread.ofVirtual().start(() -> {

@@ -12,6 +12,7 @@ import com.hellblazer.delos.choam.support.BatchVerificationHelper;
 import com.hellblazer.delos.choam.support.BatchVerificationMetrics;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
+import com.hellblazer.delos.choam.support.SubmittedTransaction;
 import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
@@ -152,9 +153,10 @@ public interface Committee {
     /**
      * Pass a transaction of this member on to a member of the committee
      *
-     * @param refusedBy is added the member, if that answers that the transaction is not valid
+     * @param submitted is told what the member answers: {@link SubmittedTransaction#refusedBy}, if that is that the
+     *                  transaction is not valid, and {@link SubmittedTransaction#answerLost}, if no answer comes
      */
-    default SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
+    default SubmitResult submitTxn(SubmittedTransaction submitted) {
         log().debug("Cannot process txn, inactive committee: {} on: {}", getClass().getSimpleName(),
                     params().member().getId());
         return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
