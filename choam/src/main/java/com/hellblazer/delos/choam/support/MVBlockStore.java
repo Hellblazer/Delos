@@ -42,6 +42,7 @@ public class MVBlockStore implements BlockStore {
     private static final String BLOCKS              = "BLOCKS";
     private static final String CERTIFICATIONS      = "CERTIFICATIONS";
     private static final String CHECKPOINT_TEMPLATE = "CHECKPOINT-%s";
+    private static final int    FORMAT              = 1; // the heights have a type of their own. Before, 0
     private static final String HASH_TO_HEIGHT      = "HASH_TO_HEIGHT";
     private static final String HASHES              = "HASHES";
     private static final Logger log                 = LoggerFactory.getLogger(MVBlockStore.class);
@@ -62,9 +63,20 @@ public class MVBlockStore implements BlockStore {
      *
      * @param digestAlgorithm the digest algorithm for block hashing
      * @param store the H2 MVStore backend
+     * @throws IllegalStateException if the store has blocks in another format
      */
     public MVBlockStore(DigestAlgorithm digestAlgorithm, MVStore store) {
         this.digestAlgorithm = digestAlgorithm;
+        // Read as if it were of this format, one of another gives wrong heights and no error
+        if (store.hasMap(BLOCKS)) {
+            if (store.getStoreVersion() != FORMAT) {
+                throw new IllegalStateException(
+                "The block store is of format: %s, this build reads: %s. Start with an empty one".formatted(
+                store.getStoreVersion(), FORMAT));
+            }
+        } else if (!store.isReadOnly()) {
+            store.setStoreVersion(FORMAT);
+        }
         // Opened first, for the sake of a commit by another thread. Such a commit takes the maps one at a time, in the
         // order of their ids, while a put goes on. With BLOCKS taken before the maps that a put writes ahead of it, a
         // commit that holds a block has all of that block.

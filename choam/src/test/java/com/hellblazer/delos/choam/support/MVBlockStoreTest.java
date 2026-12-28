@@ -78,6 +78,26 @@ public class MVBlockStoreTest {
         }
     }
 
+    /** Its heights would be read as others, without an error */
+    @Test
+    public void aStoreOfAnotherFormatIsRefused(@TempDir Path directory) {
+        var name = directory.resolve("blocks").toString();
+        try (var file = new MVStore.Builder().fileName(name).open()) {
+            file.<ULong, byte[]>openMap("BLOCKS").put(ULong.valueOf(1), new byte[] { 1 });
+        }
+        try (var file = new MVStore.Builder().fileName(name).open()) {
+            assertThrows(IllegalStateException.class, () -> new MVBlockStore(DigestAlgorithm.DEFAULT, file));
+        }
+
+        try (var file = new MVStore.Builder().fileName(name + "-new").open()) {
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+        }
+        try (var file = new MVStore.Builder().fileName(name + "-new").readOnly().open()) {
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+        }
+    }
+
     // ============ Commits in the middle of a write ============
 
     @Test
