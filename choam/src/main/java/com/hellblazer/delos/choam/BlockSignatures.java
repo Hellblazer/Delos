@@ -196,11 +196,15 @@ class BlockSignatures implements BlockCertifierService {
         }
         try {
             final var answer = Validations.newBuilder();
+            final var answered = new HashSet<Digest>();
             var room = MOST_ANSWERED;
-            for (var block : asked.getBlocksList().stream().limit(MOST_ASKED).distinct().toList()) {
+            for (var block : asked.getBlocksList().stream().limit(MOST_ASKED).toList()) {
                 final var hash = view.wellFormed("hash", () -> Digest.from(block.getHash()));
                 if (hash == null) {
                     break;
+                }
+                if (!answered.add(hash)) {
+                    continue;
                 }
                 for (var signature : blocks.signaturesOf(ULong.valueOf(block.getHeight()), hash)) {
                     room -= signature.getSerializedSize() + 8;

@@ -159,6 +159,7 @@ public class BlockSignaturesTest {
         a.make(block);
         var asked = Uncertified.newBuilder()
                                .addBlocks(Uncertified.Made.newBuilder().setHash(block.hash.toDigeste()).setHeight(1))
+                               .addBlocks(Uncertified.Made.newBuilder().setHash(block.hash.toDigeste()).setHeight(2))
                                .build();
         assertEquals(0, a.signatures.lacking(asked, DigestAlgorithm.DEFAULT.digest("a stranger")).getValidationsCount());
         assertEquals(1, a.signatures.lacking(asked, members.get(1).getId()).getValidationsCount());

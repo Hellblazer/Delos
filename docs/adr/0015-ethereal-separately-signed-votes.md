@@ -70,7 +70,7 @@ Each filter that names the votes a member holds is at most `VOTE_FILTER_BYTES = 
 
 Prevote and commit maps hold, per digest, the members that voted for it. A digest whose unit is held, or which is already recorded, takes any vote. A digest that is not held is charged to the member whose vote first named it, and a member is charged for at most its share of the room, `MAX_COLLECTION_SIZE / nProc = 100,000 / nProc` (`Adder.Charges`). The cap is checked after the lookup, so votes for digests already in a map are not dropped by a full map.
 
-A member's own votes are never evicted from the signature caches (`BoundedLRUCache` exempts entries whose source is this member). The caches hold `replayCacheSize` entries, which can be set from 1 to 1,000,000. The default is `4 * nProc^2 * epochLength`, and 10,000 at least: 10,000 was too few for the votes of 31 members in one epoch.
+A member's own votes are never evicted from the signature caches (`BoundedLRUCache` exempts entries whose source is this member). The caches hold `replayCacheSize` entries, which can be set from 1 to 1,000,000. The default is `4 * nProc^2 * epochLength`, but 10,000 at least and 1,000,000 at most: 10,000 was too few for the votes of 31 members in one epoch.
 
 A charge is released when the unit arrives, and when the votes for a refused unit are forgotten. `Adder.close` clears the maps and the charges.
 
