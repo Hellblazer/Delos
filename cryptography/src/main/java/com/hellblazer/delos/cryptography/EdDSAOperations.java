@@ -11,6 +11,8 @@ import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.bouncycastle.crypto.CryptoException;
 import org.bouncycastle.crypto.Digest;
 import org.bouncycastle.crypto.Signer;
@@ -57,6 +59,8 @@ public class EdDSAOperations {
     private static final byte[]                 ED_25519_KEY    = HexFormat.of().parseHex("302a300506032b6570032100");
     private static final byte[]                 ED_448_KEY      = HexFormat.of().parseHex("3043300506032b6571033a00");
     private static final Logger                 log             = LoggerFactory.getLogger(EdDSAOperations.class);
+    /** The keys that signed lately, ready to sign. Known by identity, and only as long as someone else holds the key */
+    private static final Cache<PrivateKey, Ed25519PrivateKeyParameters> PREPARED = Caffeine.newBuilder().weakKeys().build();
     // Ed25519/X25519 constants
     private static final int                    POINT_BYTES_25519 = 32;
     private static final int[]                  P               = new int[] { 0xFFFFFFED, 0xFFFFFFFF, 0xFFFFFFFF,
@@ -317,6 +321,13 @@ public class EdDSAOperations {
         return x25519PublicKey;
     }
 
+    /** The first signature needs the public key, which costs as much as the signature itself. The others have it from here */
+    private static Ed25519PrivateKeyParameters prepared(byte[] bytes) {
+        final var parameters = new Ed25519PrivateKeyParameters(bytes);
+        parameters.generatePublicKey();
+        return parameters;
+    }
+
     /**
      * Sign with Bouncy Castle, which makes the same signature as the JDK in a fraction of the time.
      *
@@ -334,7 +345,7 @@ public class EdDSAOperations {
                 signer.init(true, new Ed448PrivateKeyParameters(bytes));
             } else {
                 signer = new Ed25519Signer();
-                signer.init(true, new Ed25519PrivateKeyParameters(bytes));
+                signer.init(true, PREPARED.get(key, _ -> prepared(bytes)));
             }
         } catch (IllegalArgumentException e) {
             throw new InvalidKeyException(e);

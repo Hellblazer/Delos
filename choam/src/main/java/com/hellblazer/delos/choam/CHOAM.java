@@ -92,6 +92,7 @@ public class CHOAM implements ConsensusEngine {
     private final    BoundedEpidemicGossip                                  combine;
     private final    CommonCommunications<Terminal, Concierge>             comm;
     private final    Parameters                                            params;
+    private final    CheckedTransactions                                   checked;
     private final    RoundScheduler                                        roundScheduler;
     private final    Session                                               session;
     private final    AsyncOperationStateHolder                            asyncOperationState   = new AsyncOperationStateHolder();
@@ -143,6 +144,7 @@ public class CHOAM implements ConsensusEngine {
         }
         this.checkpointManager = new CheckpointManagerImpl(store, params);
         this.params = params;
+        this.checked = new CheckedTransactions(params.digestAlgorithm());
         this.blockChainState = new BlockChainStateHolder(params.digestAlgorithm(), params.maxPendingBlocks());
         this.headLock = blockChainState.headLock;
 
@@ -1764,7 +1766,7 @@ public class CHOAM implements ConsensusEngine {
     boolean isValid(Transaction transaction) {
         try {
             var source = sourceOf(Digest.from(transaction.getSource()));
-            return source != null && Session.verify(transaction, source);
+            return source != null && checked.isSigned(transaction, source);
         } catch (RuntimeException e) {
             // a source or signature that does not decode
             log.debug("Malformed transaction on: {}", params.member().getId(), e);
