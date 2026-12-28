@@ -1678,6 +1678,92 @@ public class ViewAgreementTest {
                    .count();
     }
 
+    /**
+     * Three of four observers have voted for a joiner and confirmed that. A member is accused again and again and answers in
+     * time, and the last one hears all this at once.
+     *
+     * @param observer whether the last one is the fourth observer, else it is a member that is none
+     * @param knows    whether the last one knows of the joiner too, and not only by the votes
+     * @return the rounds until the last one has installed the view
+     */
+    private int roundsToInstall(boolean observer, boolean knows) {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var three = observers.subList(0, 3);
+        var last = observer ? observers.get(3)
+                            : views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var accused = views.stream()
+                           .filter(v -> !observers.contains(v) && v != last)
+                           .findFirst()
+                           .orElseThrow()
+                           .getNode();
+        var joiner = joinOf(member(), views.getFirst()).getNote();
+        three.forEach(v -> assertTrue(v.addJoin(joiner)));
+        if (knows) {
+            assertTrue(last.addJoin(joiner));
+        }
+        three.forEach(this::vote);
+        pass(three, three);
+        confirm(three);
+        accuse(views, last, last.getContext().getMember(accused.getId()));
+        pass(three, List.of(last));
+        assertEquals(-1, last.viewManagement.votedIn(), "it has voted already");
+        var before = last.currentView();
+        last.viewManagement.maybeViewChange();
+        var rounds = 0;
+        for (; rounds < 5_000 && last.currentView().equals(before); rounds++) {
+            accused.nextNote();
+            gossipNote(accused, last);
+            accuse(views, last, last.getContext().getMember(accused.getId()));
+            last.tick();
+        }
+        assertNotEquals(before, last.currentView(), "it has not installed the view");
+        return rounds;
+    }
+
+    /** Whether an accused member answers matters to a vote. Who has none installs what the others have agreed on */
+    @Test
+    public void whoeverHasNoVoteDoesNotWaitForTheAccused() {
+        var votes = roundsToInstall(true, true);
+        var noObserver = roundsToInstall(false, false);
+        var knows = roundsToInstall(false, true);
+        var knowsOfNoChange = roundsToInstall(true, false);
+        assertTrue(2 * noObserver < votes, "no observer: %s with a vote: %s".formatted(noObserver, votes));
+        assertTrue(2 * knows < votes, "no observer, knows of a change: %s with a vote: %s".formatted(knows, votes));
+        assertTrue(2 * knowsOfNoChange < votes, "no change: %s with a vote: %s".formatted(knowsOfNoChange, votes));
+    }
+
+    /** An observer confirms the votes of the others. Then the accused does not answer, and it has a vote after all */
+    @Test
+    public void anObserverVotesAfterItHasConfirmed() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var three = observers.subList(0, 3);
+        var last = observers.get(3);
+        var accused = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow().getNode();
+        var joiner = joinOf(member(), views.getFirst()).getNote();
+        three.forEach(v -> assertTrue(v.addJoin(joiner)));
+        three.forEach(this::vote);
+        accuse(views, last, last.getContext().getMember(accused.getId()));
+        pass(three, List.of(last));
+        last.viewManagement.maybeViewChange();
+        var confirmedFirst = false;
+        for (int i = 0; i < 5_000 && voteOf(last) == null; i++) {
+            last.tick();
+            confirmedFirst |= voteOf(last) == null && confirmationOf(last, 0) != null;
+        }
+        assertTrue(confirmedFirst, "it has not confirmed before it voted");
+        assertNotNull(voteOf(last), "it has no vote");
+        assertEquals(0, voteOf(last).getChange().getAttempt());
+        assertEquals(1, voteOf(last).getChange().getLeavesCount());
+        pass(observers, observers);
+        for (int i = 0; i < 4 * View.MAX_UNDECIDED; i++) {
+            pass(observers, views);
+            views.forEach(View::finalizeViewChange);
+        }
+        assertEquals(9, onlyView(views));
+    }
+
     /** One joiner comes after the other. The first ones get in all the same */
     @Test
     public void theVoteDoesNotWaitForJoinersForEver() {

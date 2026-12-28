@@ -501,7 +501,8 @@ public class ViewManagement {
                 return;
             }
 
-            final var rounds = roundsToWait();
+            // Only a vote of its own has to wait, not what this member does about the votes of the others
+            final var rounds = mayVote() && knowsOfChange() ? roundsToWait() : 0;
             if (rounds > 0) {
                 view.scheduleViewChange(delayOf(rounds));
                 return;
@@ -561,10 +562,11 @@ public class ViewManagement {
      * The members hear of a change at different times, and would vote for different ones if they voted at once. So the vote
      * waits for the accused to answer, and until no join and no shunning has come for a while. These can go on for ever: of
      * members that are accused again and again and answer in time, or of one new joiner after the other. So all this
-     * together has an end. It is counted from the first time that the vote waited, also for one that
-     * knows of a change only by the votes of the others: it has to confirm, and would otherwise wait for the accused for
-     * ever. That the time to answer is over shows when this is asked next, and the quiet after it is counted from there.
-     * Who may answer still is not left out.
+     * together has an end. It is counted from the first time that the vote waited. That the time to answer is over shows
+     * when this is asked next, and the quiet after it is counted from there. Who may answer still is not left out.
+     * <p>
+     * It is for a member that may vote and knows of a change. Any other one does not wait. If it may vote and hears of a
+     * change, it waits from then on, and votes unless the view is installed before.
      *
      * @return the rounds until this is to be asked again, or 0 if the vote does not wait
      */
