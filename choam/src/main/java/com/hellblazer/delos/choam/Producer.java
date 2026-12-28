@@ -34,6 +34,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -710,7 +711,17 @@ public class Producer {
     /** One after the other. Consensus can still tell something while this is closed: nobody waits for that any more */
     private void inSequence(Runnable action) {
         try {
-            serialize.execute(Utils.wrapped(action, log));
+            serialize.execute(Utils.wrapped(() -> {
+                try {
+                    action.run();
+                } catch (UncheckedIOException e) {
+                    if (!stopped.get()) {
+                        throw e;
+                    }
+                    // what was still queued finds the log of this view closed
+                    log.trace("Closed: {} on: {}", getViewId(), params().member().getId());
+                }
+            }, log));
         } catch (RejectedExecutionException e) {
             log.trace("Closed: {} on: {}", getViewId(), params().member().getId());
         }

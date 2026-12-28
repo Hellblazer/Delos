@@ -27,6 +27,7 @@ import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,6 +37,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
@@ -332,6 +334,50 @@ public class Ethereal {
     }
 
     public Processor processor() {
+        final var open = openProcessor();
+        return new Processor() {
+            @Override
+            public Gossip gossip(Digest context) {
+                return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
+            }
+
+            @Override
+            public Update gossip(Gossip gossip) {
+                return unlessStopped(() -> open.gossip(gossip), Update.getDefaultInstance());
+            }
+
+            @Override
+            public Update update(Update update) {
+                return unlessStopped(() -> open.update(update), Update.getDefaultInstance());
+            }
+
+            @Override
+            public void updateFrom(Update update) {
+                unlessStopped(() -> {
+                    open.updateFrom(update);
+                    return null;
+                }, null);
+            }
+        };
+    }
+
+    /**
+     * A message can still be on its way when this stops, and finds the log closed. Nothing is said then, as nothing is
+     * once this has stopped. While this runs a log that fails is a failure.
+     */
+    private <T> T unlessStopped(Supplier<T> exchange, T nothing) {
+        try {
+            return exchange.get();
+        } catch (UncheckedIOException e) {
+            if (!stopped) {
+                throw e;
+            }
+            log.trace("Stopped: {} on: {}", e.getMessage(), config.logLabel());
+            return nothing;
+        }
+    }
+
+    private Processor openProcessor() {
         return new Processor() {
             @Override
             public Gossip gossip(Digest context) {
