@@ -48,6 +48,8 @@ Members that start again do not know the same membership at the same time, and c
 
 H2 loses reserved sequence values when its process is killed, so a database that was not closed in order can differ from those of the other members. A marker beside the database records an orderly close. It is removed before the database is opened and written again after an orderly shutdown between two blocks. A database without the marker is set aside under another name and is built again from the last checkpoint, or from genesis, if the member holds every block since. The one set aside is never deleted.
 
+So a member needs the state of a checkpoint and every block since. Every member writes the state of a checkpoint down when it executes the checkpoint block, also if it has no seat and did not make the block (`CheckpointManagerImpl.hold`). It is the state after the block before it, and it is kept only if it is the one that the block tells of. This costs each member what it costs those with a seat: writing out the database once per checkpoint, between two blocks. A member that could not write it, or has another one, says so in its log and keeps its blocks, until the next checkpoint of which it has the state (`BlockDispatcher.collectBelow`).
+
 ## Files, and rules for operators
 
 Beside the block store there is a directory named after it with the suffix `.consensus`. It holds one log for each view and a file of keys that were offered for a coming view and are not used yet. Only the owner of the process can read them.
@@ -82,9 +84,10 @@ A member that is `Config.epochsHeld` epochs (50 in CHOAM unless set otherwise) o
 7. A database that was not closed in order is not used for execution.
 8. A member signs one block for each height, before and after a restart.
 9. The next committee depends on ordered data only, and not on the membership a member knows.
-10. A log says of an epoch that it was ordered, or given, only if all units of that order are in the log before.
+10. A member drops only blocks below a checkpoint of which it has the state.
+11. A log says of an epoch that it was ordered, or given, only if all units of that order are in the log before.
 
-Tests: `FileConsensusLogTest`, `ConsensusNotesTest`, `StoredChainTest`, `ViewAssemblyRestartTest`, `ViewAssemblyQuorumTest`, `AdministrationJoinTest`, and in `sql-state` `RestartFromStoreTest`, `RestartStallTest` and `ReopenedStateTest`, which stop and start whole committees.
+Tests: `FileConsensusLogTest`, `ConsensusNotesTest`, `StoredChainTest`, `HeldCheckpointTest`, `ViewAssemblyRestartTest`, `ViewAssemblyQuorumTest`, `AdministrationJoinTest`, and in `sql-state` `RestartFromStoreTest`, `RestartStallTest` and `ReopenedStateTest`, which stop and start whole committees.
 
 ## Alternatives considered
 

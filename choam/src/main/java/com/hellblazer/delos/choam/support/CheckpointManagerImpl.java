@@ -180,6 +180,49 @@ public class CheckpointManagerImpl implements CheckpointManager {
         return checkpoint.get();
     }
 
+    /** Whether this member has the state that the checkpoint block tells of */
+    boolean holds(HashedCertifiedBlock block) {
+        var held = cachedCheckpoints.get(block.height());
+        return held != null && held.checkpoint.equals(block.block.getCheckpoint());
+    }
+
+    /**
+     * Have the state of a certified checkpoint block, which is the next one this member executes. Those that made the
+     * block have it. Any other member makes it here, as it can only start again from a state it has. To be called before the
+     * block begins: its state is that after the block before it.
+     *
+     * @return false if the state here is not that of the block, or could not be written
+     */
+    boolean hold(HashedCertifiedBlock block) {
+        if (holds(block)) {
+            return true;
+        }
+        var member = params.member().getId();
+        File state = null;
+        try {
+            state = params.checkpointer().apply(block.height().subtract(1));
+            if (state == null) {
+                log.error("Cannot write the state of checkpoint: {} height: {} on: {}", block.hash, block.height(), member);
+                return false;
+            }
+            var made = checkpointOf(state);
+            if (!block.block.getCheckpoint().equals(made)) {
+                log.error("The state here is not that of checkpoint: {} height: {} on: {}", block.hash, block.height(),
+                          member);
+                return false;
+            }
+            store(block.height(), state, made);
+            return holds(block);
+        } catch (RuntimeException e) {
+            log.error("Cannot keep the state of checkpoint: {} height: {} on: {}", block.hash, block.height(), member, e);
+            return false;
+        } finally {
+            if (state != null) {
+                delete(state);
+            }
+        }
+    }
+
     /**
      * Updates the checkpoint reference.
      * Called by CHOAM when processing checkpoint blocks.
@@ -246,7 +289,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
      * Evicts the oldest checkpoints when the cache exceeds maxCachedCheckpoints, and removes their states from the store.
      * Each is the whole state, and nothing starts from one that old: the blocks after it are gone too.
      * Keeps the most recent checkpoints (highest height values), and that of the last checkpoint block with those after it:
-     * a member that starts again needs the state of that block, until the block of the next one is certified.
+     * a member that starts again needs the state of that block, until the block of the next one is certified. If it has not
+     * the state of that block, it needs the last one before it that it has.
      * <p>
      * Thread-safe: Uses synchronization to prevent TOCTOU race conditions
      * between size check and eviction operations.
@@ -260,7 +304,7 @@ public class CheckpointManagerImpl implements CheckpointManager {
                 return;
             }
 
-            var certified = checkpoint.get().height(); // null before the first
+            var certified = lastToStartFrom(); // null before the first
             // Find checkpoints to evict (keep the newest ones)
             var toEvict = cachedCheckpoints.keySet()
                                            .stream()
@@ -287,6 +331,24 @@ public class CheckpointManagerImpl implements CheckpointManager {
         }
     }
 
+    private ULong lastToStartFrom() {
+        var last = checkpoint.get().height();
+        if (last == null || cachedCheckpoints.containsKey(last)) {
+            return last;
+        }
+        return cachedCheckpoints.entrySet()
+                                .stream()
+                                .filter(e -> e.getKey().compareTo(last) < 0)
+                                .filter(e -> {
+                                    var block = blockStore.getBlock(e.getKey());
+                                    return block != null && block.block.hasCheckpoint()
+                                    && block.block.getCheckpoint().equals(e.getValue().checkpoint);
+                                })
+                                .map(Map.Entry::getKey)
+                                .max(Comparator.naturalOrder())
+                                .orElse(last);
+    }
+
     /**
      * Internal method to create a checkpoint (void return).
      * This is the actual implementation that performs the I/O and computation.
@@ -311,21 +373,35 @@ public class CheckpointManagerImpl implements CheckpointManager {
     private Checkpoint createCheckpointInternalAndGet(ULong height, File state) {
         // the state file is this method's to remove, whether or not the checkpoint is stored
         try {
-            var cp = checkpoint.get();
-            Checkpoint chkpt = BlockBuilders.checkpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
-                                               params.crowns(), params.member().getId());
-            if (chkpt == null) {
-                return null;
-            }
-
-            MVMap<Integer, byte[]> stored = blockStore.putCheckpoint(height, state, chkpt);
-            cachedCheckpoints.put(height, new CheckpointState(chkpt, stored));
-            evictOldCheckpoints();
-            log.info("Created checkpoint at height: {} on: {}", height, params.member().getId());
-            return chkpt;
+            var made = checkpointOf(state);
+            return made == null ? null : store(height, state, made);
         } finally {
             delete(state);
         }
+    }
+
+    private Checkpoint checkpointOf(File state) {
+        return BlockBuilders.checkpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(),
+                                        checkpoint.get().hash, params.crowns(), params.member().getId());
+    }
+
+    /**
+     * The first one of a height stays. A member of the committee makes its block on another thread than the one that
+     * executes blocks. If it is late, the state it finds can be that of a later block.
+     *
+     * @return the checkpoint that is stored
+     */
+    private Checkpoint store(ULong height, File state, Checkpoint made) {
+        synchronized (cachedCheckpoints) {
+            var held = cachedCheckpoints.get(height);
+            if (held != null) {
+                return held.checkpoint;
+            }
+            cachedCheckpoints.put(height, new CheckpointState(made, blockStore.putCheckpoint(height, state, made)));
+        }
+        evictOldCheckpoints();
+        log.info("Created checkpoint at height: {} on: {}", height, params.member().getId());
+        return made;
     }
 
     private void delete(File state) {
