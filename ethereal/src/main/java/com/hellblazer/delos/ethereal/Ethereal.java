@@ -50,6 +50,10 @@ import java.util.function.Supplier;
  * it: an epoch then ends only by a quorum of members that do not halt when the next one opens, so that no more than f
  * honest ones ever do. The proof that e has ended, which a dealing carries, is checked but protects nothing with the default
  * {@link WeakThresholdKey}, which accepts any.
+ * <p>
+ * A member that lacks an epoch which the others have dropped has halted. It asks them for what they ordered in it and in
+ * those after it that are lost as well, believes what f+1 say alike, and gets the units from their logs. Then it goes on
+ * in the first epoch that is not lost. See ADR-0014, {@link LostEpochs} and {@link OrderedEpochs}.
  *
  * @author hal.hildebrand
  */

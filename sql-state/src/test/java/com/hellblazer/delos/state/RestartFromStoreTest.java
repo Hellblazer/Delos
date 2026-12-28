@@ -13,6 +13,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -178,35 +182,22 @@ public class RestartFromStoreTest {
     }
 
     /**
-     * One of four has been away for longer than the others keep their epochs, and makes no more blocks in this view. While
-     * another is away the group waits for that one, and goes on when it is back: it has not fallen too far behind as well.
+     * One of four has been away for longer than the others keep their epochs, and gets what it lost from them. It is a full
+     * member again in the same view, so that the group goes on when another is away then, and after a restart
      */
     @Test
-    public void aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway() throws Exception {
+    public void aMemberThatWasAwayForLongIsBackInTheSameView() throws Exception {
         try (var committee = longViews(true, "before")) {
             run(committee);
             assertEquals("loading", committee.ask("load 1000"));
-            // Only just too long. After longer it could get no epoch of the others
-            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
-                assertTrue(away < 20_000, "not halted");
-                assertEquals("ok", committee.ask("cut 3"));
-                Thread.sleep(away);
-                assertEquals("ok", committee.ask("cut"));
-                Thread.sleep(5_000);
-            }
+            awayForLong(committee, "", "before");
+            assertTrue(Utils.waitForCondition(60_000, 200, () -> answers(committee, "halted", "[false, false, false, false]")),
+                       "still halted");
             assertEquals("ok", committee.ask("cut 2"));
-            Thread.sleep(10_000);
-            var heights = heights(committee);
+            getsFurther(committee, List.of(0, 1, 3));
             assertEquals("ok", committee.ask("cut"));
-            assertTrue(Utils.waitForCondition(60_000, 500, () -> {
-                try {
-                    return Collections.max(heights(committee)) > Collections.max(heights) + 5;
-                } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-            }), "from: " + heights + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
             goesOn(committee, 1);
-            assertEquals("[false, false, false, true]", committee.ask("halted"));
+            assertEquals("[false, false, false, false]", committee.ask("halted"));
         }
         try (var committee = longViews(false, "after")) {
             assertEquals("started", committee.ask("start"));
@@ -215,54 +206,76 @@ public class RestartFromStoreTest {
     }
 
     /**
-     * As above, but the other stays away for good, as a liar would that has worked until then. The two that are left and
-     * the halted one make no block, also after a restart, and the view does not end. With the fourth it does, soon (Delos-lygu)
+     * When one comes back that was away for long, another falls silent for good, as a liar would that has worked until then.
+     * The two that are left and the one that comes back make blocks, also after a restart, and end the view (Delos-lygu)
      */
     @Test
-    public void aCommitteeStaysStuckWhenAMemberFallsSilentAfterAnotherHasHalted() throws Exception {
-        List<Long> stuck;
-        String views;
-        try (var committee = views(true, "before", 100)) {
+    public void aCommitteeGoesOnWhenAMemberFallsSilentWhileAnotherIsFarBehind() throws Exception {
+        try (var committee = views(true, "before", 200)) {
             run(committee);
             assertEquals("loading", committee.ask("load 1000"));
-            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
-                assertTrue(away < 20_000, "not halted");
-                assertEquals("ok", committee.ask("cut 3"));
-                Thread.sleep(away);
-                assertEquals("ok", committee.ask("cut"));
-                Thread.sleep(3_000);
-            }
-            views = committee.ask("views");
-            assertEquals("ok", committee.ask("cut 2"));
-            Thread.sleep(20_000);
-            stuck = heights(committee);
-            Thread.sleep(60_000);
-            System.out.println("stuck at: " + stuck + " views: " + views + " halted: " + committee.ask("halted"));
-            assertEquals(stuck, heights(committee));
-            assertEquals(views, committee.ask("views"), "setup: another view");
+            awayForLong(committee, "2", "before");
+            getsFurther(committee, List.of(0, 1, 3));
+            assertEquals("ok", committee.ask("chains"));
         }
-        try (var committee = views(false, "three", 100)) {
+        try (var committee = views(false, "three", 200)) {
             assertEquals("started", committee.ask("start 0,1,3"));
             assertEquals("loading", committee.ask("load 50000"));
-            Thread.sleep(90_000);
-            System.out.println("after a restart: " + heights(committee) + " halted: " + committee.ask("halted"));
-            assertEquals(Collections.max(stuck), Collections.max(heights(committee)));
-        }
-        try (var committee = views(false, "four", 100)) {
-            assertEquals("started", committee.ask("start"));
-            assertEquals("loading", committee.ask("load 90000"));
-            var before = System.nanoTime();
-            assertTrue(Utils.waitForCondition(90_000, 200, () -> viewsOf(committee) > Collections.max(stuck)),
-                       "views: " + committee.ask("views") + " heights: " + heights(committee));
-            System.out.println("with the fourth the view ended after ms: " + (System.nanoTime() - before) / 1_000_000);
+            var view = viewsOf(committee, List.of(0, 1, 3));
+            getsFurther(committee, List.of(0, 1, 3));
+            assertTrue(Utils.waitForCondition(120_000, 200, () -> viewsOf(committee, List.of(0, 1, 3)) > view),
+                       "the view does not end: " + committee.ask("views") + " heights: " + heights(committee));
+            assertEquals("ok", committee.ask("chains"));
         }
     }
 
-    // the lowest of the views of the members
-    private long viewsOf(CommitteeProcess committee) {
+    /**
+     * The last member is away until it has lost epochs when it comes back. It gets them from the others
+     *
+     * @param then - who is away from when it is back
+     */
+    private void awayForLong(CommitteeProcess committee, String then, String name) throws Exception {
+        assertEquals("ok", committee.ask("log com.hellblazer.delos.ethereal.Ethereal=INFO"));
+        var log = new File("target/restart-from-store", directory.getName() + "-" + name + ".log").toPath();
+        for (int away = 2_000; ; away += 1_000) {
+            assertTrue(away < 15_000, "not halted");
+            assertEquals("ok", committee.ask("cut 3"));
+            Thread.sleep(away);
+            assertEquals("ok", committee.ask(("cut " + then).trim()));
+            if (Utils.waitForCondition(5_000, 100, () -> contains(log, "Consensus halted at epoch"))) {
+                break;
+            }
+            assertEquals("ok", committee.ask("cut"));
+        }
+        assertTrue(Utils.waitForCondition(60_000, 200, () -> contains(log, "taken from others")), "was given nothing");
+    }
+
+    private static boolean contains(Path log, String text) {
         try {
-            var views = committee.ask("views");
-            return Arrays.stream(views.replaceAll("[\\[\\] ]", "").split(",")).mapToLong(Long::parseLong).min().orElseThrow();
+            return Files.readString(log).contains(text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // Each of the members makes or gets some blocks more than any of them has
+    private void getsFurther(CommitteeProcess committee, List<Integer> members) throws InterruptedException {
+        var highest = Collections.max(heights(committee));
+        assertTrue(Utils.waitForCondition(90_000, 200, () -> {
+            try {
+                var now = heights(committee);
+                return members.stream().allMatch(m -> now.get(m) > highest + 5);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), "from: " + highest + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
+    }
+
+    // the lowest of the views of the members
+    private long viewsOf(CommitteeProcess committee, List<Integer> members) {
+        try {
+            var views = committee.ask("views").replaceAll("[\\[\\] ]", "").split(",");
+            return members.stream().mapToLong(m -> Long.parseLong(views[m])).min().orElseThrow();
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
         }

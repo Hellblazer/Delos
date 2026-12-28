@@ -42,10 +42,10 @@ final class HaltWatch implements IntConsumer {
     @Override
     public void accept(int halted) {
         epoch.set(halted);
-        log.error("Consensus halted at epoch: {}, this member gets no further preblock unless it still orders that epoch, on: {}", halted, label);
+        log.error("Consensus halted at epoch: {}, this member gets no further preblock until it has that epoch from the others, on: {}", halted, label);
     }
 
-    /** The epoch this member does not get past, if it has halted. None again if it got past it after all */
+    /** The epoch this member does not get past, if it has halted. None again when it has got past it */
     OptionalInt halted() {
         var at = epoch.get();
         return at < 0 || !ethereal.isHalted() ? OptionalInt.empty() : OptionalInt.of(at);
