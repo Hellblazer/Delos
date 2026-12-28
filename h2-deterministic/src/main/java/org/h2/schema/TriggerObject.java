@@ -54,6 +54,7 @@ public final class TriggerObject extends SchemaObject {
     private String triggerClassName;
     private String triggerSource;
     private Trigger triggerCallback;
+    private Trigger former; // Delos: told names that have changed, until there is another in its place
 
     public TriggerObject(Schema schema, int id, String name, Table table) {
         super(schema, id, name, Trace.TRIGGER);
@@ -90,6 +91,7 @@ public final class TriggerObject extends SchemaObject {
             triggerCallback = (Trigger) obj;
             triggerCallback.init(c2, getSchema().getName(), getName(),
                     table.getName(), before, typeMask);
+            closeFormer();
             return triggerCallback;
         } catch (Throwable e) {
             // try again later
@@ -111,8 +113,15 @@ public final class TriggerObject extends SchemaObject {
      * the trigger is called next.
      */
     public synchronized void initAgain() {
-        Trigger old = triggerCallback;
-        triggerCallback = null;
+        if (triggerCallback != null) {
+            former = triggerCallback;
+            triggerCallback = null;
+        }
+    }
+
+    private void closeFormer() {
+        Trigger old = former;
+        former = null;
         if (old != null) {
             try {
                 old.close();
@@ -501,9 +510,11 @@ public final class TriggerObject extends SchemaObject {
         table.removeTrigger(this);
         database.removeMeta(session, getId());
         try {
-            load(); // Delos: one that waits for its new object is told of the drop like that of a member that restored it
+            load(); // Delos: the new object is told of the drop, like that of a member that restored the trigger
         } catch (DbException e) {
-            trace.error(e, "loading the dropped trigger " + getName());
+            // what its init reads can be gone already. It was there for a member that restored the trigger
+            triggerCallback = former;
+            former = null;
         }
         if (triggerCallback != null) {
             try {
@@ -555,6 +566,7 @@ public final class TriggerObject extends SchemaObject {
      * @throws SQLException on failure
      */
     public void close() throws SQLException {
+        closeFormer();
         if (triggerCallback != null) {
             triggerCallback.close();
         }

@@ -734,10 +734,23 @@ public class CheckpointRestoreTest {
                                           "alter schema s rename to z; drop trigger z.g",
                                           "alter schema s rename to z; drop schema z cascade" })
     public void aTriggerIsToldOfItsDrop(String change, String drop) throws Exception {
-        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)",
+        isToldOfTheDrop(SaysDropped.class, change, drop);
+    }
+
+    /** The new object cannot be made any more then */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = { "alter table s.t rename to s.u; drop table s.u",
+                                          "alter table s.t rename to s.u; drop trigger s.g",
+                                          "alter table s.t add column c int; drop schema s cascade" })
+    public void aTriggerThatReadsAtItsStartIsToldOfItsDrop(String change, String drop) throws Exception {
+        isToldOfTheDrop(ReadsAtTheStart.class, change, "drop table read", drop);
+    }
+
+    private void isToldOfTheDrop(Class<?> trigger, String change, String... drop) throws Exception {
+        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)", "create table read(id int)",
                                     "create table s.t(id int primary key, n int)",
                                     "create trigger s.g after insert on s.t for each row call '%s'".formatted(
-                                    SaysDropped.class.getName()), change), List.of(drop));
+                                    trigger.getName()), change), List.of(drop));
     }
 
     public static class SaysDropped implements org.h2.api.Trigger {
@@ -745,7 +758,7 @@ public class CheckpointRestoreTest {
 
         @Override
         public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
-                         int type) {
+                         int type) throws SQLException {
             this.connection = connection;
         }
 
@@ -757,6 +770,17 @@ public class CheckpointRestoreTest {
         public void remove() throws SQLException {
             try (var insert = connection.createStatement()) {
                 insert.execute("insert into told values ('dropped')");
+            }
+        }
+    }
+
+    public static class ReadsAtTheStart extends SaysDropped {
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            try (var query = connection.createStatement()) {
+                query.executeQuery("select count(*) from read");
             }
         }
     }
