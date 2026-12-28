@@ -1074,6 +1074,98 @@ public class ViewAgreementTest {
         assertTrue(successor.isAccused());
     }
 
+    private static final io.grpc.StatusRuntimeException NO_VIEW = io.grpc.Status.NOT_FOUND.asRuntimeException();
+
+    /** The view, and the successor it calls, which answers what the test says */
+    private record Refusing(View view, View itself, Participant successor, int ring, int rounds,
+                            com.hellblazer.delos.fireflies.comm.gossip.Fireflies link) {
+        private void answer() {
+            org.mockito.Mockito.reset(link);
+            org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+            org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
+                               .thenReturn(com.hellblazer.delos.fireflies.proto.Gossip.getDefaultInstance());
+            view.gossip(link, ring, view.currentView());
+        }
+
+        private void pass(int rounds) {
+            for (int i = 0; i < rounds; i++) {
+                view.tick();
+            }
+        }
+
+        private void say(io.grpc.StatusRuntimeException refusal) {
+            org.mockito.Mockito.reset(link);
+            org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+            org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refusal);
+            view.gossip(link, ring, view.currentView());
+        }
+    }
+
+    private Refusing refusing() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
+        var itself = views.stream().filter(v -> v.getNode().getId().equals(successor.getId())).findFirst().orElseThrow();
+        var ttl = view.getContext().timeToLive();
+        return new Refusing(view, itself, successor, ring, ttl * ttl,
+                            org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class));
+    }
+
+    /** Its view has stopped, and its process still answers. It has as long as a silent member, and no longer */
+    @Test
+    public void aMemberWithoutAViewIsAccusedOnceItsTimeIsOver() {
+        var r = refusing();
+        for (int i = 1; i < r.rounds; i++) {
+            r.say(NO_VIEW);
+            r.view.tick();
+        }
+        r.say(NO_VIEW);
+        assertFalse(r.successor.isAccused(), "too early");
+        r.view.tick();
+        r.say(NO_VIEW);
+        assertTrue(r.successor.isAccused());
+        assertFalse(r.view.getShunnedMembers().contains(r.successor.getId()), "it can still rebut");
+    }
+
+    /** The rounds of a fast group are over before the member can have bound its services again */
+    @Test
+    public void aMemberWithoutAViewHasTheTimeToRebutAsWell() throws Exception {
+        rebuttalTime = Duration.ofMillis(400);
+        var r = refusing();
+        r.say(NO_VIEW);
+        var began = System.nanoTime();
+        r.pass(2 * r.rounds);
+        r.say(NO_VIEW);
+        assertTrue(!r.successor.isAccused() || System.nanoTime() - began > rebuttalTime.toNanos(), "too early");
+        Thread.sleep(500);
+        r.say(NO_VIEW);
+        assertTrue(r.successor.isAccused());
+    }
+
+    /** Whatever else it says, or is heard of it, begins the time anew */
+    @Test
+    public void theTimeWithoutAViewBeginsAnew() {
+        var answers = Map.<String, java.util.function.Consumer<Refusing>>of(
+        "gossip", r -> r.answer(), "not introduced", r -> r.say(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException()),
+        "note", r -> {
+            r.itself.getNode().nextNote();
+            assertTrue(r.view.addToView(r.itself.getNode().getNote()));
+        }, "taken back", r -> assertTrue(r.view.takesBack(r.successor.getNote())));
+        answers.forEach((what, answer) -> {
+            var r = refusing();
+            r.say(NO_VIEW);
+            r.pass(r.rounds - 1);
+            answer.accept(r);
+            r.pass(1);
+            r.say(NO_VIEW);
+            assertFalse(r.successor.isAccused(), what);
+            r.pass(r.rounds);
+            r.say(NO_VIEW);
+            assertTrue(r.successor.isAccused(), what);
+        });
+    }
+
     /** It is there, and this node is asking for the rest of its log */
     @Test
     public void aMemberThatIsNotProvenYetIsNotAccused() {

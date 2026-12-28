@@ -245,6 +245,10 @@ the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A part
 on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is shunned, until
 it is back with a later note. The next view leaves it out if enough of the observers have shunned it.
 
+A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
+as an accused member has to rebut. If it still says so after that, and has said nothing else meanwhile, it is accused
+like one that cannot be reached. So a member whose view was stopped while its process goes on is left out as well.
+
 ### `Context<Member>`
 
 `memberships/src/main/java/com/hellblazer/delos/context/Context.java`: the members arranged on rings.

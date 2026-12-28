@@ -108,6 +108,19 @@ public class SilentMemberTest {
         assertTrue(views.stream().allMatch(v -> v.getContext().size() == 7), "another was dropped");
     }
 
+    /** Its process goes on and answers that it has no view. It would hold its place, and a vote, for as long as that */
+    @Test
+    public void aMemberWhoseViewHasStoppedIsDropped() throws Exception {
+        start(8, Duration.ofMillis(10));
+        views.getLast().stop();
+        var id = members.getLast().getId();
+        assertTrue(Utils.waitForCondition(60_000, () -> others().stream().allMatch(
+        v -> v.getContext().getMember(id) == null)), "it is not dropped");
+        assertTrue(Utils.waitForCondition(60_000, () -> others().stream().map(View::getCurrentViewId).distinct().count()
+        == 1), "the others have different views");
+        assertTrue(others().stream().allMatch(v -> v.getContext().size() == 7), "another was dropped");
+    }
+
     /** By default it has 5 seconds to answer */
     @Test
     public void theTimeForACallCanBeSet() throws Exception {

@@ -168,6 +168,8 @@ public class View {
     private volatile Digest                                      asked;
     /** The members that have asked to join the view that they are in, and are not back yet. Under the monitor of each */
     private final    Map<Digest, Rejoin>                         rejoining           = new ConcurrentHashMap<>();
+    /** The members whose process answers that it has no such view, since they first did */
+    private final    Map<Digest, NoView>                         withoutView         = new ConcurrentHashMap<>();
     private final    MemberLogs                                  memberLogs;
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
@@ -420,6 +422,7 @@ public class View {
         comm.deregister(context.getId());
         pendingRebuttals.clear();
         rejoining.clear();
+        withoutView.clear();
         context.active().forEach(context::offline);
         scheduler.shutdown();
         unanswered.forEach(call -> call.cancel(true));
@@ -545,6 +548,32 @@ public class View {
                 accuse(member, ring, e);
             }
         });
+    }
+
+    /**
+     * The process of the member answers, and has no such view. That is so for a moment while the member starts or binds its
+     * services again, and for good once its view has stopped. It has as long as a silent member has to answer an accusation,
+     * and is accused after that.
+     */
+    private void hasNoView(Participant member, int ring, Digest view, StatusRuntimeException e) {
+        final var over = stable(() -> {
+            final var held = context.getMember(member.getId());
+            if (!started.get() || !view.equals(currentView()) || held == null || held.getNote() == null) {
+                return false;
+            }
+            final var note = held.getNote().getHash();
+            final var first = withoutView.compute(held.getId(), (_, since) -> since != null && since.view.equals(view)
+            && since.note.equals(note) ? since : new NoView(view, note, System.nanoTime(), currentRound()));
+            return hasPassed(1, first.since, first.round);
+        });
+        if (over) {
+            failed(member, ring, view, e);
+        }
+    }
+
+    /** The view of the member answered, or the member said something new */
+    private void hasView(Digest member) {
+        withoutView.remove(member);
     }
 
     /**
@@ -1580,6 +1609,7 @@ public class View {
         log.info("Permanently removing {} member {} from context: {} view: {} on: {}",
                  context.isActive(digest) ? "active" : "failed", digest, context.getId(), currentView(), node.getId());
         context.remove(digest);
+        withoutView.remove(digest);
         shunned.remove(digest);
         banned.remove(digest);
         if (metrics != null) {
@@ -1761,8 +1791,13 @@ public class View {
                                                    .setGossip(commonDigests())
                                                    .build());
         try {
-            return link.gossip(gossip);
+            final var answer = link.gossip(gossip);
+            hasView(p.getId());
+            return answer;
         } catch (StatusRuntimeException sre) {
+            if (isAnswer(sre)) {
+                hasView(p.getId());
+            }
             switch (sre.getStatus().getCode()) {
             case PERMISSION_DENIED:
                 log.trace("Rejected gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
@@ -1787,10 +1822,9 @@ public class View {
                           node.getId());
                 break;
             case NOT_FOUND:
-                // NOT_FOUND is a temporary condition - service not bound yet during startup/view change
-                // Do NOT accuse - the node may be in the middle of (re)binding its services
                 log.trace("Service not found for gossip view: {} from: {} on: {}", currentView(), p.getId(),
                           node.getId());
+                hasNoView(p, ring, view, sre);
                 break;
             case UNAVAILABLE:
                 // All UNAVAILABLE errors indicate the target is unreachable and should be accused
@@ -2812,6 +2846,7 @@ public class View {
 
     /** It is the member itself that asks, so it need not have a note that comes after the one held */
     private void takeBack(Participant member, NoteWrapper note) {
+        hasView(member.getId());
         final var usable = currentView().equals(note.currentView()) && isValidMask(note.getMask(), context);
         if (usable && addToView(note)) {
             return;
@@ -2908,7 +2943,18 @@ public class View {
         }
     }
 
+    /** @return whether the member said this, and not that it has no such view */
+    private static boolean isAnswer(StatusRuntimeException e) {
+        return switch (e.getStatus().getCode()) {
+            case PERMISSION_DENIED, FAILED_PRECONDITION, UNAUTHENTICATED, RESOURCE_EXHAUSTED -> true;
+            default -> false;
+        };
+    }
+
     void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {
+        if (isAnswer(sre)) {
+            hasView(member.getId());
+        }
         switch (sre.getStatus().getCode()) {
         case PERMISSION_DENIED:
             log.trace("Rejected: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),
@@ -2932,10 +2978,9 @@ public class View {
             log.trace("Cancelled: {} view: {} from: {} on: {}", type, currentView(), member.getId(), node.getId());
             break;
         case NOT_FOUND:
-            // NOT_FOUND is a temporary condition - service not bound yet during startup/view change
-            // Do NOT accuse - the node may be in the middle of (re)binding its services
             log.trace("Service not found: {} view: {} from: {} on: {}", type, currentView(), member.getId(),
                       node.getId());
+            hasNoView(member, ring, view, sre);
             break;
         case UNAVAILABLE:
             // All UNAVAILABLE errors indicate the target is unreachable and should be accused
@@ -4153,6 +4198,10 @@ public class View {
         private boolean isOver(NoteWrapper note) {
             return note.getRun().equals(run) && note.getEpoch() > epoch;
         }
+    }
+
+    /** Since when the process of a member answers that it has no view, while the others are in this one and hold this note */
+    private record NoView(Digest view, Digest note, long since, int round) {
     }
 
     /** A gossip exchange under way: with the member, on the ring */
