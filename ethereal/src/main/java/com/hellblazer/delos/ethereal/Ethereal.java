@@ -27,7 +27,6 @@ import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -363,12 +362,12 @@ public class Ethereal {
 
     /**
      * A message can still be on its way when this stops, and finds the log closed. Nothing is said then, as nothing is
-     * once this has stopped. While this runs a log that fails is a failure.
+     * once this has stopped. A log that fails is a failure also then.
      */
     private <T> T unlessStopped(Supplier<T> exchange, T nothing) {
         try {
             return exchange.get();
-        } catch (UncheckedIOException e) {
+        } catch (ClosedLogException e) {
             if (!stopped) {
                 throw e;
             }

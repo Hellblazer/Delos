@@ -33,6 +33,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -276,9 +278,10 @@ public class EtherealRestartTest {
                    "the failure to commit is not logged: " + logged.list);
     }
 
-    /** The log is closed when consensus stops, and a message on its way then is no failure. While it runs, that is one */
-    @Test
-    public void aMessageWhichFindsTheLogClosedIsAnsweredWithNothing() {
+    /** The log is closed when consensus stops, and a message on its way then is no failure. While it runs that is one, and a log that fails always */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void aMessageWhichFindsTheLogClosedIsAnsweredWithNothing(boolean closed) {
         var stopping = new AtomicBoolean();
         var controller = new Ethereal[1];
         var log = new ConsensusLog() {
@@ -300,7 +303,7 @@ public class EtherealRestartTest {
                 if (stopping.get()) {
                     controller[0].stop(); // in the middle of the exchange
                 }
-                throw new UncheckedIOException(new IOException("closed"));
+                throw closed ? new ClosedLogException(dir) : new UncheckedIOException(new IOException("no room"));
             }
         };
         controller[0] = controller((short) 0, log, new CopyOnWriteArrayList<>());
@@ -311,7 +314,11 @@ public class EtherealRestartTest {
             assertThrows(UncheckedIOException.class, () -> processor.gossip(Gossip.getDefaultInstance()));
             assertThrows(UncheckedIOException.class, () -> processor.update(Update.getDefaultInstance()));
             stopping.set(true);
-            assertEquals(Update.getDefaultInstance(), processor.update(Update.getDefaultInstance()));
+            if (closed) {
+                assertEquals(Update.getDefaultInstance(), processor.update(Update.getDefaultInstance()));
+            } else {
+                assertThrows(UncheckedIOException.class, () -> processor.update(Update.getDefaultInstance()));
+            }
         } finally {
             controller[0].stop();
         }

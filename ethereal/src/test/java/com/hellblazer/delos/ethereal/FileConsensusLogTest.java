@@ -475,7 +475,9 @@ public class FileConsensusLogTest {
     @Test
     public void refusesEntriesOnceClosed() {
         var log = new FileConsensusLog(dir.resolve("log"));
+        log.append(entry(1));
         log.close();
-        assertThrows(UncheckedIOException.class, () -> log.append(entry(1)));
+        assertThrows(ClosedLogException.class, () -> log.append(entry(1)));
+        assertThrows(ClosedLogException.class, log::sync);
     }
 }

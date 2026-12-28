@@ -35,6 +35,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import com.hellblazer.delos.ethereal.ClosedLogException;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.membership.Member;
@@ -52,6 +53,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
@@ -221,7 +223,7 @@ public class ProducerStopTest {
             logged.start();
             logger.addAppender(logged);
             Runnable closed = () -> {
-                throw new UncheckedIOException(new IOException("the log is closed"));
+                throw new ClosedLogException(Path.of("log"));
             };
             var release = new CountDownLatch(1);
             try {
@@ -230,12 +232,15 @@ public class ProducerStopTest {
                 assertEquals(1, errors(logged), "a log that fails while the view goes on is not told");
                 serialize.submit(() -> release.await(10, TimeUnit.SECONDS));
                 inSequence.invoke(producer, closed);
+                inSequence.invoke(producer, (Runnable) () -> {
+                    throw new UncheckedIOException(new IOException("no room"));
+                });
 
                 producer.stop(); // the committee is retired
 
                 release.countDown();
                 assertTrue(serialize.awaitTermination(10, TimeUnit.SECONDS));
-                assertEquals(1, errors(logged), "a log closed with its view is told as a failure");
+                assertEquals(2, errors(logged), "a log closed with its view is told as a failure, or one that failed is not");
             } finally {
                 release.countDown();
                 logger.detachAppender(logged);

@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.TxDataSource;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.ethereal.ClosedLogException;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.ConsensusLog;
 import com.hellblazer.delos.ethereal.Config.Builder;
@@ -34,7 +35,6 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -725,7 +725,7 @@ public class Producer {
             serialize.execute(Utils.wrapped(() -> {
                 try {
                     action.run();
-                } catch (UncheckedIOException e) {
+                } catch (ClosedLogException e) {
                     if (!stopped.get()) {
                         throw e;
                     }
