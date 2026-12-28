@@ -73,9 +73,10 @@ public final class TriggerObject extends SchemaObject {
         this.insteadOf = insteadOf;
     }
 
-    private synchronized void load() {
+    // Delos: returns it, as another thread can set the field to null
+    private synchronized Trigger load() {
         if (triggerCallback != null) {
-            return;
+            return triggerCallback;
         }
         try {
             SessionLocal sysSession = database.getSystemSession();
@@ -89,6 +90,7 @@ public final class TriggerObject extends SchemaObject {
             triggerCallback = (Trigger) obj;
             triggerCallback.init(c2, getSchema().getName(), getName(),
                     table.getName(), before, typeMask);
+            return triggerCallback;
         } catch (Throwable e) {
             // try again later
             triggerCallback = null;
@@ -190,7 +192,7 @@ public final class TriggerObject extends SchemaObject {
         if (rowBased || before != beforeAction || (typeMask & type) == 0) {
             return;
         }
-        load();
+        Trigger triggerCallback = load();
         Connection c2 = session.createConnection(false);
         boolean old = false;
         if (type != Trigger.SELECT) {
@@ -248,7 +250,7 @@ public final class TriggerObject extends SchemaObject {
         if (rollback && !onRollback) {
             return false;
         }
-        load();
+        Trigger triggerCallback = load();
         boolean fire = false;
         if ((typeMask & Trigger.INSERT) != 0) {
             if (oldRow == null && newRow != null) {
@@ -498,6 +500,11 @@ public final class TriggerObject extends SchemaObject {
     public void removeChildrenAndResources(SessionLocal session) {
         table.removeTrigger(this);
         database.removeMeta(session, getId());
+        try {
+            load(); // Delos: one that waits for its new object is told of the drop like that of a member that restored it
+        } catch (DbException e) {
+            trace.error(e, "loading the dropped trigger " + getName());
+        }
         if (triggerCallback != null) {
             try {
                 triggerCallback.remove();

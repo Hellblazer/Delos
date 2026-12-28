@@ -520,6 +520,9 @@ public abstract class Table extends SchemaObject {
         columnMap.remove(column.getName());
         column.rename(newName);
         columnMap.put(newName, column);
+        if (triggers != null) {
+            triggers.forEach(TriggerObject::initAgain); // Delos: it may have read the names of the columns
+        }
     }
 
     /**

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -715,7 +716,7 @@ public class CheckpointRestoreTest {
     @ParameterizedTest
     @ValueSource(strings = { "alter table s.t rename to s.u", "alter table s.t add column c int",
                              "alter table s.t alter column n varchar", "alter table s.t drop column n",
-                             "alter schema s rename to z" })
+                             "alter table s.t alter column n rename to m", "alter schema s rename to z" })
     public void aTriggerIsToldTheNamesOfItsTable(String change) throws Exception {
         var into = change.contains("rename to s.u") ? "s.u" : change.contains("rename to z") ? "z.t" : "s.t";
         checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)",
@@ -725,13 +726,53 @@ public class CheckpointRestoreTest {
                             List.of("insert into %s(id) values (2)".formatted(into)));
     }
 
+    /** Its object is made anew after a change of names, at the next call. The drop can come before that */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = { "alter table s.t rename to s.u; drop trigger s.g",
+                                          "alter table s.t rename to s.u; drop table s.u",
+                                          "alter table s.t add column c int; drop trigger s.g",
+                                          "alter schema s rename to z; drop trigger z.g",
+                                          "alter schema s rename to z; drop schema z cascade" })
+    public void aTriggerIsToldOfItsDrop(String change, String drop) throws Exception {
+        checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)",
+                                    "create table s.t(id int primary key, n int)",
+                                    "create trigger s.g after insert on s.t for each row call '%s'".formatted(
+                                    SaysDropped.class.getName()), change), List.of(drop));
+    }
+
+    public static class SaysDropped implements org.h2.api.Trigger {
+        private java.sql.Connection connection;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) {
+            this.connection = connection;
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) {
+        }
+
+        @Override
+        public void remove() throws SQLException {
+            try (var insert = connection.createStatement()) {
+                insert.execute("insert into told values ('dropped')");
+            }
+        }
+    }
+
     public static class SaysNames implements org.h2.api.Trigger {
         private String names;
 
         @Override
         public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
-                         int type) {
+                         int type) throws SQLException {
             names = "%s %s %s %s %s".formatted(schema, trigger, table, before, type);
+            try (var columns = connection.getMetaData().getColumns(null, schema, table, "%")) {
+                while (columns.next()) {
+                    names += " " + columns.getString("COLUMN_NAME");
+                }
+            }
         }
 
         @Override
