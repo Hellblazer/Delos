@@ -14,9 +14,11 @@ import ch.qos.logback.core.AppenderBase;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.proto.BlockCertifierGrpc;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -29,6 +31,11 @@ import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Metadata;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -39,7 +46,6 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +57,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -75,6 +80,7 @@ public class RestingGroupTest {
     private Map<Digest, CHOAM>                         choams;
     private Map<Digest, ConcurrentLinkedQueue<Digest>> executed;
     private ExecutorService                            executor;
+    private List<ServerInterceptor>                    interceptors = List.of();
     private Map<Digest, Router>                        routers;
     private ScheduledExecutorService                   scheduler;
 
@@ -121,7 +127,8 @@ public class RestingGroupTest {
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(SigningMember::getId, m -> new LocalServer(prefix, m).router(
-                         ServerConnectionCache.newBuilder().setTarget(cardinality), executor)));
+                         ServerConnectionCache.newBuilder().setTarget(cardinality), RouterImpl::defaultServerLimit, null, interceptors,
+                         null, executor)));
         choams = members.stream().collect(Collectors.toMap(SigningMember::getId, m -> {
             var hashes = new ConcurrentLinkedQueue<Digest>();
             executed.put(m.getId(), hashes);
@@ -168,6 +175,29 @@ public class RestingGroupTest {
                    () -> "not chosen, heights: " + choams.values().stream().map(CHOAM::currentHeight).toList());
     }
 
+    /** No signature on a block arrives, so each has to be asked for, also at the end of a view */
+    @Test
+    public void lostSignaturesAreAskedFor() throws Exception {
+        var lost = new AtomicInteger();
+        interceptors = List.of(new ServerInterceptor() {
+            @Override
+            public <Q, A> ServerCall.Listener<Q> interceptCall(ServerCall<Q, A> call, Metadata headers,
+                                                               ServerCallHandler<Q, A> next) {
+                if (!call.getMethodDescriptor().getFullMethodName().equals(BlockCertifierGrpc.getCertifyMethod()
+                                                                                             .getFullMethodName())) {
+                    return next.startCall(call, headers);
+                }
+                lost.incrementAndGet();
+                call.close(Status.UNAVAILABLE, new Metadata());
+                return new ServerCall.Listener<>() {
+                };
+            }
+        });
+        start(4);
+        executeOverViews(List.copyOf(choams.values()));
+        assertTrue(lost.get() > 0);
+    }
+
     /**
      * The last units of a committee have no room for what comes then. A member refuses it and has nothing left to say, and
      * the next committee must not be long in coming
@@ -191,28 +221,17 @@ public class RestingGroupTest {
         try {
             start(4);
             var slowest = 0L;
-            // The gap in which a member refuses is short. One client alone would submit right after a block each time and
-            // might never meet it, so all submit at once, each at times of its own
-            try (var clients = Executors.newVirtualThreadPerTaskExecutor()) {
-                var waits = new ArrayList<Future<Long>>();
-                for (var choam : choams.values()) {
-                    var client = waits.size();
-                    waits.add(clients.submit(() -> {
-                        var longest = 0L;
-                        // several, and on a slow machine, where they are rare, at least one
-                        for (int i = 0; refused.get() == 0 || i < 100 && refused.get() < REFUSED; i++) {
-                            Thread.sleep((i * 7L + client * 5L) % 23);
-                            var began = System.nanoTime();
-                            submit(choam.getSession(), client * 1_000_000 + i);
-                            longest = Math.max(longest, (System.nanoTime() - began) / 1_000_000);
-                        }
-                        return longest;
-                    }));
-                }
-                for (var wait : waits) {
-                    slowest = Math.max(slowest, wait.get());
-                }
+            var from = List.copyOf(choams.values());
+            var submitted = 0;
+            // The gap in which a member refuses is short, and one that submits right after each block does not meet it, so
+            // this does so after pauses of all lengths. One at a time: others would give a member something to say
+            for (; refused.get() == 0 || submitted < 400 && refused.get() < REFUSED; submitted++) {
+                Thread.sleep(submitted * 7L % 53);
+                var began = System.nanoTime();
+                submit(from.get(submitted % from.size()).getSession(), submitted);
+                slowest = Math.max(slowest, (System.nanoTime() - began) / 1_000_000);
             }
+            LoggerFactory.getLogger(RestingGroupTest.class).info("Tests run: refused {} of {}", refused, submitted);
             assertTrue(slowest < 20_000, "waited for the slowest pace, ms: " + slowest);
         } finally {
             logger.detachAppender(counter);

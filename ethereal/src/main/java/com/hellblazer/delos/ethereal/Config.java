@@ -81,6 +81,8 @@ import java.util.Objects;
  *                        All members are to have the same kind. The default has no proofs, see
  *                        {@link LevelValues#unproven}
  * @param gossipCallTimeoutMs How long a gossip call to another member may take (100-300000ms, default 10000ms)
+ * @param slowestPaceMs   See {@link Builder#setSlowestPace}
+ * @param fastestPaceMs   See {@link Builder#setFastestPace}
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -89,7 +91,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
-                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs) {
+                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs, long fastestPaceMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -173,6 +175,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
         private long                   slowestPaceMs                = 1_000L;  // Default 1000ms
+        private long                   fastestPaceMs                = 10L;     // Default 10ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -252,6 +255,9 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "gossipCallTimeoutMs must be between 100 and 300000 (100ms-5min): " + gossipCallTimeoutMs);
             }
+            if (fastestPaceMs < 0 || fastestPaceMs > 1_000) {
+                throw new IllegalArgumentException("fastestPace must be between 0 and 1s: " + fastestPaceMs);
+            }
             if (slowestPaceMs != 0 && (slowestPaceMs < 100 || slowestPaceMs > 60_000)) {
                 throw new IllegalArgumentException(
                     "slowestPace must be 0, for members that do not rest, or between 100ms and 1min: " + slowestPaceMs);
@@ -262,7 +268,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
-                              gossipCallTimeoutMs, slowestPaceMs);
+                              gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs);
         }
 
         @Override
@@ -374,6 +380,25 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException("Not zero, and less than a millisecond: " + slowestPace);
             }
             this.slowestPaceMs = slowestPace.toMillis();
+            return this;
+        }
+
+        public Duration getFastestPace() {
+            return Duration.ofMillis(fastestPaceMs);
+        }
+
+        /**
+         * The least time from one unit of a member to its next, while no other member is ahead of it. The default is 10
+         * milliseconds. Units and votes go to all members at once, so where messages take less than this, the committee
+         * would otherwise make units as fast as it can sign and check them, with little in each. The number of signatures of
+         * a level grows with the square of the number of members. This has no effect where members do not rest, see
+         * {@link #setSlowestPace}, or where messages take longer.
+         */
+        public Builder setFastestPace(Duration fastestPace) {
+            if (!fastestPace.isZero() && fastestPace.toMillis() == 0) {
+                throw new IllegalArgumentException("Not zero, and less than a millisecond: " + fastestPace);
+            }
+            this.fastestPaceMs = fastestPace.toMillis();
             return this;
         }
 

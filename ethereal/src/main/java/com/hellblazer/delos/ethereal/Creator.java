@@ -82,6 +82,8 @@ public class Creator {
     private final        LongSupplier                         nanoTime;
     // most nanoseconds from one unit to the next while there is nothing to order, 0 if this does not rest
     private final        long                                 slowestPace;
+    // least nanoseconds from one unit to the next, unless another member is ahead
+    private final        long                                 fastestPace;
     private              long                                 lastMade;
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
@@ -105,6 +107,7 @@ public class Creator {
         this.unordered = unordered;
         this.nanoTime = nanoTime;
         this.slowestPace = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
+        this.fastestPace = Math.min(slowestPace, TimeUnit.MILLISECONDS.toNanos(config.fastestPaceMs()));
         this.lastMade = nanoTime.getAsLong();
         this.conf = config;
         this.ds = ds;
@@ -189,15 +192,24 @@ public class Creator {
         createUnits();
     }
 
+    /** Whether there is a reason for the next unit and it is too early for it. {@link #wake} is then to be called in time */
+    synchronized boolean isEarly() {
+        return ds != null && nanoTime.getAsLong() - lastMade < fastestPace && hasReason();
+    }
+
     /**
      * Make the units that this rested from, if there is a reason for them now. To be called when the data source may have
      * something, and after the time this returns.
      *
-     * @return the nanoseconds until the next unit is due though there is nothing to order
+     * @return the nanoseconds until the next unit is due
      */
     synchronized long wake() {
         createUnits();
-        final var left = slowestPace - (nanoTime.getAsLong() - lastMade);
+        final var since = nanoTime.getAsLong() - lastMade;
+        if (since < fastestPace && hasReason()) {
+            return fastestPace - since;
+        }
+        final var left = slowestPace - since;
         // one that is due and was not made lacks parents, and is made when they come
         return left > 0 ? left : slowestPace;
     }
@@ -215,10 +227,11 @@ public class Creator {
      * Whether there is no reason for a unit now. The reasons are: this member has something to say; a unit with data is
      * not ordered yet, which takes units on the levels above it; another member is ahead, so it had a reason, and may need
      * the units of this one as parents; or the last unit is old. One member ahead is enough: were this to wait for more,
-     * those with a reason could wait for each other. The first unit of an epoch does not come here and is never held back.
+     * those with a reason could wait for each other. While none is ahead, a unit has to wait until the last one is as old
+     * as the fastest pace. The first unit of an epoch does not come here and is never held back.
      */
     private boolean mayRest(int level) {
-        if (slowestPace == 0 || ds == null || ds.hasData() || unordered.test(epoch.get())) {
+        if (slowestPace == 0 || ds == null) {
             return false;
         }
         for (int i = 0; i < conf.nProc(); i++) {
@@ -227,7 +240,12 @@ public class Creator {
                 return false;
             }
         }
-        return nanoTime.getAsLong() - lastMade < slowestPace;
+        return nanoTime.getAsLong() - lastMade < (hasReason() ? fastestPace : slowestPace);
+    }
+
+    /** Whether this member has something to say, or a unit with data waits to be ordered */
+    private boolean hasReason() {
+        return ds.hasData() || unordered.test(epoch.get());
     }
 
     public void start() {

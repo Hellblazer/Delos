@@ -78,9 +78,11 @@ class BlockSignatures implements BlockCertifierService {
     private       ScheduledFuture<?>                                    asking; // guarded by this
     private       int                                                   next; // of the turns, used by one thread at a time
     private volatile boolean                                            stopped;
+    private volatile boolean                                            synced; // all that was signed before the stop
 
     /**
-     * @param mostWaiting - the most signatures that wait for blocks this member has not made, of all members together
+     * @param mostWaiting - the most signatures that wait for blocks this member has not made, of all members together. As many
+     *                    as this allows if it is not positive
      */
     BlockSignatures(ViewContext view, ScheduledExecutorService scheduler, int mostWaiting, Blocks blocks) {
         this.view = view;
@@ -90,7 +92,7 @@ class BlockSignatures implements BlockCertifierService {
         context = view.context().getId();
         member = params.member().getId();
         view.membership().stream().filter(m -> !m.getId().equals(member)).forEach(m -> peers.put(m.getId(), new Peer(m)));
-        this.mostWaiting = Math.clamp(mostWaiting / Math.max(1, peers.size()), 1, MOST_WAITING);
+        this.mostWaiting = mostWaiting <= 0 ? MOST_WAITING : Math.clamp(mostWaiting / Math.max(1, peers.size()), 1, MOST_WAITING);
         turns = new ArrayList<>(peers.values());
         Collections.shuffle(turns);
         // Last: another member that is ahead in this view may send at once
@@ -124,11 +126,22 @@ class BlockSignatures implements BlockCertifierService {
         }, PATIENCE.toNanos(), PATIENCE.toNanos(), TimeUnit.NANOSECONDS);
     }
 
+    /**
+     * The first to have the last block of a view certified leaves first. Its signature may be on its way still, or may have
+     * failed to arrive, so what has not been sent is sent once more. After that the others get the block from its chain.
+     */
     synchronized void stop() {
         if (stopped) {
             return;
         }
         stopped = true;
+        try {
+            blocks.sync();
+            synced = true;
+            peers.values().forEach(Peer::sendLast);
+        } catch (RuntimeException e) {
+            log.debug("Not sending the last signatures of: {} on: {}", context, member, e);
+        }
         comm.deregister(context);
         if (asking != null) {
             asking.cancel(false);
@@ -155,9 +168,9 @@ class BlockSignatures implements BlockCertifierService {
             log.warn("Signatures from: {} which is not a member of: {} on: {}", from, context, member);
             return;
         }
-        if (peer.received.incrementAndGet() > MOST_CALLS) {
+        if (peer.received.incrementAndGet() > MOST_CALLS + 1) {
             peer.received.decrementAndGet();
-            return; // it does not send more at once. What is lost here, this member asks for
+            return; // it does not send more at once, with one for the last. What is lost here, this member asks for
         }
         try {
             for (var signature : signatures.getValidationsList().stream().limit(MOST_SENT).toList()) {
@@ -243,7 +256,10 @@ class BlockSignatures implements BlockCertifierService {
         return true;
     }
 
-    /** Ask one member, and go on with it for as long as that brings a majority for some block */
+    /**
+     * Ask one member, and go on with it only while it brings a majority for all it is asked for. One that answers slowly, or
+     * with a few signatures each time, would otherwise keep this member from the others.
+     */
     private void ask() {
         if (stopped) {
             return;
@@ -279,9 +295,8 @@ class BlockSignatures implements BlockCertifierService {
                     }
                 });
                 answered.forEach(this::add);
-                final var before = lacking.size();
                 lacking = blocks.lacking(PATIENCE);
-                if (lacking.size() >= before) {
+                if (lacking.stream().anyMatch(b -> asked.contains(b.hash))) {
                     return;
                 }
             }
@@ -343,6 +358,9 @@ class BlockSignatures implements BlockCertifierService {
         }
 
         private void send(Validate own) {
+            if (stopped) {
+                return;
+            }
             synchronized (unsent) {
                 unsent.put(Digest.from(own.getHash()), own);
                 if (unsent.size() > MOST_SENT) {
@@ -377,7 +395,7 @@ class BlockSignatures implements BlockCertifierService {
         /** All that waits. If there is nothing, or the member rests, this call has ended */
         private List<Validate> next() {
             synchronized (unsent) {
-                if (unsent.isEmpty() || resting || stopped) {
+                if (unsent.isEmpty() || resting) {
                     calls--;
                     return null;
                 }
@@ -391,7 +409,9 @@ class BlockSignatures implements BlockCertifierService {
             try {
                 blocks.sync();
             } catch (ClosedLogException e) {
-                return false; // the committee is retired
+                if (!synced) {
+                    return false;
+                }
             }
             try (var link = comm.connect(member)) {
                 if (link == null) {
@@ -413,6 +433,9 @@ class BlockSignatures implements BlockCertifierService {
         private void failed(List<Validate> batch) {
             final Duration wait;
             synchronized (unsent) {
+                if (stopped) {
+                    return;
+                }
                 batch.reversed().forEach(v -> unsent.putFirst(Digest.from(v.getHash()), v));
                 while (unsent.size() > MOST_SENT) {
                     unsent.pollFirstEntry();
@@ -430,6 +453,18 @@ class BlockSignatures implements BlockCertifierService {
             } catch (RejectedExecutionException e) {
                 log.trace("Closed: {} on: {}", context, BlockSignatures.this.member);
             }
+        }
+
+        /** Without waiting for the end of a rest */
+        private void sendLast() {
+            synchronized (unsent) {
+                if (unsent.isEmpty()) {
+                    return;
+                }
+                resting = false;
+                calls++;
+            }
+            Threads.start(scheduler, Utils.wrapped(this::sendAll, log));
         }
 
         private void again() {

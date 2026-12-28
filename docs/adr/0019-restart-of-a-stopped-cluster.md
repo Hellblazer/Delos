@@ -34,7 +34,7 @@ A stop can fall in the middle of a view change, with some members a block ahead 
 
 ### Signatures of blocks are not ordered
 
-A member sends its signature of a block straight to the others with a seat (`BlockSignatures`), since the signature is of a block whose place consensus has already decided. It syncs the log first, as the note of the signature must outlast the member. A message that fails is sent again. A member that lacks a majority for a block asks the others for their signatures, one after the other, until it has one. It answers such questions from its store too, so a member that was away gets those of blocks the others have long published.
+A member sends its signature of a block straight to the others with a seat (`BlockSignatures`), since the signature is of a block whose place consensus has already decided. It syncs the log first, as the note of the signature must outlast the member. A message that fails is sent again. A member that lacks a majority for a block asks the others for their signatures, one after the other, until it has one. While it has its seat in the view it answers such questions from its store too, for the blocks of the view that are still there. A member that was away for longer gets the blocks from the chain of the others, with their signatures. So does one that still lacks the last block of a view when the others have gone on to the next: they send what they had not sent yet once more, and answer no more questions.
 
 Signatures of a block the member has not made yet are kept until it makes it. Each of the others can only have its own kept, and only up to a bound of its own.
 

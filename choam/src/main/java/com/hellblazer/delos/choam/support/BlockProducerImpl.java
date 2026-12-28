@@ -14,11 +14,9 @@ import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.fsm.Combine;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
-import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -71,12 +69,8 @@ public class BlockProducerImpl implements BlockProducer {
     }
 
     @Override
-    public List<Certification> certificationsOf(ULong height, Digest hash) {
-        if (!hash.equals(store.hash(height))) {
-            return List.of();
-        }
-        final var certifications = store.certifications(height);
-        return certifications == null ? List.of() : certifications;
+    public CertifiedBlock certified(ULong height, Digest hash) {
+        return hash.equals(store.hash(height)) ? store.getCertifiedBlock(height) : null;
     }
 
     @Override

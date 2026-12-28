@@ -63,9 +63,14 @@ public class RestingCreatorTest {
     }
 
     private void begin(Duration pace) {
+        begin(pace, Duration.ZERO);
+    }
+
+    private void begin(Duration pace, Duration fastest) {
         sent.clear();
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
-                           .setNumberOfEpochs(-1).setSigner(members.get(0)).setSlowestPace(pace).build();
+                           .setNumberOfEpochs(-1).setSigner(members.get(0)).setSlowestPace(pace)
+                           .setFastestPace(fastest).build();
         var source = new DataSource() {
             @Override
             public ByteString getData() {
@@ -120,6 +125,32 @@ public class RestingCreatorTest {
         assertEquals(List.of(0, 1), levels());
     }
 
+    /** With a reason, or it would make units as fast as messages arrive */
+    @Test
+    public void makesNoUnitsFasterThanTheFastestPace() {
+        begin(Duration.ofSeconds(1), Duration.ofMillis(10));
+        assertFalse(creator.isEarly(), "no reason for one");
+        data = true;
+        assertEquals(10_000_000, creator.wake(), "nanoseconds until the next");
+        assertTrue(creator.isEarly());
+        now += 9_999_999;
+        assertEquals(1, creator.wake());
+        assertEquals(List.of(0), levels());
+
+        now++;
+        creator.wake();
+        assertEquals(List.of(0, 1), levels());
+    }
+
+    /** That one had a reason, and waited for its own time */
+    @Test
+    public void followsAtOnce() {
+        begin(Duration.ofSeconds(1), Duration.ofMillis(10));
+        data = true;
+        creator.consume(unit(2, first, 1));
+        assertEquals(List.of(0, 1), levels());
+    }
+
     @Test
     public void doesNotRestUnlessItIsToldTo() {
         begin(Duration.ZERO);
@@ -135,5 +166,8 @@ public class RestingCreatorTest {
         assertThrows(IllegalArgumentException.class, () -> builder.setSlowestPace(Duration.ofSeconds(-1)));
         assertEquals(Duration.ZERO, builder.setSlowestPace(Duration.ZERO).getSlowestPace());
         assertEquals(Duration.ofMillis(1), builder.setSlowestPace(Duration.ofMillis(1)).getSlowestPace());
+        assertEquals(Duration.ofMillis(10), builder.getFastestPace());
+        assertThrows(IllegalArgumentException.class, () -> builder.setFastestPace(Duration.ofNanos(1)));
+        assertEquals(Duration.ZERO, builder.setFastestPace(Duration.ZERO).getFastestPace());
     }
 }

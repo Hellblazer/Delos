@@ -604,8 +604,8 @@ public class Ethereal {
     }
 
     /**
-     * Have the creator look again when there is something to say, and when its last unit gets old. All else that ends a
-     * rest comes with a unit. What is told while the creator looks is seen by the next look.
+     * Have the creator look again when there is something to say, and when its last unit gets old enough. All else that ends
+     * a rest comes with a unit. What is told while the creator looks is seen by the next look.
      */
     private void pace() {
         while (started.get()) {
@@ -720,6 +720,9 @@ public class Ethereal {
                 // the creator already knows about units created by this node.
                 if (unit.creator() != config.pid()) {
                     creator.consume(unit);
+                    if (creator.isEarly()) {
+                        wake.release(); // the pacer may be waiting for the slowest pace
+                    }
                 }
             }));
         } catch (RejectedExecutionException e) {

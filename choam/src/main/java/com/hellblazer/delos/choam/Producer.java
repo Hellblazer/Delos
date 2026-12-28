@@ -90,6 +90,7 @@ public class Producer {
     private              boolean                      replaying; // guarded by replay
     private final        Set<Digest>                  ordered            = ConcurrentHashMap.newKeySet();
     private final        BlockSignatures              signatures;
+    private final        Made                         exchanged = new Made();
 
     public Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock,
                     HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
@@ -207,7 +208,7 @@ public class Producer {
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());
 
-        this.signatures = new BlockSignatures(view, scheduler, producerParams.maxPendingValidations(), new Made());
+        this.signatures = new BlockSignatures(view, scheduler, producerParams.maxPendingValidations(), exchanged);
 
         // Told by consensus, which holds its locks and must not wait for this member to stop
         journal.onFailure(e -> Threads.start(scheduler, Utils.wrapped(() -> {
@@ -579,7 +580,8 @@ public class Producer {
                                        System.nanoTime());
         addPendingBlock(block.hash, p);
         if (isReplaying() && block.height().compareTo(restored) <= 0) {
-            p.published.set(true); // before the restart: this member's chain has it
+            exchanged.isInChain(p);
+            p.published.set(true); // before the restart
         }
         if (notes.maySign(block)) {
             var validation = view.generateValidation(block);
@@ -773,8 +775,15 @@ public class Producer {
             if (p != null && isCertified(p)) {
                 return p.witnesses.values();
             }
-            var stored = fromChain(height, hash);
-            return stored.isEmpty() && p != null ? p.witnesses.values() : stored;
+            var all = new HashMap<Member, Validate>();
+            if (p != null) {
+                all.putAll(p.witnesses);
+            }
+            var stored = view.certified(height, hash);
+            if (stored != null) {
+                stored.forEach(all::putIfAbsent);
+            }
+            return all.values();
         }
 
         @Override
@@ -794,25 +803,13 @@ public class Producer {
             journal.sync();
         }
 
-        private List<Validate> fromChain(ULong height, Digest hash) {
-            return view.certificationsOf(height, hash)
-                       .stream()
-                       .map(c -> Validate.newBuilder().setHash(hash.toDigeste()).setWitness(c).build())
-                       .toList();
-        }
-
         /** The block can have come from another member, with its signatures. This one is then done with it */
         private boolean isInChain(PendingBlock p) {
-            var stored = fromChain(p.block.height(), p.block.hash);
-            if (stored.isEmpty()) {
+            var stored = view.certified(p.block.height(), p.block.hash);
+            if (stored == null) {
                 return false;
             }
-            stored.forEach(v -> {
-                var signer = view.context().getMember(Digest.from(v.getWitness().getId()));
-                if (signer != null) {
-                    p.witnesses.putIfAbsent(signer, v);
-                }
-            });
+            stored.forEach(p.witnesses::putIfAbsent);
             p.published.set(true);
             return true;
         }

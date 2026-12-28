@@ -50,7 +50,8 @@ Builder setProducer(ProducerParameters producer)
     // (default 10,000), setBatchInterval (default 100 ms).
     // getEthereal().setSlowestPace(Duration): members rest while there is nothing to order. Default 1 second, 0 for
     // members that do not. Writes do not wait for it, but the next view does, and so a member that joins, a checkpoint
-    // and a change of the committee: about a minute in an idle group, and up to two for a member that is lost
+    // and a change of the committee: about a minute in an idle group, and up to two for a member that is lost.
+    // setFastestPace(Duration): the least time between two units of a member that has something to order. Default 10 ms
 Parameters build(RuntimeParameters runtime)
 
 // Parameters.RuntimeParameters.newBuilder()
