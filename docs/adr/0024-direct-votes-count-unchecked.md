@@ -47,7 +47,7 @@ One run each with 25 ms added to each call, all members in one process on 15 cor
 
 1. A vote without a valid signature counts only at a member that got it from its source.
 2. A vote is passed on only if its signature is valid.
-3. A member gives one prevote at each creator and height, and gives it before its commit there.
+3. A member gives at most one prevote at each creator and height. It gives one before its commit there, unless it has blacklisted the creator.
 
 ## Tests
 
