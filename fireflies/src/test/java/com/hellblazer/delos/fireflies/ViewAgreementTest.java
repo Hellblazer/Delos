@@ -7,6 +7,11 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.Level;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -1599,6 +1604,78 @@ public class ViewAgreementTest {
         }
         assertEquals(0, observer.viewManagement.votedIn());
         assertEquals(0, voteOf(observer).getChange().getLeavesCount(), "they have answered");
+    }
+
+    /** It takes no calls, or its accusers lie. The log names it for a person to decide, and nothing else happens */
+    @Test
+    public void aMemberThatIsAccusedAgainAndAgainIsNamed() {
+        var registry = new SimpleMeterRegistry();
+        metrics = new MicrometerFireflyMetrics(ALGO.getOrigin(), registry);
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var accused = views.getLast().getNode();
+        var tolerated = view.getContext().toleranceLevel();
+        var logger = (Logger) LoggerFactory.getLogger(View.class);
+        var warnings = new ListAppender<ILoggingEvent>();
+        warnings.start();
+        logger.addAppender(warnings);
+        try {
+            for (int i = 0; i < tolerated; i++) {
+                accuseAndAnswer(views, view, accused);
+            }
+            assertEquals(0, named(warnings, accused), "no more than there can be faulty ones");
+            tick(view, 4 * roundsToAnswer(view) + 1);
+            accuseAndAnswer(views, view, accused);
+            assertEquals(0, named(warnings, accused), "that was long ago");
+            for (int i = 1; i < 32; i++) {
+                accuseAndAnswer(views, view, accused);
+            }
+            var often = IntStream.rangeClosed(tolerated + 1, 32)
+                                 .filter(n -> n == tolerated + 1 || Integer.bitCount(n) == 1)
+                                 .count();
+            assertEquals(often, named(warnings, accused));
+            assertEquals(tolerated + 32, registry.find(ALGO.getOrigin().shortString() + ".ff.gossip.rebuttals")
+                                                 .counter()
+                                                 .count());
+            assertEquals(Set.of(), view.getShunnedMembers());
+
+            // once it does not answer in time, that is the end of the row, and its next note is no answer
+            accuse(views, view, view.getContext().getMember(accused.getId()));
+            tick(view, 2 * roundsToAnswer(view));
+            assertEquals(Set.of(accused.getId()), view.getShunnedMembers());
+            accused.nextNote();
+            gossipNote(accused, view);
+            assertEquals(tolerated + 32, registry.find(ALGO.getOrigin().shortString() + ".ff.gossip.rebuttals")
+                                                 .counter()
+                                                 .count());
+        } finally {
+            logger.detachAppender(warnings);
+        }
+    }
+
+    private void accuseAndAnswer(List<View> views, View view, View.Node accused) {
+        accuse(views, view, view.getContext().getMember(accused.getId()));
+        tick(view, roundsToAnswer(view) / 2);
+        accused.nextNote();
+        gossipNote(accused, view);
+    }
+
+    private static int roundsToAnswer(View view) {
+        return view.getContext().timeToLive() * view.getContext().timeToLive();
+    }
+
+    private static void tick(View view, int rounds) {
+        for (int i = 0; i < rounds; i++) {
+            view.tick();
+        }
+    }
+
+    private static long named(ListAppender<ILoggingEvent> warnings, View.Node accused) {
+        return List.copyOf(warnings.list)
+                   .stream()
+                   .filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().startsWith("Accused and has answered")
+                   && e.getFormattedMessage().contains(accused.getId().toString()))
+                   .count();
     }
 
     /** One joiner comes after the other. The first ones get in all the same */

@@ -383,6 +383,7 @@ the vote on a view, and the [threat model](../docs/SECURITY_THREAT_MODEL.md) wha
 |------|------|
 | `ff.view.change`, `ff.joining`, `ff.leaving` | Changes of the view |
 | `ff.gossip.accusations`, `ff.gossip.shunned` | Accusations, and gossip refused from shunned members |
+| `ff.gossip.rebuttals` | Accused members that answered in time. The log names one that has to again and again |
 | `ff.gossip.*`, `ff.update.*`, `ff.join.*`, `ff.seed.*`, `ff.gateway.*`, `ff.redirect.*` | Bytes and times of the messages |
 
 ### A view that cannot change (Gauge)
