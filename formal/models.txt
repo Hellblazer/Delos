@@ -332,3 +332,27 @@ ethereal/LostEpochs  LostNewest        NeverStuck
 ethereal/LostEpochs  LostNext          NeverStuck
 ethereal/LostEpochs  LostReachHalt     SomeoneHalts
 ethereal/LostEpochs  LostReachOrdered  NoneOrderedBefore
+
+ethereal/PushedVotes  PushSafe             holds
+ethereal/PushedVotes  PushNoSync           OneUnit
+ethereal/PushedVotes  PushComes            holds
+ethereal/PushedVotes  PushComesNever       Comes
+ethereal/PushedVotes  PushComesUnfinished  Comes
+ethereal/PushedVotes  PushRest             holds
+ethereal/PushedVotes  PushRestNever        AllAtRest
+ethereal/DirectVotes  DirectFour       holds
+ethereal/DirectVotes  DirectSeven      holds
+ethereal/DirectVotes  DirectComesFour  holds
+ethereal/DirectVotes  DirectComes      holds
+ethereal/DirectVotes  DirectChecked    holds
+ethereal/DirectVotes  DirectNoPrevote  Comes
+ethereal/DirectVotes  DirectReach      NeverAtRest
+ethereal/LeastTime  TimeHolds    holds
+ethereal/LeastTime  TimeLiarTwo  holds
+ethereal/LeastTime  TimeLiar     NotFaster
+ethereal/PaceWake  WakeRested  holds
+ethereal/PaceWake  WakeEarly   NotForgotten
+choam/DirectSignatures  SigsLive       holds
+choam/DirectSignatures  SigsLiveCrash  holds
+choam/DirectSignatures  SigsNotAsked   AllHaveIt
+choam/DirectSignatures  SigsNoChain    AllHaveIt
