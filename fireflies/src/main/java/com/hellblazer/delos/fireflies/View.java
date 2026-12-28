@@ -62,6 +62,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.security.PublicKey;
 import java.util.*;
@@ -107,6 +108,8 @@ public class View {
     public static final int MINIMUM_BIAS = 3;
     /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
     static final int MAX_VOTE_BYTES = 1 << 20;
+    /** One exchange in so many compares all, whatever the offers would say */
+    static final int FULL_EXCHANGE = 32;
 
     /**
      * A listener with more than this many notifications not yet delivered is logged as falling behind
@@ -1784,14 +1787,8 @@ public class View {
         }
 
         final var p = (Participant) link.getMember();
-        final SayWhat gossip = stable(() -> SayWhat.newBuilder()
-                                                   .setView(currentView().toDigeste())
-                                                   .setNote(node.getNote().getWrapped())
-                                                   .setRing(ring)
-                                                   .setGossip(commonDigests())
-                                                   .build());
         try {
-            final var answer = link.gossip(gossip);
+            final var answer = ask(link, ring, Entropy.nextBitsStreamInt(FULL_EXCHANGE) == 0);
             hasView(p.getId());
             return answer;
         } catch (StatusRuntimeException sre) {
@@ -1849,6 +1846,38 @@ public class View {
             return null;
         }
 
+    }
+
+    /**
+     * Most of the time the other member has the same as this one, and to find that out takes one digest. Only if it has
+     * not, or does not know offers yet, does it get the filters. It is the same member that gets them, and at once, as
+     * another one may lack something else.
+     *
+     * @param full whether to send the filters without an offer first
+     */
+    Gossip ask(Fireflies link, int ring, boolean full) {
+        if (!full && viewManagement.joined()) {
+            final var asks = stable(() -> asks(ring).setOffer(offer().toDigeste()).build());
+            try {
+                final var answer = link.gossip(asks);
+                if (answer.getCompared() == Compared.SAME || answer.hasRedirect()) {
+                    return answer;
+                }
+            } catch (StatusRuntimeException e) {
+                // A release before the offers fails for want of the filters. That is no reason to accuse the member
+                if (e.getStatus().getCode() != Status.Code.INTERNAL) {
+                    throw e;
+                }
+            }
+        }
+        return link.gossip(stable(() -> asks(ring).setGossip(commonDigests()).build()));
+    }
+
+    private SayWhat.Builder asks(int ring) {
+        return SayWhat.newBuilder()
+                      .setView(currentView().toDigeste())
+                      .setNote(node.getNote().getWrapped())
+                      .setRing(ring);
     }
 
     /**
@@ -2470,6 +2499,51 @@ public class View {
                       .build();
     }
 
+    /**
+     * All that this member would offer to one that has nothing, before the limits on the size of a message. If two would
+     * offer the same, neither has anything for the other. A vote that a member has refused is not in its offer. So it
+     * differs from one that offers that vote for as long as the view lasts, which costs the filters and hides nothing.
+     *
+     * @return the digest of it. It is made anew each time, as much changes it: the keys of others, who is shunned, the view
+     */
+    Digest offer() {
+        return offer(digestAlgo, List.of(offeredNotes().map(NoteWrapper::getHash).toList(),
+                                         offeredAccusations().map(AccusationWrapper::getHash).toList(),
+                                         votes.toPassOn().stream().map(Said::hash).toList(),
+                                         viewManagement.offeredJoins().map(NoteWrapper::getHash).toList()));
+    }
+
+    /**
+     * A sum of the hashes would not do. A liar can make as many votes as it likes, and so two sets with the same sum.
+     *
+     * @param kinds the hashes of each kind of message, in any order
+     */
+    static Digest offer(DigestAlgorithm algorithm, List<List<Digest>> kinds) {
+        final var all = new ArrayList<ByteString>();
+        for (var hashes : kinds) {
+            all.add(ByteString.copyFrom(ByteBuffer.allocate(Integer.BYTES).putInt(hashes.size()).flip()));
+            hashes.stream().sorted().map(hash -> ByteString.copyFrom(hash.getBytes())).forEach(all::add);
+        }
+        return algorithm.digest(all.toArray(ByteString[]::new));
+    }
+
+    private Stream<NoteWrapper> offeredNotes() {
+        final var current = currentView();
+        return context.active()
+                      .filter(m -> !shunned.contains(m.getId()))
+                      .map(Participant::getNote)
+                      .filter(Objects::nonNull)
+                      .filter(note -> current.equals(note.currentView()) || viewManagement.isOfJoin(note))
+                      .filter(note -> standing(note) != Verifiers.Standing.REPLACED);
+    }
+
+    private Stream<AccusationWrapper> offeredAccusations() {
+        final var current = currentView();
+        return context.allMembers()
+                      .flatMap(Participant::getAccusations)
+                      .filter(accusation -> current.equals(accusation.currentView()));
+    }
+
     /** Garbage collects the member, whatever it says meanwhile */
     void gc(Participant member) {
         gc(member, null);
@@ -3044,14 +3118,9 @@ public class View {
         AccusationGossip.Builder builder = AccusationGossip.newBuilder();
         // Add all updates that this view has that aren't reflected in the inbound
         // bff
-        var current = currentView();
-        context.allMembers()
-               .flatMap(Participant::getAccusations)
-               .collect(Utils.toShuffledList())
-               .stream()
-               .filter(m -> current.equals(m.currentView()))
-               .filter(a -> !bff.contains(a.getHash()))
-               .forEach(a -> builder.addUpdates(a.getWrapped()));
+        offeredAccusations().filter(a -> !bff.contains(a.getHash()))
+                            .collect(Utils.toShuffledList())
+                            .forEach(a -> builder.addUpdates(a.getWrapped()));
         return builder;
     }
 
@@ -3079,18 +3148,11 @@ public class View {
 
         // Add all updates that this view has that aren't reflected in the inbound
         // bff
-        final var current = currentView();
-        context.active()
-               .filter(m -> m.getNote() != null)
-               .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
-               .filter(m -> !shunned.contains(m.getId()))
-               .filter(m -> !bff.contains(m.getNote().getHash()))
-               .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
-               .collect(new ReservoirSampler<>(params.maximumTxfr()))
-               .stream()
-               .filter(sn -> sn != null)
-               .map(Participant::getNote)
-               .forEach(n -> builder.addUpdates(n.getWrapped()));
+        offeredNotes().filter(note -> !bff.contains(note.getHash()))
+                      .collect(new ReservoirSampler<>(params.maximumTxfr()))
+                      .stream()
+                      .filter(Objects::nonNull)
+                      .forEach(n -> builder.addUpdates(n.getWrapped()));
         return builder;
     }
 
@@ -3235,6 +3297,9 @@ public class View {
         if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
         || shunned.contains(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
             return null;
+        }
+        if (request.hasOffer()) {
+            return Gossip.newBuilder().setCompared(Compared.DIFFERS).build(); // the filters say which votes it lacks
         }
         final var updates = within(MAX_VOTE_BYTES,
                                    lackedBy(BloomFilter.from(request.getGossip().getObservationBff()), last.proof));
@@ -4115,6 +4180,11 @@ public class View {
                     builder.setRedirect(redirect.getWrapped());
                     log.debug("Redirected: {} to: {} on: {}", member.getId(), successor.id, node.getId());
                     return builder.build();
+                }
+                if (request.hasOffer()) {
+                    // After the note of the request is taken, as the other has it in its offer
+                    final var same = offer().equals(Digest.from(request.getOffer()));
+                    return builder.setCompared(same ? Compared.SAME : Compared.DIFFERS).build();
                 }
                 g = builder.setNotes(processNotes(from, BloomFilter.from(digests.getNoteBff()), params.fpr()))
                            .setAccusations(

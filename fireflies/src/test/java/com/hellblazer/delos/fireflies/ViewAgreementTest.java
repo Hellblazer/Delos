@@ -2625,6 +2625,9 @@ public class ViewAgreementTest {
                           .build();
         var stranger = member().getId();
         assertThrows(StatusRuntimeException.class, () -> from.new Service().rumors(asks, stranger));
+        var offers = SayWhat.newBuilder(asks).clearGossip().setOffer(out.offer().toDigeste()).build();
+        assertThrows(StatusRuntimeException.class, () -> from.new Service().rumors(offers, stranger));
+        assertEquals(Compared.DIFFERS, from.new Service().rumors(offers, out.getNodeId()).getCompared());
         var reply = from.new Service().rumors(asks, out.getNodeId());
         assertEquals(0, reply.getNotes().getUpdatesCount());
         reply.getObservations().getUpdatesList().forEach(said -> assertTrue(out.add(said)));
@@ -2636,6 +2639,195 @@ public class ViewAgreementTest {
         var again = SayWhat.newBuilder(asks).setGossip(out.commonDigests()).build();
         assertThrows(StatusRuntimeException.class, () -> from.new Service().rumors(again, out.getNodeId()),
                      "it has them all, and is no member");
+    }
+
+    /** One that has not installed the view yet is not told that it has the same, and gets the votes in the same exchange */
+    @Test
+    public void aMemberThatIsBehindGetsTheVotesWithItsOffer() {
+        var views = formed(8, 0.1);
+        var late = views.getLast();
+        var others = views.subList(0, 7);
+        oneJoins(others);
+        assertNotEquals(others.getFirst().currentView(), late.currentView());
+
+        var asked = new ArrayList<SayWhat>();
+        var reply = late.ask(link(others.getFirst(), late, asked), 0, false);
+        assertEquals(2, asked.size());
+        assertFalse(reply.getObservations().getUpdatesList().isEmpty());
+        reply.getObservations().getUpdatesList().forEach(late::add);
+        late.finalizeViewChange();
+        assertEquals(others.getFirst().currentView(), late.currentView());
+    }
+
+    /** Nothing but the offer is sent as long as nobody has something new */
+    @Test
+    public void membersWithTheSameSendNoFilters() {
+        var views = formed(8, 0.1);
+        for (var view : views) {
+            for (int ring = 0; ring < view.getContext().getRingCount(); ring++) {
+                var asked = new ArrayList<SayWhat>();
+                var reply = view.ask(link(successor(views, view, ring), view, asked), ring, false);
+                assertEquals(Gossip.newBuilder().setCompared(Compared.SAME).build(), reply);
+                assertEquals(1, asked.size());
+                assertFalse(asked.getFirst().hasGossip());
+            }
+        }
+    }
+
+    /** Whatever the other has more comes with the same exchange, and so does what the other lacks */
+    @Test
+    public void whatOnlyOneOfTheTwoHasIsExchangedAtOnce() {
+        var changes = new LinkedHashMap<String, java.util.function.BiConsumer<List<View>, View>>();
+        changes.put("vote", (views, has) -> {
+            oneJoinIsAsked(views);
+            has.add(vote(observers(views).stream().filter(v -> v != has).findFirst().orElseThrow()));
+        });
+        changes.put("join", (_, has) -> assertTrue(has.addJoin(note(member(), has.currentView(), has))));
+        changes.put("accusation", (views, has) -> {
+            var id = has.getNode().getId();
+            var accused = views.stream()
+                               .filter(v -> v != has && v != successor(views, has, 0) && v != predecessor(views, has, 0))
+                               .findFirst()
+                               .orElseThrow();
+            accuse(views, has, has.getContext().getMember(accused.getNode().getId()));
+            assertEquals(id, has.getNode().getId());
+        });
+        changes.put("note", (views, has) -> {
+            var other = views.stream()
+                             .filter(v -> v != has && v != successor(views, has, 0) && v != predecessor(views, has, 0))
+                             .findFirst()
+                             .orElseThrow();
+            other.getNode().nextNote();
+            assertTrue(has.addToView(other.getNode().getNote()));
+        });
+        changes.forEach((what, change) -> {
+            for (boolean asks : new boolean[] { true, false }) {
+                var views = formed(8, 0.1);
+                var has = views.getFirst();
+                change.accept(views, has);
+                var from = asks ? has : predecessor(views, has, 0);
+                var to = asks ? successor(views, has, 0) : has;
+                assertNotEquals(from.offer(), to.offer(), what);
+                var asked = new ArrayList<SayWhat>();
+                var reply = from.ask(link(to, from, asked), 0, false);
+                assertEquals(2, asked.size(), what);
+                assertTrue(asked.getFirst().hasOffer() && !asked.getFirst().hasGossip(), what);
+                assertTrue(asked.getLast().hasGossip() && !asked.getLast().hasOffer(), what);
+                var lacks = asks ? from.updatesForDigests(reply)
+                                 : Update.newBuilder()
+                                         .addAllNotes(reply.getNotes().getUpdatesList())
+                                         .addAllAccusations(reply.getAccusations().getUpdatesList())
+                                         .addAllObservations(reply.getObservations().getUpdatesList())
+                                         .addAllJoins(reply.getJoins().getUpdatesList())
+                                         .build();
+                assertEquals(1, switch (what) {
+                    case "vote" -> lacks.getObservationsCount();
+                    case "join" -> lacks.getJoinsCount();
+                    case "accusation" -> lacks.getAccusationsCount();
+                    default -> lacks.getNotesCount();
+                }, what);
+            }
+        });
+    }
+
+    /** One that says it has the same cannot hide for good what it is asked for: some exchanges are full whatever it says */
+    @Test
+    public void aMemberThatAlwaysSaysTheSameIsSentTheFiltersNowAndThen() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var asked = new ArrayList<SayWhat>();
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember())
+                           .thenReturn(view.getContext().getMember(successor(views, view, 0).getNode().getId()));
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            asked.add(call.getArgument(0));
+            return Gossip.newBuilder().setCompared(Compared.SAME).build();
+        });
+        for (int i = 0; i < 40 * View.FULL_EXCHANGE; i++) {
+            view.gossip(link, 0, view.currentView());
+        }
+        assertEquals(40 * View.FULL_EXCHANGE, asked.size());
+        var full = asked.stream().filter(SayWhat::hasGossip).count();
+        assertTrue(full > 0 && full < 20 * View.FULL_EXCHANGE, "full: " + full);
+    }
+
+    /** One that says it differs, whatever it is sent, costs one more call and no more */
+    @Test
+    public void aMemberThatAlwaysDiffersIsAskedTwice() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any()))
+                           .thenReturn(Gossip.newBuilder().setCompared(Compared.DIFFERS).build());
+        view.ask(link, 0, false);
+        org.mockito.Mockito.verify(link, org.mockito.Mockito.times(2)).gossip(org.mockito.ArgumentMatchers.any());
+    }
+
+    /** One of a release before the offers cannot read a request without filters */
+    @Test
+    public void aMemberThatDoesNotKnowOffersGetsTheFilters() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var old = successor(views, view, 0);
+        var asked = new ArrayList<SayWhat>();
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            asked.add(call.getArgument(0));
+            try {
+                return old.new Service().rumors(asked.getLast().toBuilder().clearOffer().build(), view.getNodeId());
+            } catch (IllegalArgumentException e) {
+                throw io.grpc.Status.INTERNAL.asRuntimeException(); // as the server makes of it
+            }
+        });
+        var join = note(member(), old.currentView(), old);
+        assertTrue(old.addJoin(join));
+        var reply = view.ask(link, 0, false);
+        assertEquals(2, asked.size());
+        assertEquals(List.of(join), reply.getJoins().getUpdatesList());
+    }
+
+    /** The offer stands for the four sets, whatever their order, and nothing passes from one kind to the next unseen */
+    @Test
+    public void anOfferIsOfTheSetsOfEachKind() {
+        var a = ALGO.digest("a");
+        var b = ALGO.digest("b");
+        var c = ALGO.digest("c");
+        var none = List.<Digest>of();
+        var offer = View.offer(ALGO, List.of(List.of(a, b), List.of(c), none, none));
+        assertEquals(offer, View.offer(ALGO, List.of(List.of(b, a), List.of(c), none, none)));
+        assertEquals(6, Stream.of(List.of(List.of(a, b), List.of(c), none, none), List.of(List.of(a), List.of(b, c), none, none),
+                                  List.of(List.of(a, b, c), none, none, none), List.of(List.of(a, b), none, List.of(c), none),
+                                  List.of(List.of(a, b), none, none, none), List.of(none, none, none, none))
+                              .map(kinds -> View.offer(ALGO, kinds))
+                              .distinct()
+                              .count());
+    }
+
+    private void oneJoinIsAsked(List<View> views) {
+        var note = note(member(), views.getFirst().currentView(), views.getFirst());
+        views.forEach(v -> assertTrue(v.addJoin(note)));
+    }
+
+    /** Calls of the one to the other, as they come */
+    private static com.hellblazer.delos.fireflies.comm.gossip.Fireflies link(View to, View from, List<SayWhat> asked) {
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            asked.add(call.getArgument(0));
+            return to.new Service().rumors(asked.getLast(), from.getNode().getId());
+        });
+        return link;
+    }
+
+    private static View successor(List<View> views, View of, int ring) {
+        return viewOf(views, of.getContext().successor(ring, of.getNode(), _ -> true));
+    }
+
+    private static View predecessor(List<View> views, View of, int ring) {
+        return viewOf(views, of.getContext().predecessor(ring, of.getNode(), _ -> true));
+    }
+
+    private static View viewOf(List<View> views, Participant member) {
+        return views.stream().filter(v -> v.getNode().getId().equals(member.getId())).findFirst().orElseThrow();
     }
 
     /** What the application does then is not under the lock of the view, and may stop it */

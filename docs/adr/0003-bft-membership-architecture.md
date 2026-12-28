@@ -62,7 +62,7 @@ This ADR documents the architecture of the Fireflies module, which provides a st
 
 5. **Gossip Protocol**
    - Ring structure: Members arranged in BFT-ordered ring
-   - State reconciliation: Bloom filters for efficient diff
+   - State reconciliation: one digest over all that a member would offer, and Bloom filters only if the other would offer something else
    - Gossip partners: Reservoir sampling of membership
    - BFT ring property: Byzantine members in ring isolated
    - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/comm/gossip/`
