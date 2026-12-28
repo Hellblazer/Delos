@@ -226,27 +226,6 @@ public class ValidatingCombineTransitionsTest {
     }
 
     @Test
-    public void testNextViewTransition_DefaultLoopback() {
-        // OPERATIONAL has default nextView (returns null, loopback)
-        currentSnapshot = new CHOAMStateSnapshot(
-            true, false,
-            true, "Standard",
-            true, true, 100,
-            true, 95, 2,
-            5, false, false,
-            "OPERATIONAL"
-        );
-
-        when(mockDelegate.nextView()).thenReturn(null);
-
-        var result = validatingTransitions.nextView();
-
-        assertNull(result);
-        verify(mockDelegate, times(1)).nextView();
-        assertEquals(0, metrics.counter("validation.violations").count());
-    }
-
-    @Test
     public void testRotateViewKeysTransition() {
         // OPERATIONAL→rotateViewKeys is loopback
         currentSnapshot = new CHOAMStateSnapshot(
@@ -287,7 +266,7 @@ public class ValidatingCombineTransitionsTest {
 
     @Test
     public void testAllTransitionMethods() {
-        // Verify all 13 transition methods are wrapped
+        // Verify the transition methods are wrapped
         // Setup snapshot for valid state
         currentSnapshot = new CHOAMStateSnapshot(
             true, false,
@@ -303,12 +282,10 @@ public class ValidatingCombineTransitionsTest {
         when(mockDelegate.combine()).thenReturn(null);
         when(mockDelegate.fail()).thenReturn(PROTOCOL_FAILURE);
         when(mockDelegate.finishCheckpoint()).thenReturn(null);
-        when(mockDelegate.nextView()).thenReturn(null);
         when(mockDelegate.regenerate()).thenReturn(REGENERATING);
-        when(mockDelegate.regenerated()).thenReturn(OPERATIONAL);
         when(mockDelegate.rotateViewKeys()).thenReturn(null);
         when(mockDelegate.synchd()).thenReturn(OPERATIONAL);
-        when(mockDelegate.synchronizationFailed()).thenReturn(AWAITING_REGENERATION);
+        when(mockDelegate.synchronizationFailed()).thenReturn(RECOVERING);
         when(mockDelegate.synchronizing()).thenReturn(SYNCHRONIZING);
 
         // Call all methods
@@ -316,9 +293,7 @@ public class ValidatingCombineTransitionsTest {
         validatingTransitions.combine();
         validatingTransitions.fail();
         validatingTransitions.finishCheckpoint();
-        validatingTransitions.nextView();
         validatingTransitions.regenerate();
-        validatingTransitions.regenerated();
         validatingTransitions.rotateViewKeys();
         validatingTransitions.synchd();
         validatingTransitions.synchronizationFailed();
@@ -329,9 +304,7 @@ public class ValidatingCombineTransitionsTest {
         verify(mockDelegate, times(1)).combine();
         verify(mockDelegate, times(1)).fail();
         verify(mockDelegate, times(1)).finishCheckpoint();
-        verify(mockDelegate, times(1)).nextView();
         verify(mockDelegate, times(1)).regenerate();
-        verify(mockDelegate, times(1)).regenerated();
         verify(mockDelegate, times(1)).rotateViewKeys();
         verify(mockDelegate, times(1)).synchd();
         verify(mockDelegate, times(1)).synchronizationFailed();

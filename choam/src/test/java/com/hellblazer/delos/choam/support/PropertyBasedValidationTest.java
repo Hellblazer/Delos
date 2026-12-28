@@ -134,7 +134,7 @@ public class PropertyBasedValidationTest {
             assertTrue(invariant.valid(), "OPERATIONAL invariant should hold");
 
             // Test all loopback transitions
-            List<String> loopbackTransitions = List.of("combine", "rotateViewKeys", "nextView");
+            List<String> loopbackTransitions = List.of("combine", "rotateViewKeys");
 
             for (var transition : loopbackTransitions) {
                 // Validate precondition
@@ -259,13 +259,12 @@ public class PropertyBasedValidationTest {
     private List<String> getValidTransitionsFrom(Combine.Mercantile state) {
         return switch (state) {
             case INITIAL -> List.of("start");
-            case RECOVERING -> List.of("bootstrap", "regenerate", "synchronizationFailed");
+            case RECOVERING -> List.of("bootstrap", "regenerate");
             case BOOTSTRAPPING -> List.of("synchronizing");
             case SYNCHRONIZING -> List.of("synchd");
-            case OPERATIONAL -> List.of("combine", "rotateViewKeys", "nextView", "beginCheckpoint");
+            case OPERATIONAL -> List.of("combine", "rotateViewKeys", "beginCheckpoint");
             case CHECKPOINTING -> List.of("finishCheckpoint");
-            case REGENERATING -> List.of("combine", "regenerated", "rotateViewKeys", "nextView");
-            case AWAITING_REGENERATION -> List.of("combine", "synchronizationFailed");
+            case REGENERATING -> List.of("combine", "rotateViewKeys");
             case PROTOCOL_FAILURE -> List.of(); // Terminal state
         };
     }
@@ -276,7 +275,6 @@ public class PropertyBasedValidationTest {
             case RECOVERING -> switch (transition) {
                 case "bootstrap" -> BOOTSTRAPPING;
                 case "regenerate" -> REGENERATING;
-                case "synchronizationFailed" -> AWAITING_REGENERATION;
                 default -> source;
             };
             case BOOTSTRAPPING -> "synchronizing".equals(transition) ? SYNCHRONIZING : source;
@@ -289,12 +287,9 @@ public class PropertyBasedValidationTest {
             case CHECKPOINTING -> "finishCheckpoint".equals(transition) ? OPERATIONAL : source;
             case REGENERATING -> switch (transition) {
                 case "combine" -> REGENERATING;  // Loopback
-                case "regenerated" -> OPERATIONAL;
-                case "nextView" -> RECOVERING;
                 case "rotateViewKeys" -> OPERATIONAL;
                 default -> source;
             };
-            case AWAITING_REGENERATION -> AWAITING_REGENERATION; // Loopbacks
             case PROTOCOL_FAILURE -> PROTOCOL_FAILURE; // Terminal
         };
     }
@@ -308,7 +303,6 @@ public class PropertyBasedValidationTest {
             case OPERATIONAL -> createSnapshot(state, true, false, true, "Standard", true, true, randomHeight(), true, randomHeight(), randomInt(0, 5), randomInt(0, 3), false, false);
             case CHECKPOINTING -> createSnapshot(state, true, false, true, "Standard", true, true, randomHeight(), true, randomHeight(), randomInt(0, 5), randomInt(0, 3), false, false);
             case REGENERATING -> createSnapshot(state, true, false, true, "Standard", false, false, -1, false, -1, randomInt(0, 10), randomInt(0, 3), false, false);
-            case AWAITING_REGENERATION -> createSnapshot(state, true, false, false, null, false, false, -1, false, -1, 0, randomInt(1, 5), false, false);
             case PROTOCOL_FAILURE -> {
                 // PROTOCOL_FAILURE is terminal - can have any state, but keep it consistent for tests
                 boolean started = random.nextBoolean();

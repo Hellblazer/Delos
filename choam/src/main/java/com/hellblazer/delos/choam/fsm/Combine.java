@@ -16,12 +16,9 @@ import org.slf4j.LoggerFactory;
  * @author hal.hildebrand
  */
 public interface Combine {
-    String AWAIT_REGEN = "AWAIT_REGEN";
-    String AWAIT_SYNC  = "AWAIT_SYNC";
+    String AWAIT_SYNC = "AWAIT_SYNC";
 
     void anchor();
-
-    void awaitRegeneration();
 
     void awaitSynchronization();
 
@@ -40,36 +37,6 @@ public interface Combine {
     void rotateViewKeys();
 
     enum Mercantile implements Transitions {
-        /**
-         * Waiting for view regeneration trigger.
-         * System started but may not have full committee or view.
-         * <p>
-         * <b>Invariant:</b> System must be started.
-         * </p>
-         */
-        AWAITING_REGENERATION {
-            @Exit
-            public void cancelTimer() {
-                context().cancelTimer(Combine.AWAIT_REGEN);
-            }
-
-            @Override
-            public Transitions combine() {
-                context().combine();
-                return null;
-            }
-
-            @Override
-            public Transitions synchronizationFailed() {
-                context().awaitRegeneration();
-                return null;
-            }
-
-            @Entry
-            public void synchronizeContext() {
-                context().awaitRegeneration();
-            }
-        },
         /**
          * Genesis formation committee active.
          * Bootstrapping from anchor block to establish initial view.
@@ -204,17 +171,12 @@ public interface Combine {
             }
 
             @Override
-            public Transitions nextView() {
-                return null;
-            }
-
-            @Override
             public Transitions regenerate() {
                 return null;
             }
 
             @Override
-            public Transitions regenerated() {
+            public Transitions resume() {
                 return null;
             }
 
@@ -245,7 +207,7 @@ public interface Combine {
         },
         /**
          * System started but no committee yet.
-         * Waiting for bootstrap anchor or view regeneration trigger.
+         * Waiting for an anchor to join from, or for the genesis.
          * May have genesis if recovering from persistent state.
          * <p>
          * <b>Invariant:</b> System must be started without committee.
@@ -292,11 +254,6 @@ public interface Combine {
                 return OPERATIONAL;
             }
 
-            @Override
-            public Transitions synchronizationFailed() {
-                return AWAITING_REGENERATION;
-            }
-
             @Entry
             public void synchronizeContext() {
                 context().awaitSynchronization();
@@ -314,16 +271,6 @@ public interface Combine {
             public Transitions combine() {
                 context().combine();
                 return null;
-            }
-
-            @Override
-            public Transitions nextView() {
-                return RECOVERING;
-            }
-
-            @Override
-            public Transitions regenerated() {
-                return OPERATIONAL;
             }
 
             @Override
@@ -348,6 +295,13 @@ public interface Combine {
             @Override
             public Transitions combine() {
                 return null; // Just queue up any blocks
+            }
+
+            /** A key that has been used must not be offered again */
+            @Override
+            public Transitions rotateViewKeys() {
+                context().rotateViewKeys();
+                return null;
             }
 
             @Override
@@ -378,15 +332,7 @@ public interface Combine {
             throw fsm().invalidTransitionOn();
         }
 
-        default Transitions nextView() {
-            return null;
-        }
-
         default Transitions regenerate() {
-            throw fsm().invalidTransitionOn();
-        }
-
-        default Transitions regenerated() {
             throw fsm().invalidTransitionOn();
         }
 

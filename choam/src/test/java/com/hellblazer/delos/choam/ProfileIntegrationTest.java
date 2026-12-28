@@ -33,7 +33,6 @@ class ProfileIntegrationTest {
 
         // Production should have longer cycles
         assertThat(builder.getSynchronizationCycles()).isEqualTo(15);
-        assertThat(builder.getRegenerationCycles()).isEqualTo(30);
 
         // Production should allow more memory use
         assertThat(builder.getMinFreeMemoryRatio()).isEqualTo(0.10);
@@ -57,7 +56,6 @@ class ProfileIntegrationTest {
 
         // Test should have shorter cycles for speed
         assertThat(builder.getSynchronizationCycles()).isEqualTo(5);
-        assertThat(builder.getRegenerationCycles()).isEqualTo(10);
 
         // Test should be conservative with memory
         assertThat(builder.getMinFreeMemoryRatio()).isEqualTo(0.20);
@@ -81,7 +79,6 @@ class ProfileIntegrationTest {
 
         // Development should use default cycles
         assertThat(builder.getSynchronizationCycles()).isEqualTo(10);
-        assertThat(builder.getRegenerationCycles()).isEqualTo(20);
 
         // Development should use default memory settings
         assertThat(builder.getMinFreeMemoryRatio()).isEqualTo(0.15);
@@ -103,7 +100,6 @@ class ProfileIntegrationTest {
         // Byzantine test is a test profile, so should have test settings
         assertThat(builder.getSubmitTimeout()).isEqualTo(Duration.ofSeconds(30));
         assertThat(builder.getSynchronizationCycles()).isEqualTo(5);
-        assertThat(builder.getRegenerationCycles()).isEqualTo(10);
         assertThat(builder.getGossipDuration()).isEqualTo(Duration.ofMillis(500));
     }
 
@@ -277,8 +273,6 @@ class ProfileIntegrationTest {
         // Test should have shorter cycles
         assertThat(testBuilder.getSynchronizationCycles())
             .isLessThan(prodBuilder.getSynchronizationCycles());
-        assertThat(testBuilder.getRegenerationCycles())
-            .isLessThan(prodBuilder.getRegenerationCycles());
 
         // Test should have faster batch interval
         assertThat(testBuilder.getProducer().batchInterval())
