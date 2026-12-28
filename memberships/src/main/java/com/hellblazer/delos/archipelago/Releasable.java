@@ -13,6 +13,9 @@ public interface Releasable {
 
     void release();
 
+    /** The next one to borrow gets another connection. Those that have this one keep it until they release it */
+    void retire();
+
     ManagedChannel shutdown();
 
     ManagedChannel shutdownNow();

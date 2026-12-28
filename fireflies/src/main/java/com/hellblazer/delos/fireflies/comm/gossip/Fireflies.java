@@ -67,6 +67,10 @@ public interface Fireflies extends Link {
             }
 
             @Override
+            public void retire() {
+            }
+
+            @Override
             public void update(State state) {
             }
         };
@@ -83,6 +87,9 @@ public interface Fireflies extends Link {
     void rotated(Rotated notice);
 
     ListenableFuture<Empty> ping(Ping ping, Duration timeout);
+
+    /** Have the next link to the member use another connection */
+    void retire();
 
     void update(State state);
 }
