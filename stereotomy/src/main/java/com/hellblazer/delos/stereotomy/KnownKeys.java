@@ -560,7 +560,7 @@ public class KnownKeys implements Verifiers {
                 return false; // it does not go on from what was asked for
             }
             var refused = waiting.getEventsCount() > 0;
-            var rotated = goesOnFrom(current(identifier), answer);
+            var rotated = rotates(identifier, answer);
             waiting.addAllEvents(answer.getEventsList());
             var events = waiting.build();
             if (stranger(identifier) == null && kerl.getKeyState(identifier) == null) {
@@ -587,13 +587,28 @@ public class KnownKeys implements Verifiers {
         return false;
     }
 
-    /** Whether there is an establishment event after the one with the keys */
-    private static boolean goesOnFrom(Optional<EstablishmentSeal> keys, KERL_ events) {
-        return events.getEventsList()
-                     .stream()
-                     .map(e -> ProtobufEventFactory.from(e).event())
-                     .anyMatch(e -> e instanceof EstablishmentEvent && keys.map(
-                     k -> Long.compareUnsigned(e.getSequenceNumber().longValue(), k.sequenceNumber()) > 0).orElse(true));
+    /**
+     * Whether there is an establishment event that the log does not have. One of a delegate can take the place of a later
+     * one, so its number does not tell.
+     */
+    private boolean rotates(Identifier identifier, KERL_ events) {
+        var store = storeOf(identifier);
+        for (var e : events.getEventsList()) {
+            KeyEvent event;
+            try {
+                event = ProtobufEventFactory.from(e).event();
+            } catch (RuntimeException refused) {
+                continue; // it is left out when the others are appended
+            }
+            if (event instanceof EstablishmentEvent) {
+                var held = store.getKeyEvent(event.getCoordinates());
+                var algorithm = kerl.getDigestAlgorithm();
+                if (held == null || !held.hash(algorithm).equals(event.hash(algorithm))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override

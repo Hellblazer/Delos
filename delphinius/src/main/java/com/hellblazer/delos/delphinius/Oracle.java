@@ -536,6 +536,8 @@ public interface Oracle {
      * <p>
      * This implements the Zanzibar Watch API pattern for cache invalidation and
      * secondary index maintenance.
+     * <p>
+     * A change is told once it is committed. When several threads write, that need not be in the order of the commits.
      *
      * @param listener the callback to invoke on changes
      * @return UUID identifying the registration for later deregistration

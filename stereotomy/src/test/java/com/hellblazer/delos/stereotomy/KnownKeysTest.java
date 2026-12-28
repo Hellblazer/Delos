@@ -446,6 +446,24 @@ public class KnownKeysTest {
         assertTrue(tried.get() <= 3, "tried: " + tried);
     }
 
+    /** An event that cannot be read is left out, and the others are taken */
+    @Test
+    public void whatCannotBeReadIsLeftOut() throws Exception {
+        learn(owner);
+        owner.interact();
+        owner.id.rotate();
+        var log = owner.log();
+        var unreadable = log.getEvents(2).toBuilder();
+        unreadable.getRotationBuilder().getSpecificationBuilder().getHeaderBuilder().setIlk("nonsense");
+        var answer = KERL_.newBuilder()
+                          .addEvents(log.getEvents(1))
+                          .addEvents(unreadable)
+                          .addEvents(log.getEvents(2))
+                          .build();
+        assertTrue(known.learn(owner.identifier(), _ -> answer));
+        assertEquals(Optional.of(owner.establishment()), known.establishment(owner.identifier()));
+    }
+
     /** Whoever has the next key too is refused, whether the log is presented or learned */
     @Test
     public void theFirstLogOfAStrangerIsKept() throws Exception {
