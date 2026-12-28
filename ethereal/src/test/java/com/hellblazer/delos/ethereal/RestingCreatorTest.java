@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * A member with nothing to order makes no unit, though it has the parents for one, until it has one of the four reasons
@@ -123,5 +123,15 @@ public class RestingCreatorTest {
     public void doesNotRestUnlessItIsToldTo() {
         begin(Duration.ZERO);
         assertEquals(List.of(0, 1), levels());
+    }
+
+    /** It would be taken for zero, which is for members that do not rest */
+    @Test
+    public void aPaceOfLessThanAMillisecondIsRefused() {
+        var builder = Config.newBuilder();
+        assertThrows(IllegalArgumentException.class, () -> builder.setSlowestPace(Duration.ofNanos(1)));
+        assertThrows(IllegalArgumentException.class, () -> builder.setSlowestPace(Duration.ofSeconds(-1)));
+        assertEquals(Duration.ZERO, builder.setSlowestPace(Duration.ZERO).getSlowestPace());
+        assertEquals(Duration.ofMillis(1), builder.setSlowestPace(Duration.ofMillis(1)).getSlowestPace());
     }
 }

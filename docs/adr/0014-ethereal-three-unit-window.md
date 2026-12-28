@@ -42,7 +42,7 @@ A member which hears a peer name a later epoch asks for the next epoch with noth
 
 ### Epochs kept live
 
-A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, CHOAM sets 30, and it is to be the same for all members.
+A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, CHOAM sets 50, and it is to be the same for all members.
 
 So a member that lags by fewer epochs than that can get all it lacks from the others, and catches up. In its gossip a member names the two newest epochs and the first it has not wholly ordered (`Ethereal.isNamed`), so a message does not grow with the epochs held. It answers for any epoch it holds.
 
