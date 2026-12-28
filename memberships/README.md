@@ -70,6 +70,10 @@ which can lead to connection drains. Also, too, it relies on good behavior (rele
 and so can also be abused. Luckily, all interaction in Delos is essentially
 event-based, and so makes try{} finally {} easy to apply locally.
 
+A connection to a member that is gone stays in the cache. gRPC waits longer after each time that it cannot connect, and
+fails all calls at once until then. So the cache has it try again when it is borrowed, at most once a second, and a member
+that is back can be called again within about a second.
+
 ## Distributed Bloom Filter-Based Set Reconciliation
 
 Currently, the messaging model provides only one replication mechanism using
