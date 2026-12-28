@@ -236,6 +236,8 @@ public class HeldCheckpointTest {
         chain.userBlocks(3).viewChange();      // 7, 8, 9 and view 10
 
         makes("another");
+        chain.userBlocks(1);
+        makes("another");
 
         assertTrue(states().contains(ULong.valueOf(1)), () -> "has: " + states());
         assertEquals("restore 1", startedAgain().getFirst());
@@ -275,6 +277,18 @@ public class HeldCheckpointTest {
 
         assertEquals(block.block.getCheckpoint(), made);
         assertEquals(List.of("restore 1", "end 2"), startedAgain());
+    }
+
+    @Test
+    public void aMemberOfTheCommitteeThatIsLateStoresNoLaterState() {
+        accept("one");                         // 1
+        chain.userBlocks(3).viewChange();      // 2, 3, 4 and view 5
+        var block = accept("two", null);       // 6
+
+        checkpoints.createCheckpointAndGet(block.height(), file("a later state"));
+
+        assertEquals(Set.of(ULong.valueOf(1)), states());
+        assertNull(checkpoints.getCheckpointState(block.height()));
     }
 
     @Test
