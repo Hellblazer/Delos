@@ -1057,7 +1057,7 @@ public class ViewAgreementTest {
     @Test
     public void aMemberIsNotAccusedForRefusingReplacedKeys() {
         apart = true;
-        var view = formed(8, 0.1).getFirst();
+        var view = accuser(formed(8, 0.1));
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
@@ -1107,7 +1107,7 @@ public class ViewAgreementTest {
 
     private Refusing refusing() {
         var views = formed(8, 0.1);
-        var view = views.getFirst();
+        var view = accuser(views);
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var itself = views.stream().filter(v -> v.getNode().getId().equals(successor.getId())).findFirst().orElseThrow();
@@ -1219,7 +1219,18 @@ public class ViewAgreementTest {
     @Test
     public void theTimeWithoutAViewBeginsAnew() {
         var answers = Map.<String, java.util.function.Consumer<Refusing>>of(
-        "gossip", r -> r.answer(), "not introduced", r -> r.say(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException()),
+        "gossip", r -> r.answer(), "its own gossip", r -> {
+            try { // whether or not it is a predecessor
+                r.view.new Service().rumors(SayWhat.newBuilder()
+                                                   .setView(r.itself.currentView().toDigeste())
+                                                   .setNote(r.itself.getNode().getNote().getWrapped())
+                                                   .setRing(r.ring)
+                                                   .setGossip(r.itself.commonDigests())
+                                                   .build(), r.successor.getId());
+            } catch (StatusRuntimeException e) {
+                assertEquals(Status.Code.FAILED_PRECONDITION, e.getStatus().getCode());
+            }
+        }, "not introduced", r -> r.say(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException()),
         "note", r -> {
             do { // or it cannot be accused on the ring any more
                 r.itself.getNode().nextNote();
@@ -1244,7 +1255,7 @@ public class ViewAgreementTest {
     @Test
     public void aMemberThatIsNotProvenYetIsNotAccused() {
         apart = true;
-        var view = formed(8, 0.1).getFirst();
+        var view = accuser(formed(8, 0.1));
         var ring = accusable(view);
         var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
@@ -2967,12 +2978,19 @@ public class ViewAgreementTest {
 
     /** @return a ring that the successor of the view's node has not disabled */
     private static int accusable(View view) {
+        return accusables(view).findFirst().orElseThrow();
+    }
+
+    /** The first that can accuse its successor on some ring. By chance there can be one that cannot */
+    private static View accuser(List<View> views) {
+        return views.stream().filter(v -> accusables(v).findFirst().isPresent()).findFirst().orElseThrow();
+    }
+
+    private static java.util.stream.IntStream accusables(View view) {
         var context = view.getContext();
         return java.util.stream.IntStream.range(0, context.getRingCount())
                                          .filter(r -> !context.successor(r, view.getNode(), context::isActive)
-                                                              .isDisabled(r))
-                                         .findFirst()
-                                         .orElseThrow();
+                                                              .isDisabled(r));
     }
 
     private static void exchange(List<View> views) {
