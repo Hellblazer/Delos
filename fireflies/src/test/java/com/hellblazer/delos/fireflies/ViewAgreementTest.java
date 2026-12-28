@@ -214,6 +214,52 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(views));
     }
 
+    /** Nobody waits for a timer when the votes that have come decide */
+    @Test
+    public void votesCountInTheRoundInWhichTheyCome() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        assertEquals(4, o.size());
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        o.forEach(this::vote);
+
+        observe(o.get(0), o.get(1));
+        o.get(0).tick();
+        assertNull(confirmationOf(o.get(0), 0), "confirmed two votes");
+        observe(o.get(0), o.get(2));
+        assertNull(confirmationOf(o.get(0), 0));
+        o.get(0).tick();
+        assertNotNull(confirmationOf(o.get(0), 0).ballot());
+        assertEquals(8, o.get(0).getContext().size(), "installed by votes alone");
+
+        pass(o, o);
+        o.forEach(View::tick);
+        o.forEach(v -> assertNotNull(confirmationOf(v, 0).ballot()));
+        // Those without a vote too
+        pass(o, views);
+        views.forEach(v -> assertEquals(8, v.getContext().size()));
+        views.forEach(View::tick);
+        assertEquals(9, onlyView(views));
+    }
+
+    /** The vote that is missing may decide it, and has as long to come as before */
+    @Test
+    public void votesThatDifferWaitForTheTimer() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var view = o.getFirst();
+        observe(view, o.get(1), o.get(3));
+        for (int i = 0; i < 2 * View.MAX_UNDECIDED; i++) {
+            view.tick();
+        }
+        assertNull(confirmationOf(view, 0), "did not wait");
+        observe(view, o.get(2));
+        view.tick();
+        assertNotNull(confirmationOf(view, 0).ballot());
+    }
+
     /** One member has three equal votes and confirms them. The others have two of them and another, and wait for the third */
     @Test
     public void aMemberWaitsForAVoteThatMayDecide() {
@@ -2117,16 +2163,16 @@ public class ViewAgreementTest {
         return rounds;
     }
 
-    /** Whether an accused member answers matters to a vote. Who has none installs what the others have agreed on */
+    /**
+     * Whether an accused member answers matters to a vote. What the others have agreed on is installed at once, also by an
+     * observer that has yet to vote
+     */
     @Test
-    public void whoeverHasNoVoteDoesNotWaitForTheAccused() {
-        var votes = roundsToInstall(true, true);
-        var noObserver = roundsToInstall(false, false);
-        var knows = roundsToInstall(false, true);
-        var knowsOfNoChange = roundsToInstall(true, false);
-        assertTrue(2 * noObserver < votes, "no observer: %s with a vote: %s".formatted(noObserver, votes));
-        assertTrue(2 * knows < votes, "no observer, knows of a change: %s with a vote: %s".formatted(knows, votes));
-        assertTrue(2 * knowsOfNoChange < votes, "no change: %s with a vote: %s".formatted(knowsOfNoChange, votes));
+    public void whatIsAgreedOnDoesNotWaitForTheAccused() {
+        assertEquals(1, roundsToInstall(false, false), "no observer");
+        assertEquals(1, roundsToInstall(false, true), "no observer, knows of a change");
+        assertEquals(1, roundsToInstall(true, false), "an observer that knows of no change");
+        assertEquals(1, roundsToInstall(true, true), "an observer that has yet to vote");
     }
 
     /** An observer confirms the votes of the others. Then the accused does not answer, and it has a vote after all */

@@ -1751,6 +1751,33 @@ public class View {
 
     void tick() {
         roundTimers.tick();
+        countArrived();
+    }
+
+    /**
+     * Votes and confirmations count in the round in which they have come, if they decide something. The timer of
+     * {@link #scheduleFinalizeViewChange()} is for all else: votes that differ, and those that do not come.
+     */
+    private void countArrived() {
+        if (votes.takeArrived() && started.get() && stable(this::decides)) {
+            finalizeViewChange();
+        }
+    }
+
+    /** @return whether what is here installs a view, or is a majority of equal votes that this member has yet to confirm */
+    private boolean decides() {
+        if (!viewManagement.takesPart()) {
+            return false;
+        }
+        if (votes.hasWon()) {
+            return true;
+        }
+        final var attempt = attemptIn();
+        if (attempt < 0 || hasConfirmed(attempt)) {
+            return false;
+        }
+        final var quorum = votes.votes(attempt);
+        return quorum != null && quorum.ballot() != null;
     }
 
     /**

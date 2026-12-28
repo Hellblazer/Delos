@@ -87,4 +87,5 @@ An operator then has to stop all the members that remain, and only then start a 
 ## Consequences
 
 - A view change takes one more round of gossip among the observers, and one write to disk for each message of an observer.
+- Q equal votes, or Q confirmations of one ballot, count in the gossip round in which the last of them comes. A member looks at votes that differ, or are too few, only when its timer runs out (`finalizeViewRounds`, then once in each time to live of a message), as one that is missing may decide.
 - Votes grow with the number of observers, by a digest for each message that they name, and by the list.
