@@ -89,7 +89,10 @@ public class DynamicTest {
                                                                            .setMaxBatchCount(10_000)
                                                                            .setEthereal(Config.newBuilder()
                                                                                               .setNumberOfEpochs(3)
-                                                                                              .setEpochLength(11))
+                                                                                              .setEpochLength(11)
+                                                                                              // views end by epochs, and nothing is submitted here
+                                                                                              .setSlowestPace(
+                                                                                              Duration.ofMillis(100)))
                                                                            .build())
                                  .setCheckpointBlockDelta(checkpointBlockSize);
         template.setFoundWithoutStore(true)
