@@ -29,6 +29,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,6 +40,9 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -47,6 +51,55 @@ import static org.mockito.Mockito.when;
  * @author hal.hildebrand
  */
 public class AnchorElectionTest {
+
+    /** As with four founders in a context that tolerates four. It can never join, and the settings are the reason */
+    @Test
+    public void withTooFewFoundersForTheToleranceItSaysSo() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        List<Member> members = IntStream.range(0, 100)
+                                        .mapToObj(_ -> (Member) new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                                        .toList();
+        var context = new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, members, 3);
+        var tolerance = context.toleranceLevel();
+        assertEquals(4, tolerance);
+        var founders = members.subList(1, 5);
+        var chain = TestChain.certifiedBy(new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()), founders,
+                                          entropy);
+        chain.genesis();
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
+        when(comms.connect(any())).thenAnswer(connect -> {
+            var member = connect.getArgument(0, Member.class);
+            var link = mock(Terminal.class);
+            when(link.getMember()).thenReturn(member);
+            when(link.sync(any())).thenReturn(founders.contains(member) ? Initial.newBuilder()
+                                                                                 .setGenesis(chain.getGenesis().certifiedBlock)
+                                                                                 .build() : Initial.getDefaultInstance());
+            return link;
+        });
+        var parameters = Parameters.newBuilder()
+                                   .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
+                                   .setGossipDuration(Duration.ofMillis(5))
+                                   .build(RuntimeParameters.newBuilder()
+                                                           .setContext(context)
+                                                           .setMember((SigningMember) members.getFirst())
+                                                           .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                           .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                           .build());
+        var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        try {
+            var election = new AnchorElection(null, parameters, comms, scheduler).elect();
+            var failure = assertThrows(ExecutionException.class, () -> election.get(60, TimeUnit.SECONDS));
+            var message = failure.getCause().getMessage();
+            assertInstanceOf(Bootstrapper.Unobtainable.class, failure.getCause());
+            assertTrue(message.contains("more than " + tolerance + " have to agree"), message);
+            assertTrue(message.contains(context.getRingCount() + " rings and 100 members"), message);
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
 
     /** A member that does not answer costs a call's time. Asked one after another, several of them would cost it each */
     @Test

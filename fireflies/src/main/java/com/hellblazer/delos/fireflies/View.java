@@ -805,13 +805,21 @@ public class View {
             }
             boolean accused;
             boolean kept;
+            int rebuttals = 0;
             NoteWrapper held;
+            Set<Digest> accusers = Set.of();
             synchronized (member) {
                 held = member.getNote();
                 if (held != note && held != null && !replaces(note, held)) {
                     return false; // a later one came meanwhile
                 }
                 accused = member.isAccused();
+                if (shunned.contains(member.getId())) {
+                    member.rebuttals = 0; // it did not answer in time
+                } else if (accused) {
+                    rebuttals = member.countRebuttal();
+                    accusers = member.getAccusations().map(AccusationWrapper::getAccuser).collect(Collectors.toSet());
+                }
                 stopRebuttalTimer(member);
                 kept = isBack(note) && shunned.remove(member.getId());
                 member.setNote(note);
@@ -823,6 +831,9 @@ public class View {
             recover(member);
             if (kept) {
                 log.info("Taken back: {} view: {} on: {}", member.getId(), currentView(), node.getId());
+            }
+            if (rebuttals > 0) {
+                rebut(member, rebuttals, accusers);
             }
             if (accused) {
                 checkInvalidations(member);
@@ -844,6 +855,25 @@ public class View {
             }
             return true;
         });
+    }
+
+    /**
+     * Name a member that has to answer more often than is to be expected of a correct one. It may be faulty, or cannot be
+     * called and can still send its notes, or its accusers are faulty. Nobody here can tell, so nothing follows from it.
+     * {@link #shun(Digest)} is for a person to call.
+     *
+     * @param times - how often in a row
+     */
+    private void rebut(Participant member, int times, Set<Digest> accusers) {
+        if (metrics != null) {
+            metrics.recordRebuttal();
+        }
+        final var expected = Math.max(1, context.toleranceLevel());
+        // not each time, as it can go on for long
+        if (times > expected && (times == expected + 1 || Integer.bitCount(times) == 1)) {
+            log.warn("Accused and has answered: {} times in a row: {} now by: {} view: {} on: {}", times, member.getId(),
+                     accusers, currentView(), node.getId());
+        }
     }
 
     void bootstrap(NoteWrapper nw, Duration dur) {
@@ -3655,6 +3685,9 @@ public class View {
         protected final    Digest              id;
         protected volatile NoteWrapper         note;
         protected volatile AccusationWrapper[] validAccusations;
+        private            int                 rebuttals;     // in a row, guarded by this
+        private            int                 rebuttalRound; // of the last one, guarded by this
+        private            long                rebuttalTime;  // of the last one, guarded by this
 
         public Participant(Digest identity) {
             assert identity != null;
@@ -3845,6 +3878,24 @@ public class View {
 
         boolean isAccusedOn(int index) {
             return getAccusation(index) != null;
+        }
+
+        /**
+         * One that comes long after the one before begins a new row. Long is four times what a member has to answer, both
+         * in rounds and by the clock
+         *
+         * @return how often in a row it was accused and has answered
+         */
+        synchronized int countRebuttal() {
+            final var now = System.nanoTime();
+            final var round = currentRound();
+            if (round - rebuttalRound > 4 * context.timeToLive() * context.timeToLive()
+            && now - rebuttalTime > 4 * params.rebuttalTime().toNanos()) {
+                rebuttals = 0;
+            }
+            rebuttalRound = round;
+            rebuttalTime = now;
+            return ++rebuttals;
         }
 
         synchronized void reset() {

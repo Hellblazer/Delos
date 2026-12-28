@@ -1434,8 +1434,13 @@ public class CHOAM implements ConsensusEngine {
 
     /**
      * Ask the other members for the chain of the group, as a member that hears no block does: a quiet group makes few. This
-     * completes once all have been asked, or enough to know that the group is past its first checkpoint. Those that do not
-     * answer are not counted, see {@link ChainReports#answered()}.
+     * completes once all have been asked, or enough to know that the group is past its first checkpoint, or that it is not
+     * and a newcomer can go on from the genesis. Those that do not answer are not counted, see
+     * {@link ChainReports#answered()}.
+     * <p>
+     * Only what the founders have said a short while ago tells that a newcomer can go on from the genesis, and to ask a large
+     * group one after another takes longer than that. So they are asked at the same time: first of all if this member knows
+     * who they are, and again once the others have been asked, as the genesis names them.
      */
     public CompletableFuture<ChainReports> askForChain() {
         var others = params.context()
@@ -1447,19 +1452,49 @@ public class CHOAM implements ConsensusEngine {
             return CompletableFuture.completedFuture(reports);
         }
         var asked = new CompletableFuture<ChainReports>();
-        var request = Synchronize.newBuilder().setHeight(ULong.MAX.longValue()).build();
-        new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> {
-            var at = System.nanoTime();
-            return new Asked(link.sync(request), at);
-        }, (reply, _, _, member) -> {
-            reply.filter(a -> a.answer != null).ifPresent(a -> reports.add(member.getId(), a.answer, a.at));
-            if (reports.isSettled()) {
+        var founders = params.founding() == null ? Set.<Digest>of() : Set.copyOf(params.founding().founders());
+        Runnable again = () -> askFounders(others, reports.isAtStart() ? Set.of() : reports.founders(), reports, asked,
+                                           () -> asked.complete(reports));
+        askFounders(others, founders, reports, asked,
+                    () -> chainFrom(others).iterate(this::askHowFar, (reply, _, _, member) -> {
+                        heard(reports, reply, member);
+                        if (reports.isSettled()) {
+                            asked.complete(reports);
+                        }
+                        return !asked.isDone();
+                    }, again, params.gossipDuration()));
+        return asked;
+    }
+
+    /** Ask those of the members that are founders, all at once, and go on if that does not complete it */
+    private void askFounders(List<Member> members, Set<Digest> founders, ChainReports reports,
+                             CompletableFuture<ChainReports> asked, Runnable next) {
+        var those = members.stream().filter(m -> founders.contains(m.getId())).toList();
+        if (isFounding() || those.isEmpty()) {
+            next.run();
+            return;
+        }
+        chainFrom(those).atOnce().iterate(this::askHowFar, (reply, _, _, member) -> {
+            heard(reports, reply, member);
+            if (reports.isSettled() || reports.isAtStart()) {
                 asked.complete(reports);
             }
             return !asked.isDone();
-        }, () -> asked.complete(reports), params.gossipDuration());
-        return asked;
+        }, next, params.gossipDuration());
+    }
+
+    private Asked askHowFar(Terminal link) {
+        var at = System.nanoTime();
+        return new Asked(link.sync(Synchronize.newBuilder().setHeight(ULong.MAX.longValue()).build()), at);
+    }
+
+    private SliceIterator<Terminal> chainFrom(List<Member> members) {
+        return new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), members, comm,
+                                   scheduler);
+    }
+
+    private static void heard(ChainReports reports, Optional<Asked> reply, Member from) {
+        reply.filter(a -> a.answer != null).ifPresent(a -> reports.add(from.getId(), a.answer, a.at));
     }
 
     /**

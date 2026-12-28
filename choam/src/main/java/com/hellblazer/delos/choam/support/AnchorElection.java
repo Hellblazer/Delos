@@ -60,6 +60,8 @@ public class AnchorElection {
     private final ScheduledExecutorService                  scheduler;
     private final CompletableFuture<HashedCertifiedBlock>   elected  = new CompletableFuture<>();
     private       int                                       attempts = 0;
+    /* The most members that showed the chain in one of the attempts */
+    private       int                                       shown    = 0;
 
     /**
      * @param genesis the genesis block, if this node has it, or null
@@ -122,7 +124,10 @@ public class AnchorElection {
     private void vote() {
         if (++attempts > MAX_ATTEMPTS) {
             elected.completeExceptionally(
-            new Bootstrapper.Unobtainable("No agreement on a checkpoint after " + MAX_ATTEMPTS + " attempts"));
+            new Bootstrapper.Unobtainable(
+            "No agreement on a checkpoint after %s attempts. At most %s members showed the chain at once, and more than %s have to agree: the tolerance of a context of %s rings and %s members. The founders alone cannot let anybody in if there are no more of them than that".formatted(
+            MAX_ATTEMPTS, shown, params.context().toleranceLevel(), params.context().getRingCount(),
+            params.context().size())));
             return;
         }
         ask(link -> link.sync(LATEST_CHECKPOINT), answers -> count(answers.values()));
@@ -137,6 +142,7 @@ public class AnchorElection {
                            .filter(i -> genesis == null || genesis.hash.equals(
                            new HashedCertifiedBlock(params.digestAlgorithm(), i.getGenesis()).hash))
                            .toList();
+        shown = Math.max(shown, valid.size());
         var origin = votes.electGenesis(valid, threshold);
         var checkpoint = origin == null ? null : votes.electCheckpoint(origin, valid, threshold);
         if (origin == null || checkpoint == null && valid.stream().anyMatch(Initial::hasCheckpoint)) {

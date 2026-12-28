@@ -51,6 +51,7 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     private final DistributionSummary outboundSeed;
     private final DistributionSummary outboundUpdate;
     private final Timer outboundUpdateTimer;
+    private final Counter rebuttals;
     private final Timer seedDuration;
     private final Counter shunnedGossip;
     private final Counter viewChanges;
@@ -80,6 +81,9 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
         Gauge.builder(prefix + ".ff.view.voters.missing", missingVoters, AtomicInteger::get)
              .description("Observers that a change of the view waits for in vain")
              .register(registry);
+        rebuttals = Counter.builder(prefix + ".ff.gossip.rebuttals")
+                           .description("Number of accused members that answered in time")
+                           .register(registry);
         shunnedGossip = Counter.builder(prefix + ".ff.gossip.shunned")
                                .description("Number of shunned gossip messages")
                                .register(registry);
@@ -206,6 +210,11 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     @Override
     public void recordMissingVoters(int count) {
         missingVoters.set(count);
+    }
+
+    @Override
+    public void recordRebuttal() {
+        rebuttals.increment();
     }
 
     @Override

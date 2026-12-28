@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -403,26 +404,41 @@ public class IntroductionTest {
         }
     }
 
+    /** From elsewhere, while others of one site have taken all the places and say nothing */
     @Test
-    public void thePlacesAreLimited() throws Exception {
-        var introductions = new Introductions(a.member, a.known, CertificateValidator.NONE);
-        var networks = Introductions.MAX_AT_ONCE / Introductions.MAX_FROM_ONE_ADDRESS;
-        for (int n = 0; n <= networks; n++) {
-            for (int i = 0; i <= Introductions.MAX_FROM_ONE_ADDRESS; i++) {
-                assertEquals(n < networks && i < Introductions.MAX_FROM_ONE_ADDRESS,
-                             introductions.enter(network("10.0.0." + n)));
-            }
+    public void aNewcomerNeedNotWaitForThoseThatAreSilent() throws Exception {
+        a.rotate(MANY);
+        var introductions = new Introductions(b.member, b.known, CertificateValidator.NONE);
+        var silent = new ArrayList<Asked>();
+        for (int i = 0; i < Introductions.MAX_AT_ONCE; i++) {
+            silent.add(new Asked(introductions, "10.0.0." + i, null));
         }
-        introductions.leave(network("10.0.0.0"));
-        assertTrue(introductions.enter(network("10.0.1.0")));
-        assertFalse(introductions.enter(network("10.0.1.1")));
+        assertTrue(Utils.waitForCondition(4_000, () -> silent.stream().allMatch(s -> s.asked.get() > 0)));
 
-        assertEquals(network("2001:db8:0:1::1"), network("2001:db8:0:1:ffff::2"));
-        assertNotEquals(network("2001:db8:0:1::1"), network("2001:db8:0:2::1"));
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED,
+                     new Asked(introductions, "10.0.0.99", null).end.get(2, TimeUnit.SECONDS));
+        assertEquals(Status.Code.OK,
+                     new Asked(introductions, "10.0.1.1", a.member.kerl()).end.get(4, TimeUnit.SECONDS));
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, silent.getLast().end.get(2, TimeUnit.SECONDS));
+        assertEquals(1, silent.stream().filter(s -> s.end.isDone()).count());
     }
 
-    private static Object network(String address) throws Exception {
-        return Introductions.network(new InetSocketAddress(InetAddress.getByName(address), 1));
+    /** Their threads would go on, and there would be more of them than places */
+    @Test
+    public void thoseWhoseLogsAreAtWorkKeepTheirPlaces() throws Exception {
+        b.comparing = new CountDownLatch(1);
+        var introductions = new Introductions(b.member, b.known, CertificateValidator.NONE);
+        var working = new ArrayList<Asked>();
+        for (int i = 0; i < Introductions.MAX_AT_ONCE; i++) {
+            working.add(new Asked(introductions, "10.0.0." + i, a.member.kerl()));
+        }
+        assertTrue(Utils.waitForCondition(10_000, () -> b.compared.get() == Introductions.MAX_AT_ONCE));
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED,
+                     new Asked(introductions, "10.0.1.1", null).end.get(2, TimeUnit.SECONDS));
+        b.comparing.countDown();
+        for (var one : working) {
+            assertEquals(Status.Code.OK, one.end.get(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -533,6 +549,40 @@ public class IntroductionTest {
         var rest = new HashSet<>(codes);
         rest.remove(code);
         return rest;
+    }
+
+    /** An introduction with the certificate of the one, from an address of choice */
+    private class Asked implements StreamObserver<EventsAfter> {
+        private final KERL_                                    answer;
+        private final CompletableFuture<StreamObserver<KERL_>> answers = new CompletableFuture<>();
+        private final AtomicInteger                            asked   = new AtomicInteger();
+        private final CompletableFuture<Status.Code>           end     = new CompletableFuture<>();
+
+        private Asked(Introductions introductions, String address, KERL_ answer) throws Exception {
+            this.answer = answer;
+            Context.current()
+                   .withValues(Introductions.CALLER, a.certificate.get().getX509Certificate(), Introductions.ADDRESS,
+                               (SocketAddress) new InetSocketAddress(InetAddress.getByName(address), 1))
+                   .run(() -> answers.complete(introductions.introduce(this)));
+        }
+
+        @Override
+        public void onNext(EventsAfter ask) {
+            asked.incrementAndGet();
+            if (answer != null) {
+                answers.thenAccept(s -> s.onNext(ask.hasAfter() ? KERL_.getDefaultInstance() : answer));
+            }
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            end.complete(Status.fromThrowable(t).getCode());
+        }
+
+        @Override
+        public void onCompleted() {
+            end.complete(Status.Code.OK);
+        }
     }
 
     private class Node {

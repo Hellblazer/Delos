@@ -114,14 +114,19 @@ public class ChainReports {
         if (genesis == null) {
             return false;
         }
-        var founders = genesis.block.getGenesis()
-                                    .getInitialView()
-                                    .getJoinsList()
-                                    .stream()
-                                    .map(j -> Digest.from(j.getMember().getVm().getId()))
-                                    .collect(Collectors.toSet());
+        var founders = founders();
         return founders.stream().filter(this::isNowAtStart).count() >= Committee.quorumOf(founders.size())
         && founders.stream().filter(pastFirst::contains).count() <= Committee.toleranceOf(founders.size());
+    }
+
+    /** The founders that the genesis names, or none if the answers do not show that there is one */
+    public synchronized Set<Digest> founders() {
+        return genesis == null ? Set.of() : genesis.block.getGenesis()
+                                                         .getInitialView()
+                                                         .getJoinsList()
+                                                         .stream()
+                                                         .map(j -> Digest.from(j.getMember().getVm().getId()))
+                                                         .collect(Collectors.toSet());
     }
 
     private boolean isNowAtStart(Digest founder) {
