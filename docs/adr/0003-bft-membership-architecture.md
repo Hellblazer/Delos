@@ -55,10 +55,11 @@ This ADR documents the architecture of the Fireflies module, which provides a st
 4. **Failure Detection & Liveness**
    - Integrated with gossip (no separate ping protocol)
    - Member considered live if gossip succeeds
+   - A refused connection leads to an accusation at once. A call that is not answered in time (`callTimeout`, 5 s by default) is tried once more on a new connection, and leads to one if that is not answered either
    - Accusation mechanism: Members accuse monitored members of failure
    - Rebuttal protocol: Failed members can prove liveness
    - Shunning: Failed members excluded, must rejoin
-   - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/PhiAccrualFailureDetector.java`
+   - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`
 
 5. **Gossip Protocol**
    - Ring structure: Members arranged in BFT-ordered ring
@@ -97,7 +98,7 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 - **Simplicity**: No separate monitoring protocol needed
 - **Accuracy**: Liveness defined functionally (can gossip successfully)
 - **Efficiency**: Amortizes monitoring cost across gossip
-- **GRPC benefit**: GRPC already provides ping-based liveness detection
+- **No help from GRPC**: its keepalive pings are off by default, and Delos does not switch them on. The deadline of each call is what finds a silent member
 
 **Security Properties Guaranteed**
 
@@ -126,7 +127,7 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 
 4. **Practical BFT Tuning**
    - Parameters configurable (fByz, viewSize, gossip fanout)
-   - Phi-accrual failure detector for adaptive liveness
+   - Fixed times for failure detection (`callTimeout`, `rebuttalTime`). They do not adapt to the network
    - Exponential backoff for failed contacts
 
 **Integration Points**
@@ -145,7 +146,7 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 | Byzantine Tolerance | f < n/3 nodes |
 | View Stability | All honest members converge within ~1 round |
 | Join Latency | ~2 gossip rounds + membership discovery |
-| Failure Detection | Adaptive via Phi-accrual (typically 5-30 seconds) |
+| Failure Detection | Accused at once if the connection is refused, else after two calls without an answer (5 s each by default). Then it has the time to rebut (5 s and a number of rounds by default) |
 | Gossip Overhead | Bounded per member (fanout × round) |
 | View Identity Change | Only on membership change (deterministic) |
 | Recovery from Partition | Self-stabilizing, rejoins on network heal |
