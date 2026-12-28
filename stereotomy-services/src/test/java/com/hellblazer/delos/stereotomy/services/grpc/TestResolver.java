@@ -8,6 +8,7 @@
 package com.hellblazer.delos.stereotomy.services.grpc;
 
 import com.hellblazer.delos.stereotomy.event.proto.Binding;
+import com.hellblazer.delos.stereotomy.event.proto.Bound;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -68,11 +69,13 @@ public class TestResolver {
         serverRouter.start();
         clientRouter.start();
 
+        var known = clientMember.getIdentifier().getIdentifier().toIdent();
+        var binding = Binding.newBuilder().setValue(Bound.newBuilder().setHost("localhost")).build();
         ProtoResolver protoService = new ProtoResolver() {
 
             @Override
             public Optional<Binding> lookup(Ident prefix) {
-                return Optional.of(Binding.getDefaultInstance());
+                return prefix.equals(known) ? Optional.of(binding) : Optional.empty();
             }
         };
 
@@ -84,6 +87,7 @@ public class TestResolver {
 
         var client = clientComms.connect(serverMember);
 
-        assertEquals(Binding.getDefaultInstance(), client.lookup(Ident.getDefaultInstance()).get());
+        assertEquals(Optional.of(binding), client.lookup(known));
+        assertEquals(Optional.empty(), client.lookup(Ident.getDefaultInstance()));
     }
 }
