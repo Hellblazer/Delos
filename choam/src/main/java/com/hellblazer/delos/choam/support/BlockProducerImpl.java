@@ -18,7 +18,8 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
 
@@ -38,7 +39,7 @@ public class BlockProducerImpl implements BlockProducer {
     private final com.hellblazer.delos.choam.membership.MembershipProvider combine;
     private final Combine.Transitions                            transitions;
     private final Logger                                         log;
-    private final Supplier<Block>                                checkpointSupplier;
+    private final Function<BooleanSupplier, Block>               checkpoints;
     private final BlockStore                                     store;
 
     /**
@@ -50,21 +51,21 @@ public class BlockProducerImpl implements BlockProducer {
      * @param combine             membership provider for block publication via gossip
      * @param transitions         FSM transitions for error handling
      * @param log                 logger instance
-     * @param checkpointSupplier  supplier for checkpoint blocks (delegates to CHOAM.checkpoint())
+     * @param checkpoints         makes the checkpoint blocks, see {@link BlockProducer#checkpoint(BooleanSupplier)}
      * @param store               the blocks of this member's chain
      */
     public BlockProducerImpl(Parameters params, BlockChainStateHolder blockChainState,
                              CheckpointManager checkpointManager,
                              com.hellblazer.delos.choam.membership.MembershipProvider combine,
-                             Combine.Transitions transitions, Logger log, Supplier<Block> checkpointSupplier,
-                             BlockStore store) {
+                             Combine.Transitions transitions, Logger log,
+                             Function<BooleanSupplier, Block> checkpoints, BlockStore store) {
         this.params = params;
         this.blockChainState = blockChainState;
         this.checkpointManager = checkpointManager;
         this.combine = combine;
         this.transitions = transitions;
         this.log = log;
-        this.checkpointSupplier = checkpointSupplier;
+        this.checkpoints = checkpoints;
         this.store = store;
     }
 
@@ -74,8 +75,8 @@ public class BlockProducerImpl implements BlockProducer {
     }
 
     @Override
-    public Block checkpoint() {
-        return checkpointSupplier.get();
+    public Block checkpoint(BooleanSupplier wanted) {
+        return checkpoints.apply(wanted);
     }
 
     @Override

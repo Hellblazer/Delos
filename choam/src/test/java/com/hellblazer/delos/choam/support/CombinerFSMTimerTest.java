@@ -84,23 +84,6 @@ public class CombinerFSMTimerTest {
     }
 
     @Test
-    public void regenerationTimerFiresWhileAwaitingRegeneration() {
-        transitions.synchronizationFailed(); // AWAITING_REGENERATION, which schedules the regeneration timer
-        tickPastTheDeadline();
-
-        verify(choam).cancelSynchronization();
-    }
-
-    @Test
-    public void leavingAwaitingRegenerationCancelsTheRegenerationTimer() {
-        transitions.synchronizationFailed();
-        transitions.fail();
-        tickPastTheDeadline();
-
-        verify(choam, never()).cancelSynchronization();
-    }
-
-    @Test
     public void memberWithAStoredChainTakesNoGenesis() {
         when(choam.storedChain().exists()).thenReturn(true);
         tickPastTheDeadline();
@@ -125,7 +108,6 @@ public class CombinerFSMTimerTest {
     private Parameters params() {
         return Parameters.newBuilder()
                          .setSynchronizationCycles(ROUNDS)
-                         .setRegenerationCycles(ROUNDS)
                          .setGenesisViewId(DigestAlgorithm.DEFAULT.getLast())
                          .build(RuntimeParameters.newBuilder()
                                                  .setContext(new StaticContext<Member>(

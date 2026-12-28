@@ -17,7 +17,7 @@ import java.time.Duration;
 public record Parameters(int joinRetries, int minimumBiffCardinality, int viewChangeRounds,
                          int finalizeViewRounds, double fpr, int maximumTxfr, Duration retryDelay, int maxPending,
                          Duration seedingTimeout, int validationRetries, int crowns, Duration populateDuration,
-                         int maxReseedDepth, Duration callTimeout, Duration rebuttalTime) {
+                         int maxReseedDepth, Duration callTimeout, Duration rebuttalTime, Duration quietTime) {
 
     public static Builder newBuilder() {
         return new Builder();
@@ -32,9 +32,15 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
         /**
          * The least time that a member has to answer an accusation. It has its rounds as well, but these follow the
          * faster half of the members, and in a small view they are over soon. A member that is dead is kept for longer
-         * too. A member whose calls take nearly half of this may still be too late with its answer
+         * too. A member whose calls take nearly half of this may still be too late with its answer. A process that starts
+         * again keeps its place only if it is back within this and the {@link #quietTime} after it
          */
         private Duration rebuttalTime           = Duration.ofSeconds(5);
+        /**
+         * The least time without another shunning before a vote on the next view. It has rounds as well. A vote leaves out
+         * only who was given up on at least this long before
+         */
+        private Duration quietTime              = Duration.ofSeconds(2);
         /**
          * Number of crowns for the view's hexbloom
          */
@@ -93,7 +99,7 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
             return new Parameters(joinRetries, minimumBiffCardinality, viewChangeRounds,
                                   finalizeViewRounds, fpr, maximumTxfr, retryDelay, maxPending, seedingTimout,
                                   validationRetries, crowns, populateDuration, maxReseedDepth, callTimeout,
-                                  rebuttalTime);
+                                  rebuttalTime, quietTime);
         }
 
         public Duration getCallTimeout() {
@@ -117,6 +123,18 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
                 throw new IllegalArgumentException("Not a time to answer in: " + rebuttalTime);
             }
             this.rebuttalTime = rebuttalTime;
+            return this;
+        }
+
+        public Duration getQuietTime() {
+            return quietTime;
+        }
+
+        public Builder setQuietTime(Duration quietTime) {
+            if (quietTime.isNegative()) {
+                throw new IllegalArgumentException("Not a time to be quiet for: " + quietTime);
+            }
+            this.quietTime = quietTime;
             return this;
         }
 

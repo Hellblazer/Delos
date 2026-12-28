@@ -63,7 +63,7 @@ A view change needs Q of the N observers. If more than N - Q of them are gone, s
 | 7 | 5 | 3 |
 | 10 | 7 | 4 |
 
-They have to be back before the others have voted for a view without them: whoever has cast that vote refuses them in this view, and too few are left to install the next one. That vote comes once a member has not answered for the time it has to rebut. A member whose view was stopped while its process goes on is as good as gone here, and has that time twice: before it is accused, and to rebut.
+They have to be back before the others have voted for a view without them: whoever has cast that vote refuses them in this view, and too few are left to install the next one. That vote comes once a member has not answered for the time it has to rebut, and `quietTime` after it. A member whose view was stopped while its process goes on is as good as gone here, and has that time twice: before it is accused, and to rebut.
 
 So does a group that has shrunk to fewer than Q members.
 
@@ -87,5 +87,6 @@ An operator then has to stop all the members that remain, and only then start a 
 ## Consequences
 
 - A view change takes one more round of gossip among the observers, and one write to disk for each message of an observer.
+- An observer's own vote leaves out only who was given up on at least 40 rounds and `quietTime` before, or who was shunned for what it did. The end of all waiting can come a moment after a live member was given up on, and its answer would come too late. A ballot that follows from the votes of the others is taken as it is. A member that the next view keeps though some have shunned it is told of that view by them too, and has the time to answer and `quietTime` from then on.
 - Q equal votes, or Q confirmations of one ballot, count in the gossip round in which the last of them comes. A member looks at votes that differ, or are too few, only when its timer runs out (`finalizeViewRounds`, then once in each time to live of a message), as one that is missing may decide.
 - Votes grow with the number of observers, by a digest for each message that they name, and by the list.

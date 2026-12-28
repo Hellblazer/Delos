@@ -211,10 +211,12 @@ public class SilentMemberTest {
         assertEquals(before, told.get(60, TimeUnit.SECONDS));
     }
 
+    /** They have all given up on it, and it is back within the quiet time that follows. It keeps its place */
     @Test
     public void theOthersAgreeOnAMemberThatStallsWithSlowGossip() throws Exception {
+        parameters.setQuietTime(Duration.ofSeconds(15));
         start(12, Duration.ofMillis(100));
-        stallTheLast(Duration.ofSeconds(20));
+        stallTheLast(Duration.ofSeconds(20)); // a call to it and the time to answer take ten, two calls fifteen
         var stalled = members.getLast().getId();
         awaitOnlyTheLastShunned(Duration.ofSeconds(60),
                                 () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));

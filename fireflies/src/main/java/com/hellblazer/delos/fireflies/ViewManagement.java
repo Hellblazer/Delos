@@ -55,9 +55,9 @@ import java.util.stream.Stream;
  */
 public class ViewManagement {
     /** Rounds without another join before a vote, so that the observers know of the same */
-    private static final int    JOIN_QUIESCENCE_ROUNDS = 100;
+    private static final int    JOIN_QUIESCENCE_ROUNDS = 20;
     /** The same for shunning, as accusations take longer to get to all, and many members may fail at once */
-    private static final int    SHUN_QUIESCENCE_ROUNDS = 200;
+    static final         int    SHUN_QUIESCENCE_ROUNDS = 40;
     /** For so long another run of the same observer is no reason for a view change, or a faulty one could go on for ever */
     static final         int    LISTED_ANEW_ROUNDS     = 1000;
     private static final Logger log = LoggerFactory.getLogger(ViewManagement.class);
@@ -92,9 +92,9 @@ public class ViewManagement {
     /**
      * @param nanos    - the time that the vote first waited
      * @param round    - and the round
-     * @param answered - the round in which the accused had enough of both to answer. Null before that
+     * @param answered - when the accused had enough of both to answer. Null before that
      */
-    private record Wait(long nanos, long round, Long answered) {
+    private record Wait(long nanos, long round, Wait answered) {
     }
 
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
@@ -141,6 +141,7 @@ public class ViewManagement {
      * rates, so nodes need time to converge on the same shunned set before ballot creation.
      */
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
+    private volatile long                                          lastShunnedAt;
     /** The observers that were listed with another run, and the round of that */
     final            Map<Digest, Integer>                          listedAnew       = new ConcurrentHashMap<>();
     /** When the next vote first waited, see {@link #roundsToWait()}. Null if it has not */
@@ -324,7 +325,7 @@ public class ViewManagement {
 
     /** @return whether this member would vote for a change. Else it has no vote of its own, and confirms those of the others */
     boolean knowsOfChange() {
-        return nextBallot.get() != null || !joins.isEmpty() || view.streamShunned().findAny().isPresent()
+        return nextBallot.get() != null || !joins.isEmpty() || view.streamLeaving().findAny().isPresent()
         || listsAnew();
     }
 
@@ -438,23 +439,26 @@ public class ViewManagement {
         });
     }
 
+    private void shunnedNow() {
+        lastShunnedAt = System.nanoTime();
+        lastShunnedRound.set(view.currentRound());
+    }
+
     void gc(Participant member) {
         assert member != null;
         view.stable(() -> {
             // Track when ANY member is shunned for quiescence detection
             // This must happen unconditionally, not just for observers
-            lastShunnedRound.set(view.currentRound());
+            shunnedNow();
 
             final var lost = observers.contains(member.id);
-            view.hasten(30);
+            view.hasten(delayOf(SHUN_QUIESCENCE_ROUNDS));
             if (lost) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                // Schedule view change with stabilization window to allow leave/shun propagation
-                // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
-                // before ballot creation, preventing ballot divergence on leaves
+                // The time for the others to hear of it and shun it too, so that the ballots do not differ
                 // Only schedule if not already scheduled/ongoing - allows concurrent leaves to share same window
                 if (!view.isViewChangeScheduledOrOngoing()) {
-                    view.scheduleViewChange(30);
+                    view.scheduleViewChange(delayOf(SHUN_QUIESCENCE_ROUNDS));
                 }
             }
         });
@@ -474,12 +478,15 @@ public class ViewManagement {
 
     /** @return twice what an accused member has to answer, as the timer counts it */
     private long roundsForAnswers() {
-        return 2L * context.timeToLive() * context.timeToLive();
+        return 2L * view.roundsToAnswer();
     }
 
-    /** @return the rounds that a vote is put off at most. It also takes twice the {@link Parameters#rebuttalTime()} */
+    /**
+     * @return the rounds that a vote is put off at most. It also takes twice the {@link Parameters#rebuttalTime()}, and
+     * twice the {@link Parameters#quietTime()}. The last part is for one that was given up on just before the end
+     */
     long mostRoundsToWait() {
-        return roundsForAnswers() + JOIN_QUIESCENCE_ROUNDS + SHUN_QUIESCENCE_ROUNDS;
+        return roundsForAnswers() + JOIN_QUIESCENCE_ROUNDS + 2 * SHUN_QUIESCENCE_ROUNDS;
     }
 
     /** The delay to schedule for a number of rounds as {@link View#currentRound()} counts them: a timer's are longer */
@@ -504,7 +511,7 @@ public class ViewManagement {
             }
 
             // Only a vote of its own has to wait, not what this member does about the votes of the others
-            final var rounds = mayVote() && knowsOfChange() ? roundsToWait() : 0;
+            final var rounds = mayVote() && (knowsOfChange() || view.streamShunned().findAny().isPresent()) ? roundsToWait() : 0;
             if (rounds > 0) {
                 view.scheduleViewChange(delayOf(rounds));
                 return;
@@ -513,7 +520,7 @@ public class ViewManagement {
             view.scheduleFinalizeViewChange();
             if (!mayVote()) {
                 log.debug("Initiating (non observer) view change: {} joins: {} leaves: {} on: {}", currentView(),
-                          joins.size(), view.streamShunned().count(), node.getId());
+                          joins.size(), view.streamLeaving().count(), node.getId());
                 return;
             }
             if (!knowsOfChange()) {
@@ -529,9 +536,9 @@ public class ViewManagement {
             // What one has confirmed may be installed already
             final var again = after != null && after.ballot() != null ? after.ballot() : nextBallot.get();
             log.debug("Initiating (observer) view change vote: {} joins: {} leaves: {} observers: {} on: {}",
-                      currentView(), joins.size(), view.streamShunned().count(), observersList(), node.getId());
+                      currentView(), joins.size(), view.streamLeaving().count(), observersList(), node.getId());
             // Sorted, as those of the ballot that is counted are
-            final var ballot = again != null ? again : ballot(view.streamShunned().sorted().toList(),
+            final var ballot = again != null ? again : ballot(view.streamLeaving().sorted().toList(),
                                                               joins.keySet().stream().sorted().toList());
             final var builder = ViewChange.newBuilder()
                                           .setObserver(node.getId().toDigeste())
@@ -573,10 +580,18 @@ public class ViewManagement {
      * @return the rounds until this is to be asked again, or 0 if the vote does not wait
      */
     private long roundsToWait() {
+        final var wait = roundsToSettle();
+        // Then the vote is on what there is. Not on a view without a change, nor without one that may be just coming back
+        return wait > 0 || knowsOfChange() ? wait : view.roundsUntilLeaving();
+    }
+
+    private long roundsToSettle() {
         final long round = view.currentRound();
+        final var now = System.nanoTime();
         final var joined = joins.isEmpty() ? 0 : lastJoinRound.get() + JOIN_QUIESCENCE_ROUNDS - round;
-        final var shunned = view.streamShunned().findAny().isEmpty() ? 0 : lastShunnedRound.get()
-        + SHUN_QUIESCENCE_ROUNDS - round;
+        final var shunned = view.streamShunned().findAny().isEmpty() ? 0
+                            : Math.max(lastShunnedRound.get() + SHUN_QUIESCENCE_ROUNDS - round,
+                                       now - lastShunnedAt < params.quietTime().toNanos() ? 1 : 0);
         final var quiet = Math.max(joined, shunned);
         final var rebuttals = view.hasPendingRebuttals();
         if (!rebuttals && quiet <= 0) {
@@ -587,15 +602,17 @@ public class ViewManagement {
         final var nanos = 2 * params.rebuttalTime().toNanos();
         var since = waiting.get();
         if (since == null) {
-            since = new Wait(System.nanoTime(), round, null);
+            since = new Wait(now, round, null);
         }
-        if (since.answered == null && round - since.round >= rounds && System.nanoTime() - since.nanos >= nanos) {
-            since = new Wait(since.nanos, since.round, round);
+        if (since.answered == null && round - since.round >= rounds && now - since.nanos >= nanos) {
+            since = new Wait(since.nanos, since.round, new Wait(now, round, null));
         }
         waiting.set(since);
         // Then as much as both the last join and the last shunning may take
         final var left = since.answered == null ? Math.max(1, since.round + rounds - round)
-                                                : since.answered + JOIN_QUIESCENCE_ROUNDS + SHUN_QUIESCENCE_ROUNDS - round;
+                                                : Math.max(since.answered.round + JOIN_QUIESCENCE_ROUNDS
+                                                           + SHUN_QUIESCENCE_ROUNDS - round,
+                                                           now - since.answered.nanos < params.quietTime().toNanos() ? 1 : 0);
         final var wait = rebuttals && since.answered == null ? 1 : Math.clamp(quiet, 0, Math.max(0, left));
         log.debug("The vote waits: {} for rebuttals: {} joins: {} shunned: {} at most: {} view: {} on: {}", wait,
                   rebuttals, joined, shunned, left, currentView(), node.getId());
@@ -728,7 +745,8 @@ public class ViewManagement {
         silent = !knows();
         attempt.set(0);
         if (view.streamShunned().findAny().isPresent()) {
-            lastShunnedRound.set(view.currentRound()); // this view keeps them, and their notes for it take a while
+            shunnedNow(); // this view keeps them, and their notes for it take a while
+            view.keepShunned();
         }
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
@@ -1008,10 +1026,7 @@ public class ViewManagement {
 
             // Stabilization window for join synchronization:
             // - Need enough time for gossip to propagate ALL concurrent joins across observers
-            // - 100 rounds at 5ms gossipDuration = 500ms minimum for join propagation
             // - Multiple gossip exchanges ensure Bloom filter reconciliation of joins map
-            // - Must match JOIN_QUIESCENCE_ROUNDS in roundsToWait()
-            final int JOIN_STABILIZATION_ROUNDS = 100;
 
             var enjoining = new SliceIterator<>("Enjoining[%s:%s]".formatted(currentView(), from), node,
                                                 observerMembers, view.comm, scheduler, majority);
@@ -1021,7 +1036,7 @@ public class ViewManagement {
                 () -> {
                     log.info("ViewManagement.join() majority acknowledgment received for: {} on: {}", from, node.getId());
                     if (!view.isViewChangeScheduledOrOngoing()) {
-                        view.scheduleViewChange(delayOf(JOIN_STABILIZATION_ROUNDS));
+                        view.scheduleViewChange(delayOf(JOIN_QUIESCENCE_ROUNDS));
                     }
                 },
                 t -> {
@@ -1041,7 +1056,7 @@ public class ViewManagement {
                     // failedMajority: Still schedule view change with same stabilization window
                     log.warn("ViewManagement.join() failed to get majority acknowledgment for: {} on: {}", from, node.getId());
                     if (!view.isViewChangeScheduledOrOngoing()) {
-                        view.scheduleViewChange(delayOf(JOIN_STABILIZATION_ROUNDS));
+                        view.scheduleViewChange(delayOf(JOIN_QUIESCENCE_ROUNDS));
                     }
                 }
             );

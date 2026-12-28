@@ -130,18 +130,8 @@ public class ValidatingCombineTransitions implements Combine.Transitions {
     }
 
     @Override
-    public Combine.Transitions nextView() {
-        return validateTransition("nextView", delegate::nextView);
-    }
-
-    @Override
     public Combine.Transitions regenerate() {
         return validateTransition("regenerate", delegate::regenerate);
-    }
-
-    @Override
-    public Combine.Transitions regenerated() {
-        return validateTransition("regenerated", delegate::regenerated);
     }
 
     @Override
