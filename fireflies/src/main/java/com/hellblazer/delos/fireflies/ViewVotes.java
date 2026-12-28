@@ -51,6 +51,8 @@ final class ViewVotes {
     private final Map<Place, Map<Digest, Digest>> refused   = new HashMap<>();
     /** The attempts with confirmations that count, and that were not looked at since */
     private final NavigableSet<Integer>           uncounted = new TreeSet<>();
+    /** Whether anything has come that was not looked at since */
+    private boolean                               arrived;
 
     /**
      * @param majority - how many observers have to say the same
@@ -144,6 +146,7 @@ final class ViewVotes {
             return;
         }
         byName.put(said.name, said);
+        arrived = true;
         places.computeIfAbsent(said.place(), _ -> new ArrayList<>()).add(said);
         wanted.remove(said.name);
         for (var name : said.names) {
@@ -192,6 +195,7 @@ final class ViewVotes {
         wanted.clear();
         refused.clear();
         uncounted.clear();
+        arrived = false;
     }
 
     synchronized boolean isEmpty() {
@@ -246,6 +250,18 @@ final class ViewVotes {
             it.remove();
         }
         return null;
+    }
+
+    /** @return whether {@link #won()} would find something. Nothing is counted by this */
+    synchronized boolean hasWon() {
+        return uncounted.stream().anyMatch(attempt -> unanimous(levelOf(attempt, true)) != null);
+    }
+
+    /** @return whether anything has come since this was asked last */
+    synchronized boolean takeArrived() {
+        final var had = arrived;
+        arrived = false;
+        return had;
     }
 
     /** @return a majority of the level that says the same ballot, or null if there is none */
