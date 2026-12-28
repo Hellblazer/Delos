@@ -2729,10 +2729,15 @@ public class View {
      * in before its call was handled here, and then it has nothing more to say by itself. It counts from the first call, or one
      * that asks again and again would hold up the vote. In the second half of that time there is no answer any more: the
      * others have to hear of the member before it is over.
+     * <p>
+     * One that has only just come in with this view, and asks again for the one before, has no such time unless it is
+     * accused or given up on: joiners ask again soon, and one that stalls then would be dropped sooner than any other
+     * member. If it does not hear the answer either, it asks for this view later on.
      *
+     * @param letIn - whether the member came in with this view and asks for the one before
      * @return whether it can go on as a member of this view
      */
-    boolean takesBack(NoteWrapper note) {
+    boolean takesBack(NoteWrapper note, boolean letIn) {
         final var id = note.getId();
         final var member = context.getMember(id);
         if (banned.contains(id)) {
@@ -2756,6 +2761,10 @@ public class View {
                                 : hasPassed(2, asking.since, asking.round)) {
                     return false;
                 }
+            }
+            if (asking == null && letIn && !shunned.contains(id) && !member.isAccused()) {
+                takeBack(member, note);
+                return true;
             }
             if (asking == null || asking.late) {
                 asking = new Rejoin(currentView(), currentRound());

@@ -1236,7 +1236,7 @@ public class ViewAgreementTest {
                 r.itself.getNode().nextNote();
             } while (!r.itself.getNode().getNote().getMask().get(r.ring));
             assertTrue(r.view.addToView(r.itself.getNode().getNote()));
-        }, "taken back", r -> assertTrue(r.view.takesBack(r.successor.getNote())));
+        }, "taken back", r -> assertTrue(r.view.takesBack(r.successor.getNote(), false)));
         answers.forEach((what, answer) -> {
             var r = refusing();
             r.say(NO_VIEW);
@@ -1335,6 +1335,35 @@ public class ViewAgreementTest {
             return;
         }
         fail("no observer was replaced");
+    }
+
+    /** Joiners ask again soon. If that began the time to come back, one that stalls then would be dropped too soon */
+    @Test
+    public void aMemberThatWasJustLetInAndAsksAgainIsNotGivenUpOn() throws Exception {
+        rebuttalTime = Duration.ofMillis(500);
+        var views = formed(8, 0.1);
+        var before = observers(views);
+        var joiner = member();
+        var id = joiner.getId();
+        var join = joinOf(joiner, views.getFirst());
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(before, views);
+        finish(views, views);
+        var observer = observers(views).getFirst();
+
+        assertNotNull(ask(observer, join, id).gateway);
+        Thread.sleep(600);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(), observer.getShunnedMembers());
+
+        // Now it asks for the view that it is in, and has to come
+        assertNotNull(ask(observer, joinOf(joiner, observer), id).gateway);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(), observer.getShunnedMembers());
+        Thread.sleep(600);
+        ticks(observer, 1_000);
+        assertEquals(Set.of(id), observer.getShunnedMembers());
     }
 
     /** Its answer for the present view would count as that of an observer, which knows what it has voted for */

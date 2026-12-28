@@ -921,7 +921,7 @@ public class ViewManagement {
                     Status.FAILED_PRECONDITION.withDescription("Does not know what it has voted for")));
                     return;
                 }
-                if (member && !view.takesBack(note)) {
+                if (member && !view.takesBack(note, hasLetIn(from, joinView))) {
                     // Not one of the joins: a ballot would let it in and leave it out. The next view refuses the call, and
                     // then the member asks to join that one
                     log.info("ViewManagement.join() IS TO LEAVE - waits for the next view from: {} on: {}", from,
