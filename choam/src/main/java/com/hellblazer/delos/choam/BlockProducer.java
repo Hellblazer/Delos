@@ -8,6 +8,7 @@ package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.choam.proto.Assemble;
 import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Executions;
 import com.hellblazer.delos.choam.proto.Join;
@@ -15,6 +16,7 @@ import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import org.joou.ULong;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,6 +27,9 @@ import java.util.Map;
  * @author hal.hildebrand
  */
 public interface BlockProducer {
+    /** @return the signatures of the block if this member's chain has it, else none */
+    List<Certification> certificationsOf(ULong height, Digest hash);
+
     Block checkpoint();
 
     void onFailure();

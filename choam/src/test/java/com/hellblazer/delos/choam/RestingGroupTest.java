@@ -39,6 +39,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +51,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -188,14 +190,28 @@ public class RestingGroupTest {
         logger.addAppender(counter);
         try {
             start(4);
-            var from = List.copyOf(choams.values());
             var slowest = 0L;
-            var submitted = 0;
-            // several, and on a slow machine, where they are rare, at least one
-            for (; refused.get() == 0 || submitted < 400 && refused.get() < REFUSED; submitted++) {
-                var began = System.nanoTime();
-                submit(from.get(submitted % from.size()).getSession(), submitted);
-                slowest = Math.max(slowest, (System.nanoTime() - began) / 1_000_000);
+            // The gap in which a member refuses is short. One client alone would submit right after a block each time and
+            // might never meet it, so all submit at once, each at times of its own
+            try (var clients = Executors.newVirtualThreadPerTaskExecutor()) {
+                var waits = new ArrayList<Future<Long>>();
+                for (var choam : choams.values()) {
+                    var client = waits.size();
+                    waits.add(clients.submit(() -> {
+                        var longest = 0L;
+                        // several, and on a slow machine, where they are rare, at least one
+                        for (int i = 0; refused.get() == 0 || i < 100 && refused.get() < REFUSED; i++) {
+                            Thread.sleep((i * 7L + client * 5L) % 23);
+                            var began = System.nanoTime();
+                            submit(choam.getSession(), client * 1_000_000 + i);
+                            longest = Math.max(longest, (System.nanoTime() - began) / 1_000_000);
+                        }
+                        return longest;
+                    }));
+                }
+                for (var wait : waits) {
+                    slowest = Math.max(slowest, wait.get());
+                }
             }
             assertTrue(slowest < 20_000, "waited for the slowest pace, ms: " + slowest);
         } finally {

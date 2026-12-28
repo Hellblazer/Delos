@@ -18,6 +18,7 @@ import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -40,6 +41,7 @@ public class BlockProducerImpl implements BlockProducer {
     private final Combine.Transitions                            transitions;
     private final Logger                                         log;
     private final Supplier<Block>                                checkpointSupplier;
+    private final BlockStore                                     store;
 
     /**
      * Constructs a BlockProducerImpl with required dependencies.
@@ -51,11 +53,13 @@ public class BlockProducerImpl implements BlockProducer {
      * @param transitions         FSM transitions for error handling
      * @param log                 logger instance
      * @param checkpointSupplier  supplier for checkpoint blocks (delegates to CHOAM.checkpoint())
+     * @param store               the blocks of this member's chain
      */
     public BlockProducerImpl(Parameters params, BlockChainStateHolder blockChainState,
                              CheckpointManager checkpointManager,
                              com.hellblazer.delos.choam.membership.MembershipProvider combine,
-                             Combine.Transitions transitions, Logger log, Supplier<Block> checkpointSupplier) {
+                             Combine.Transitions transitions, Logger log, Supplier<Block> checkpointSupplier,
+                             BlockStore store) {
         this.params = params;
         this.blockChainState = blockChainState;
         this.checkpointManager = checkpointManager;
@@ -63,6 +67,16 @@ public class BlockProducerImpl implements BlockProducer {
         this.transitions = transitions;
         this.log = log;
         this.checkpointSupplier = checkpointSupplier;
+        this.store = store;
+    }
+
+    @Override
+    public List<Certification> certificationsOf(ULong height, Digest hash) {
+        if (!hash.equals(store.hash(height))) {
+            return List.of();
+        }
+        final var certifications = store.certifications(height);
+        return certifications == null ? List.of() : certifications;
     }
 
     @Override

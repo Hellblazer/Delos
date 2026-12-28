@@ -251,7 +251,7 @@ public class CHOAM implements ConsensusEngine {
         var membershipProvider = new com.hellblazer.delos.choam.membership.FirefliesMembershipProvider(
             combine, params.context(), params.gossipDuration());
         this.blockProducer = new BlockProducerImpl(params, blockChainState, checkpointManager, membershipProvider,
-                                                   transitions, log, this::checkpoint);
+                                                   transitions, log, this::checkpoint, store);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom, threads);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
         this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.member().getId());

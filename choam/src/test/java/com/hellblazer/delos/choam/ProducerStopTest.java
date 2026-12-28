@@ -16,6 +16,7 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.comm.BlockCertifierService;
 import com.hellblazer.delos.choam.fsm.Driven;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.Certification;
@@ -26,6 +27,7 @@ import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
 import com.hellblazer.delos.choam.proto.Validate;
+import com.hellblazer.delos.choam.proto.Validations;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.TxDataSource;
@@ -164,17 +166,20 @@ public class ProducerStopTest {
                 }
             }), "consensus did not start");
 
-            // one member's unit is ordered as it is: a malformed validation is left out by itself
+            // a malformed signature is left out by itself, whether this member has made the block or not
             var make = Producer.class.getDeclaredMethod("create", List.class, boolean.class);
             make.setAccessible(true);
             var produced = new HashedBlock[1];
+            var signatures = (BlockCertifierService) field(producer, "signatures");
+            var second = members.get(1).getId();
             serialize.submit(() -> {
                 var unknown = Digeste.newBuilder().setType(99);
+                signatures.certify(Validations.newBuilder().addValidations(Validate.newBuilder().setHash(unknown)).build(),
+                                   second);
                 var transaction = Transaction.newBuilder()
                                              .setView(last.hash.toDigeste())
                                              .setContent(ByteString.copyFromUtf8("one"));
                 make.invoke(producer, List.of(UnitData.newBuilder()
-                                                      .addValidations(Validate.newBuilder().setHash(unknown))
                                                       .addTransactions(transaction)
                                                       .build()
                                                       .toByteString()), false);
@@ -184,17 +189,23 @@ public class ProducerStopTest {
                 var malformed = Validate.newBuilder()
                                         .setHash(produced[0].hash.toDigeste())
                                         .setWitness(Certification.newBuilder()
-                                                                 .setId(members.get(1).getId().toDigeste())
+                                                                 .setId(second.toDigeste())
                                                                  .setSignature(Sig.newBuilder().setCode(99)));
+                signatures.certify(Validations.newBuilder().addValidations(malformed).build(), second);
+                // of the block after it, which this member has not made
+                var next = new HashedBlock(DigestAlgorithm.DEFAULT, Block.newBuilder()
+                                                                         .setHeader(Header.newBuilder().setHeight(2))
+                                                                         .build());
+                signatures.certify(
+                Validations.newBuilder().addValidations(malformed.setHash(next.hash.toDigeste())).build(), second);
                 make.invoke(producer, List.of(UnitData.newBuilder()
-                                                      .addValidations(malformed)
                                                       .addTransactions(transaction.setNonce(1))
                                                       .build()
                                                       .toByteString()), false);
                 produced[0] = previous.get();
                 return null;
             }).get(10, TimeUnit.SECONDS);
-            assertEquals(2, produced[0].height().longValue(), "the transactions beside a malformed validation are lost");
+            assertEquals(2, produced[0].height().longValue(), "a block is lost to a malformed signature");
 
             // The units of an epoch have been made. What is submitted then waits for the next one, unless that may be the
             // last of the view, which carries none

@@ -77,6 +77,11 @@ public class ViewContext {
                              algo.digest(vm.getSignature().toByteString()));
     }
 
+    /** @return the signatures of the block if this member's chain has it, else none */
+    List<Certification> certificationsOf(ULong height, Digest hash) {
+        return blockProducer.certificationsOf(height, hash);
+    }
+
     public Block checkpoint() {
         return blockProducer.checkpoint();
     }

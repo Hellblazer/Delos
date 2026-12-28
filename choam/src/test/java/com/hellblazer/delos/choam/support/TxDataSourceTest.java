@@ -12,7 +12,6 @@ import com.hellblazer.delos.choam.proto.Assemblies;
 import com.hellblazer.delos.choam.proto.SignedJoin;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
-import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -77,7 +76,7 @@ public class TxDataSourceTest {
         assertTrue(ds.offer(txn));
         ds.getData();
         assertFalse(ds.hasData());
-        assertTrue(ds.offer(Validate.newBuilder().setHash(DigestAlgorithm.DEFAULT.getLast().toDigeste()).build()));
+        assertTrue(ds.offer(Assemblies.getDefaultInstance()));
         ds.getData();
         assertTrue(ds.offer(Assemblies.getDefaultInstance()));
         ds.getData();
@@ -166,28 +165,21 @@ public class TxDataSourceTest {
     }
 
     @Test
-    public void unitIsWithinTheLimitHoweverManyValidationsWait() throws Exception {
+    public void unitIsWithinTheLimitHoweverManyAssembliesWait() throws Exception {
         var batch = 1024;
         var ds = dataSource(100, 10, batch);
-        var validation = Validate.newBuilder()
-                                 .setHash(DigestAlgorithm.DEFAULT.digest("block").toDigeste())
-                                 .build();
         var assembly = Assemblies.newBuilder().addJoins(SignedJoin.newBuilder().setMember(
         DigestAlgorithm.DEFAULT.digest("member").toDigeste())).build();
         for (int i = 0; i < 10_000; i++) {
-            ds.offer(validation);
             ds.offer(assembly);
         }
-        var validations = 0;
         var assemblies = 0;
         for (int i = 0; i < 20; i++) {
             var data = ds.getData();
             assertTrue(data.size() < TxDataSource.maxUnitSize(batch) - 16 * 1024, "too large: " + data.size());
             var unit = UnitData.parseFrom(data);
-            validations += unit.getValidationsCount();
             assemblies += unit.getAssembliesCount();
         }
-        assertEquals(10_000, validations);
         assertEquals(10_000, assemblies);
     }
 
