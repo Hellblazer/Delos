@@ -248,7 +248,8 @@ it is back with a later note. The next view leaves it out if enough of the obser
 A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
 as an accused member has to rebut, across view changes too. If it still says so after that, and its view has said nothing
 and made no note meanwhile, it is accused like one that cannot be reached. So a member whose view was stopped while its
-process goes on is left out as well.
+process goes on is left out as well. If that happens to too many observers at once, the group is stuck as after a crash of
+as many, even if they start again later.
 
 ### `Context<Member>`
 
