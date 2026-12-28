@@ -285,12 +285,24 @@ public class ViewAssemblyReselectionTest {
         }
         assertTrue(one.isWaitingLong());
 
-        // Members that came are in it, and may be in the committee of the next attempt only
+        // Members that came are in it, and may be in the committee of a later attempt only
         pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group())
                                                               .add(diadem.prefix("another"), group()));
         assertFalse(one.isWaitingLong());
+        for (int i = 0; i < ViewAssembly.LAST_IN_HASTE; i++) {
+            epochsUntilAnotherVote(one);
+            elect(one);
+            assertFalse(one.isWaitingLong(), "attempt since: " + i);
+        }
         epochsUntilAnotherVote(one);
-        assertTrue(one.isWaitingLong(), "there was another attempt since");
+        elect(one);
+        assertTrue(one.isWaitingLong());
+
+        // One more is dead. The change still takes some epochs, and is not to be made at rest
+        one.chosen.getLast().assembly().stream().sorted().limit(3).forEach(id -> join(id, one));
+        assertFalse(one.isWaitingLong());
+        epochs(10, one);
+        assertTrue(one.completed);
     }
 
     /** Members which are only slow get more time with every choice */

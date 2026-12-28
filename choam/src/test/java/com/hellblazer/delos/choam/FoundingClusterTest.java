@@ -358,7 +358,7 @@ public class FoundingClusterTest {
         assertTrue(after - before <= 3, "an epoch has 11 levels, of a second each. From: " + before + " to: " + after);
         assertEquals(view, founders.getFirst().choam.blockChainState().getView().hash);
 
-        for (int i = FOUNDERS; i < MOST; i++) {
+        for (int i = FOUNDERS; i < MOST - 1; i++) { // one does not come, and can be in the committee
             new Node(i, MOST).start();
         }
 
