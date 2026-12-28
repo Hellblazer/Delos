@@ -35,6 +35,14 @@ public interface PreUnit {
         return from(pu, hashOf(pu, algo));
     }
 
+    /**
+     * The unit with nothing but what its hash covers: without its signature, and what else one who passed it on may have
+     * added
+     */
+    static PreUnit_s bare(PreUnit_s pu, Digest hash) {
+        return from(pu, hash).toPreUnit_s().toBuilder().clearSignature().build();
+    }
+
     /** The unit, whose hash is known */
     static preUnit from(PreUnit_s pu, Digest hash) {
         var decoded = decode(pu.getId());

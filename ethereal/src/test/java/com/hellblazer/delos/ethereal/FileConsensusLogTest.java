@@ -501,14 +501,19 @@ public class FileConsensusLogTest {
             log.append(two);
             assertEquals(List.of(one), kept(log, 3));
             log.append(all);
+            assertEquals(-1, log.ordered(3), "a loss of power can take it");
             log.sync();
-            assertEquals(List.of(one, two, all), kept(log, 3));
+            assertEquals(List.of(one, two), kept(log, 3));
+            assertEquals(all, log.read(log.ordered(3)));
             assertEquals(List.of(), kept(log, 5));
+            assertEquals(-1, log.ordered(4));
+            assertEquals(-1, log.ordered(5));
         }
         try (var log = new FileConsensusLog(file)) {
             assertEquals(List.of(one, vote, unit(4, "other", false), all), log.entries());
             log.sync();
-            assertEquals(List.of(one, two, all), kept(log, 3));
+            assertEquals(List.of(one, two), kept(log, 3));
+            assertEquals(all, log.read(log.ordered(3)));
         }
     }
 

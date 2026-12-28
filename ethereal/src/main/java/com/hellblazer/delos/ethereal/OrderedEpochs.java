@@ -80,7 +80,8 @@ final class OrderedEpochs {
 
     /** What was ordered in the epoch, if all of it was and this member has it in its log */
     Optional<OrderedEpoch> order(int epoch) {
-        return placed(epoch).map(Placed::order);
+        final var at = journal.ordered(epoch);
+        return at < 0 ? Optional.empty() : Optional.of(orderOf(journal.read(at)));
     }
 
     /**
@@ -114,38 +115,33 @@ final class OrderedEpochs {
         return entry.hasTaken() ? entry.getTaken() : entry.getUnit();
     }
 
+    private static OrderedEpoch orderOf(LogEntry entry) {
+        return entry.hasGiven() ? entry.getGiven() : entry.getOrdered();
+    }
+
     private synchronized Optional<Placed> placed(int epoch) {
         final var known = last.get(epoch);
         if (known != null) {
             return Optional.of(known);
         }
-        final var kept = journal.kept(epoch);
-        OrderedEpoch order = null;
-        // the entry which says what was ordered is among the last
-        for (int i = kept.length - 1; i >= 0 && order == null; i--) {
-            final var entry = journal.read(kept[i]);
-            order = entry.hasOrdered() ? entry.getOrdered() : entry.hasGiven() ? entry.getGiven() : null;
-        }
-        if (order == null) {
+        final var order = order(epoch);
+        if (order.isEmpty()) {
             return Optional.empty();
         }
         final var places = new HashMap<Digest, Long>();
-        for (var at : kept) {
-            final var entry = journal.read(at);
-            if (entry.hasUnit() || entry.hasTaken()) {
-                places.put(PreUnit.hashOf(unitOf(entry), algorithm), at);
-            }
+        for (var at : journal.kept(epoch)) {
+            places.put(PreUnit.hashOf(unitOf(journal.read(at)), algorithm), at);
         }
-        final var units = hashes(order, algorithm).stream().map(places::get).toList();
+        final var units = hashes(order.get(), algorithm).stream().map(places::get).toList();
         if (units.contains(null)) {
             throw new IllegalStateException("The consensus log lacks units that were ordered in epoch: " + epoch);
         }
-        final var placed = new Placed(order, units.stream().mapToLong(Long::longValue).toArray());
+        final var placed = new Placed(units.stream().mapToLong(Long::longValue).toArray());
         last.put(epoch, placed);
         return Optional.of(placed);
     }
 
-    /** What was ordered, and where in the log each of the units is */
-    private record Placed(OrderedEpoch order, long[] units) {
+    /** Where in the log each of the units ordered is */
+    private record Placed(long[] units) {
     }
 }

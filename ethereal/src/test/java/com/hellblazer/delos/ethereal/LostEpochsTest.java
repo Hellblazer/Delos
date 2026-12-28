@@ -8,6 +8,8 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.proto.EpochAnswer;
@@ -75,7 +77,11 @@ public class LostEpochsTest {
 
     private static PreUnit_s unit(int epoch, int creator, String data) {
         return PreUnit.newFreeUnit((short) creator, epoch, new Unit[4], 0, ByteString.copyFromUtf8(data),
-                                   DigestAlgorithm.DEFAULT, members.get(creator)).toPreUnit_s();
+                                   DigestAlgorithm.DEFAULT, members.get(creator))
+                      .toPreUnit_s()
+                      .toBuilder()
+                      .clearSignature() // it is kept without
+                      .build();
     }
 
     private List<PreUnit_s> units(int epoch) {
@@ -193,6 +199,47 @@ public class LostEpochsTest {
         assertEquals(PreUnit.hashOf(right, DigestAlgorithm.DEFAULT), PreUnit.hashOf(large, DigestAlgorithm.DEFAULT));
         asker.answered(id(first), wantsUnitsOf(first), answer(List.of(large)));
         assertEquals(0, wantsUnitsOf(3 - first).getFrom());
+    }
+
+    /** What the hash does not cover could be anything, and would be written down and passed on */
+    @Test
+    public void keepsNothingThatTheHashDoesNotCover() {
+        say(1, ordered(0));
+        say(2, ordered(0));
+        var server = asker.asks(id(1)) != null ? 1 : 2;
+        var more = UnknownFieldSet.newBuilder()
+                                  .addField(99, UnknownFieldSet.Field.newBuilder()
+                                                                     .addLengthDelimited(ByteString.copyFromUtf8("more"))
+                                                                     .build())
+                                  .build();
+        var padded = units(0).stream()
+                             .map(u -> u.toBuilder()
+                                        .setCrown(u.getCrown().toBuilder().setUnknownFields(more))
+                                        .setSignature(Sig.newBuilder().addSignatures(ByteString.copyFromUtf8("any")))
+                                        .setUnknownFields(more)
+                                        .build())
+                             .toList();
+        asker.answered(id(server), wantsUnitsOf(server), answer(padded));
+        assertEquals(List.of(units(0)), taken);
+    }
+
+    @Test
+    public void asksTheFastestOfThoseWhoAnswer() {
+        newest = 100;
+        var asked = new HashMap<Integer, Integer>();
+        while (lacking <= newest) {
+            for (var i = 1; i < 4; i++) {
+                var what = asker.asks(id(i));
+                if (what != null) {
+                    if (what.getUnits()) {
+                        asked.merge(i, 1, Integer::sum);
+                        now += i == 1 ? LostEpochs.TIME / 2 : 1_000; // still in time
+                    }
+                    honest(i, what);
+                }
+            }
+        }
+        assertTrue(asked.getOrDefault(1, 0) <= 1, "asked: " + asked);
     }
 
     @Test

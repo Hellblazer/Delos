@@ -35,6 +35,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -73,6 +74,7 @@ public class Ethereal {
     // by member, the newest epoch out of reach it was seen to have dealt; guarded by epochs
     private final        int[]                           farthest;
     private final        LostEpochs                      lost;
+    private final        ReentrantLock                   giving       = new ReentrantLock();
     private final        OrderedEpochs                   records;
     private final        Set<Integer>                    recorded     = ConcurrentHashMap.newKeySet(); // before a restart
     private final        Queue<Unit>                     lastTiming;
@@ -739,6 +741,16 @@ public class Ethereal {
             consumer.getQueue().clear();
         }
 
+        try {
+            if (giving.tryLock(config.shutdownDrainTimeoutMillis(), TimeUnit.MILLISECONDS)) {
+                giving.unlock();
+            } else {
+                log.warn("Still taking an epoch from others on: {}", config.logLabel());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
         final var pacing = pacer;
         if (pacing != null && pacing != Thread.currentThread()) {
             wake.release();
@@ -930,7 +942,17 @@ public class Ethereal {
         return give(epoch, ordered, units, false);
     }
 
+    /** {@link #stop} waits for this, as it hands rounds on */
     private boolean give(int epoch, OrderedEpoch ordered, List<PreUnit_s> units, boolean own) {
+        giving.lock();
+        try {
+            return stopped || takeAll(epoch, ordered, units, own);
+        } finally {
+            giving.unlock();
+        }
+    }
+
+    private boolean takeAll(int epoch, OrderedEpoch ordered, List<PreUnit_s> units, boolean own) {
         if (!order.agrees(epoch, ordered)) {
             log.error("Epoch: {} was not ordered by the others as it was here, this member cannot go on, on: {}", epoch,
                       config.logLabel());

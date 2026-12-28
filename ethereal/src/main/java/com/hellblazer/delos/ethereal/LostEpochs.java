@@ -27,7 +27,8 @@ import java.util.function.LongSupplier;
  * Gets the epochs which a member that is halted has lost, one after the other, from those who have ordered them. Every
  * partner is asked what was ordered in the first of them. What f+1 say alike is true, as one of them is honest. One of
  * those is then asked for the units, and each unit is checked by its hash. If that one fails, or takes too long, another
- * is asked. Those who failed least are asked first. What a partner did for one epoch is remembered for the next.
+ * is asked. Those who failed least are asked first, and of those the one who was fastest when it was last asked. What a
+ * partner did for one epoch is remembered for the next.
  * <p>
  * A partner is identified by its certificate, so none counts twice.
  *
@@ -55,12 +56,12 @@ final class LostEpochs {
     private final Map<Digest, Integer>      oldest   = new HashMap<>(); // the oldest epoch each says it holds
     private final IntPredicate              own;
     private final Map<Digest, Pause>        pauses   = new HashMap<>();
+    private final Map<Digest, Long>         took     = new HashMap<>(); // the time for the last epoch each gave
     private final Set<Digest>               tried    = new HashSet<>(); // for the units, since the time was set
     private final List<PreUnit_s>           units    = new ArrayList<>(); // checked, from the first
     private       OrderedEpoch              believed;
     private       boolean                   giving;
     private       List<Digest>              hashes;   // of the units believed
-    private       Digest                    last;     // who gave the last epoch
     private       int                       refused  = -1; // the epoch this member cannot take
     private       Digest                    server;   // who is asked for the units
     private       long                      since;
@@ -113,7 +114,7 @@ final class LostEpochs {
                 final var taken = give.take(asked.getEpoch(), believed, List.copyOf(units));
                 synchronized (this) {
                     if (taken) {
-                        last = server;
+                        took.put(server, nanoTime.getAsLong() - since);
                     } else {
                         refused = asked.getEpoch();
                     }
@@ -191,7 +192,7 @@ final class LostEpochs {
         server = candidates.stream()
                            .filter(c -> !tried.contains(c))
                            .min(Comparator.<Digest>comparingInt(c -> failures.getOrDefault(c, 0))
-                                          .thenComparing(c -> !c.equals(last)))
+                                          .thenComparingLong(c -> took.getOrDefault(c, 0L)))
                            .orElseThrow();
         since = now;
     }
@@ -260,7 +261,7 @@ final class LostEpochs {
                 failed(partner);
                 return;
             }
-            units.add(unit);
+            units.add(PreUnit.bare(unit, hashes.get(units.size())));
         }
     }
 

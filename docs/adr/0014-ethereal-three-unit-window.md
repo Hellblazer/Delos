@@ -106,7 +106,7 @@ A halted member asks each partner it gossips with (`Gossiper.ordered`, `LostEpoc
 
 It goes on with the next epoch as long as that one is lost too. An epoch is lost if it closed here, if f+1 members have dealt units `epochsHeld` or more after it, or if f+1 members answer that they no longer hold it. Both go on counting while the member is halted. A later epoch is got from the others by gossip as usual.
 
-The hash of a unit does not cover its signature, so a partner can send a unit with another signature. That does no harm. The f+1 members vouch for the content, and nothing is decided from the signature of a unit in an epoch that is over.
+The hash of a unit does not cover its signature, so a partner can send a unit with another signature, or with more in it. The member keeps only what the hash covers (`PreUnit.bare`), and serves that to others. The f+1 members vouch for the content, and nothing is decided from the signature of a unit in an epoch that is over. Of the partners the fastest without a failure is asked for the units.
 
 If what f+1 members say contradicts what the member itself has handed on of that epoch, more than f members lie or there is a fault. The member then stays halted, and logs an error.
 

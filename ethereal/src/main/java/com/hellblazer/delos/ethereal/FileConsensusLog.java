@@ -208,6 +208,12 @@ public class FileConsensusLog implements ConsensusLog {
     }
 
     @Override
+    public synchronized long ordered(int epoch) {
+        final var of = places.get(epoch);
+        return of == null || of.ordered >= synced ? -1 : of.ordered;
+    }
+
+    @Override
     public synchronized long[] kept(int epoch) {
         final var of = places.get(epoch);
         return of == null ? new long[0] : of.before(synced);
@@ -260,7 +266,8 @@ public class FileConsensusLog implements ConsensusLog {
     /** Remember where an entry is, if it is one that is read again */
     private void place(LogEntry entry, long position) {
         switch (entry.getEntryCase()) {
-        case UNIT, TAKEN, ORDERED, GIVEN -> places.computeIfAbsent(entry.getEpoch(), _ -> new Places()).add(position);
+        case UNIT, TAKEN -> places.computeIfAbsent(entry.getEpoch(), _ -> new Places()).add(position);
+        case ORDERED, GIVEN -> places.computeIfAbsent(entry.getEpoch(), _ -> new Places()).ordered = position;
         default -> {
         }
         }
@@ -401,10 +408,11 @@ public class FileConsensusLog implements ConsensusLog {
         written += record.length;
     }
 
-    /** The places of entries, from the first */
+    /** The places of the units of an epoch, from the first, and of the entry which says what was ordered in it */
     private static final class Places {
         private long[] at = new long[16];
         private int    count;
+        private long   ordered = -1;
 
         void add(long position) {
             if (count == at.length) {
