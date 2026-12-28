@@ -855,18 +855,46 @@ public class Producer {
 
         @Override
         public void assemble() {
-            log.debug("Starting view diadem consensus for: {} on: {}", nextViewId, params().member().getId());
-            // First, as the preblocks from before a restart come at once
-            assembly.start();
-            startProduction();
+            orFail(() -> {
+                log.debug("Starting view diadem consensus for: {} on: {}", nextViewId, params().member().getId());
+                // First, as the preblocks from before a restart come at once
+                assembly.start();
+                startProduction();
+            });
         }
 
         @Override
         public void checkpoint() {
+            orFail(this::beginWithCheckpoint);
+        }
+
+        /**
+         * A step of the start. The state has been entered already, so if this let an exception pass, the producer would stay
+         * there: it would order nothing in this view, and still take transactions.
+         */
+        private void orFail(Runnable step) {
+            try {
+                step.run();
+            } catch (Throwable e) {
+                if (stopped.get()) {
+                    log.info("Stopped while starting: {} on: {}", getViewId(), params().member().getId());
+                    log.trace("Stopped while starting", e);
+                    return;
+                }
+                log.error("Cannot start the producer of: {} on: {}", getViewId(), params().member().getId(), e);
+                transitions.failed();
+            }
+        }
+
+        private void beginWithCheckpoint() {
             // Execute synchronously - FSM context preserved (no virtual thread)
             log.info("Generating checkpoint block on: {}", params().member().getId());
             var ckpt = firstCheckpoint();
             if (ckpt == null) {
+                if (stopped.get()) {
+                    log.info("Stopped before the first checkpoint of: {} on: {}", getViewId(), params().member().getId());
+                    return;
+                }
                 log.error("Cannot generate checkpoint block on: {}", params().member().getId());
                 transitions.failed();
                 return;
@@ -891,7 +919,7 @@ public class Producer {
             if (stored != null) {
                 return stored.block;
             }
-            var made = view.checkpoint();
+            var made = view.checkpoint(() -> !stopped.get() && firstCheckpoint.get() == null);
             stored = firstCheckpoint.get(); // the state may have gone on meanwhile, and then the block is there
             if (stored != null) {
                 return stored.block;

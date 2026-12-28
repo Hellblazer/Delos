@@ -9,6 +9,7 @@ package com.hellblazer.delos.archipelago;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import io.grpc.CallCredentials;
+import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -45,6 +47,8 @@ import java.util.function.Supplier;
 public class ServerConnectionCache {
 
     private final static Logger log = LoggerFactory.getLogger(ServerConnectionCache.class);
+    /** The least time between two tries to reach a member again that could not be reached, see reconnect */
+    private final static Duration RECONNECT = Duration.ofSeconds(1);
 
     private final Map<Member, ReleasableManagedChannel>            cache      = new HashMap<>();
     private final Clock                                            clock;
@@ -124,7 +128,8 @@ public class ServerConnectionCache {
         var endpoint = endpointOf(to);
         var now = identity();
         var distrusted = distrusted(to);
-        Attempt attempt;
+        Attempt attempt = null;
+        ReleasableManagedChannel held;
         lock.lock();
         try {
             var identity = latest(now);
@@ -158,22 +163,26 @@ public class ServerConnectionCache {
                 circuitBreaker.recordSuccess(to);
                 log.trace("Borrowed cached channel to: {}, borrowed: {} on: {}", cached.member.getId(),
                           cached.borrowed, member);
-                return new ManagedServerChannel(context, cached, credentials);
-            }
+            } else {
+                // Cache miss: target size warning
+                if (cache.size() >= target) {
+                    log.debug("Cache target open connections exceeded: {}, opening to: {} on: {}", target, to.getId(),
+                              member);
+                }
 
-            // Cache miss: target size warning
-            if (cache.size() >= target) {
-                log.debug("Cache target open connections exceeded: {}, opening to: {} on: {}", target, to.getId(),
-                          member);
+                // Get or create a future for this member's connection attempt.
+                // The lambda is non-blocking: it only schedules work on the virtual
+                // thread executor. The actual factory.connectTo() runs asynchronously
+                // AFTER the lock is released.
+                attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, identity, connect(to)));
             }
-
-            // Get or create a future for this member's connection attempt.
-            // The lambda is non-blocking: it only schedules work on the virtual
-            // thread executor. The actual factory.connectTo() runs asynchronously
-            // AFTER the lock is released.
-            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, identity, connect(to)));
+            held = cached;
         } finally {
             lock.unlock();
+        }
+        if (held != null) {
+            held.reconnect();
+            return new ManagedServerChannel(context, held, credentials);
         }
 
         // ================================================================
@@ -706,6 +715,7 @@ public class ServerConnectionCache {
         private final    Digest         from;
         private final    String         endpoint;
         private final    Object         identity;
+        private final    AtomicReference<Instant> reconnected = new AtomicReference<>(Instant.MIN);
         private volatile Instant        lastUsed;
 
         public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint,
@@ -741,6 +751,28 @@ public class ServerConnectionCache {
 
         public boolean isCloseable() {
             return lastUsed.plus(minIdle).isBefore(Instant.now(clock));
+        }
+
+        /**
+         * While a member is gone, gRPC waits longer after each time that it cannot connect, up to two minutes. Until the
+         * next time all calls fail at once, though the member may be back. So have it try again now if somebody wants to
+         * call the member, but not more than once a second, as there can be many calls in that time.
+         */
+        private void reconnect() {
+            try {
+                if (channel.getState(false) != ConnectivityState.TRANSIENT_FAILURE) {
+                    return;
+                }
+            } catch (UnsupportedOperationException e) {
+                return; // not all channels tell
+            }
+            final var now = Instant.now(clock);
+            final var last = reconnected.get();
+            // A clock that was set back does not keep it from trying
+            if ((now.isBefore(last) || !now.isBefore(last.plus(RECONNECT))) && reconnected.compareAndSet(last, now)) {
+                log.debug("Connecting again to: {} on: {}", member.getId(), from);
+                channel.resetConnectBackoff();
+            }
         }
 
         @Override

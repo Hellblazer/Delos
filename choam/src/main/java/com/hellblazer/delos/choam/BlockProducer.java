@@ -16,6 +16,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import org.joou.ULong;
 
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Producer interface for CHOAM block production. Implementations are responsible for creating
@@ -28,7 +29,14 @@ public interface BlockProducer {
     /** @return the block with all that came with it if this member's chain has it, else null. Some of its certifications may not be valid */
     CertifiedBlock certified(ULong height, Digest hash);
 
-    Block checkpoint();
+    /**
+     * Make the checkpoint a view begins with. A member makes one at a time, so this waits for one it is still making for an
+     * earlier view.
+     *
+     * @param wanted whether the checkpoint is still needed. It is not waited for any longer than that
+     * @return the block, or null if it is no longer wanted, or cannot be made and the member has failed
+     */
+    Block checkpoint(BooleanSupplier wanted);
 
     void onFailure();
 

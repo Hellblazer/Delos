@@ -569,7 +569,7 @@ class Binding {
      * @return for how long the answers of a round count: half of what is left then
      */
     static Duration answersCount(Duration rebuttalTime, Duration gossip, int timeToLive) {
-        final var rounds = gossip.multipliedBy((long) timeToLive * timeToLive);
+        final var rounds = gossip.multipliedBy(View.roundsToAnswer(timeToLive));
         return (rounds.compareTo(rebuttalTime) > 0 ? rounds : rebuttalTime).dividedBy(4);
     }
 

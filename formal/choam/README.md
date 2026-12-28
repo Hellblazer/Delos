@@ -101,9 +101,35 @@ A view can begin with a checkpoint. In [Checkpoints.tla](Checkpoints.tla) three 
 
 Two crashes in the first two, one in the others.
 
-Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING.
+Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING. Blocks that were being taken when it began are, see the next model.
 
 Assumed: a member keeps the blocks it has taken, correct members have the same state after the same block, and making a checkpoint does not fail.
+
+# Does every view get its checkpoint when they overlap?
+
+A member makes one checkpoint at a time, and is in CHECKPOINTING meanwhile. The others can make that of the view without it, and end the view, before it is done. In [CheckpointTurns.tla](CheckpointTurns.tla) each of three views begins with a checkpoint, and the producer of the next one wants its own while the member still makes the last.
+
+**Result.** The producer waits until the member is done. It then makes its checkpoint, or goes on with that of the others if it has come (Starts). Only one is made at a time (OneAtATime), and none for a view that is over (OnlyWanted). The member fails if an error keeps the producer from starting, and for no other reason (FailsOfAnError). Before, the exception was only logged, and the producer stayed where it was for the whole view (TurnsBefore).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| TurnsHold | | all four hold, with one error |
+| TurnsBefore | no wait, and an error is lost | Starts is violated |
+| TurnsErrorLost | only an error is lost | Starts is violated |
+| TurnsNoWait | no wait, and an error fails the member | FailsOfAnError is violated: an overlap is enough |
+| TurnsTwoSteps | the member can leave OPERATIONAL between looking and beginning | FailsOfAnError is violated |
+| TurnsUnwanted | one that has waited does not look whether the checkpoint is still wanted | OnlyWanted is violated |
+| TurnsReachMeets | | shows a producer that wants a checkpoint while another is made |
+
+| Model | Java |
+|---|---|
+| member, Finish | `Combine` in OPERATIONAL, CHECKPOINTING and PROTOCOL_FAILURE, `finishCheckpoint` |
+| Without, IsWanted | `Producer.firstCheckpoint` |
+| Begin, Ready | `CheckpointBlockBuilder.begin` and `beginIfOperational` |
+| Throws | `orFail` in `Producer`. Before it, the thread that `Producer.start` begins logged the exception and ended |
+| Take, NextView | the blocks of the view, applied by `BlockConsumer`, and `ReconfigurationCoordinator.reconfigure` |
+
+Java as of the change that added this model. Assumed: making a checkpoint takes a finite time, and the views go on without the member if they have to. If they don't, the producer still gets its turn. The checkpoint that a member makes when it applies the block of the others is not in the model, as it does not go through `Combine`.
 
 # Do the founders agree on one join of each founder?
 

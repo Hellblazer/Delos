@@ -25,14 +25,6 @@ public class StateTransitionMatrixTest {
     private final StateTransitionMatrix matrix = StateTransitionMatrix.getInstance();
 
     @Test
-    public void testMatrixCompleteness() {
-        // Verify expected size: 58 transitions
-        // 23 explicit valid + 14 PROTOCOL_FAILURE + 8 fail() + 7 nextView defaults + 6 rotateKeys defaults = 58
-        assertTrue(matrix.isComplete(), "Matrix should have exactly 58 transitions");
-        assertEquals(58, matrix.size());
-    }
-
-    @Test
     public void testInitialStateTransitions() {
         // INITIAL has 1 valid transition: start → RECOVERING
         var start = matrix.getTransition(INITIAL, "start");
@@ -60,10 +52,6 @@ public class StateTransitionMatrixTest {
         var regenerate = matrix.getTransition(RECOVERING, "regenerate");
         assertTrue(regenerate.isPresent());
         assertEquals(REGENERATING, regenerate.get().target());
-
-        var syncFailed = matrix.getTransition(RECOVERING, "synchronizationFailed");
-        assertTrue(syncFailed.isPresent());
-        assertEquals(AWAITING_REGENERATION, syncFailed.get().target());
     }
 
     @Test
@@ -84,10 +72,10 @@ public class StateTransitionMatrixTest {
 
     @Test
     public void testProtocolFailureTransitions() {
-        // PROTOCOL_FAILURE has 13 transitions (all return null, absorbing state)
+        // PROTOCOL_FAILURE takes every event and stays
         var transitions = new String[] {
             "beginCheckpoint", "bootstrap", "combine", "fail",
-            "finishCheckpoint", "nextView", "regenerate", "regenerated",
+            "finishCheckpoint", "regenerate", "resume",
             "rotateViewKeys", "start", "synchd", "synchronizationFailed",
             "synchronizing"
         };
@@ -106,7 +94,7 @@ public class StateTransitionMatrixTest {
         // All states except PROTOCOL_FAILURE can transition to PROTOCOL_FAILURE via fail()
         var states = new Combine.Mercantile[] {
             INITIAL, RECOVERING, BOOTSTRAPPING, SYNCHRONIZING,
-            OPERATIONAL, CHECKPOINTING, REGENERATING, AWAITING_REGENERATION
+            OPERATIONAL, CHECKPOINTING, REGENERATING
         };
 
         for (var state : states) {
@@ -218,8 +206,8 @@ public class StateTransitionMatrixTest {
 
     @Test
     public void testBootstrappingTransitions() {
-        // BOOTSTRAPPING has 6 valid transitions (4 explicit + 2 defaults: nextView, rotateViewKeys)
-        assertEquals(6, countTransitionsFor(BOOTSTRAPPING));
+        // BOOTSTRAPPING has 5 valid transitions besides fail()
+        assertEquals(5, countTransitionsFor(BOOTSTRAPPING));
 
         var synchronizationFailed = matrix.getTransition(BOOTSTRAPPING, "synchronizationFailed");
         assertTrue(synchronizationFailed.isPresent());
@@ -236,15 +224,13 @@ public class StateTransitionMatrixTest {
         assertTrue(bootstrap.isPresent());
         assertTrue(bootstrap.get().isLoopback());
 
-        // Default transitions
-        assertTrue(matrix.getTransition(BOOTSTRAPPING, "nextView").isPresent());
         assertTrue(matrix.getTransition(BOOTSTRAPPING, "rotateViewKeys").isPresent());
     }
 
     @Test
     public void testSynchronizingTransitions() {
-        // SYNCHRONIZING has 4 valid transitions (2 explicit + 2 defaults: nextView, rotateViewKeys)
-        assertEquals(4, countTransitionsFor(SYNCHRONIZING));
+        // SYNCHRONIZING has 3 valid transitions besides fail()
+        assertEquals(3, countTransitionsFor(SYNCHRONIZING));
 
         var combine = matrix.getTransition(SYNCHRONIZING, "combine");
         assertTrue(combine.isPresent());
@@ -254,15 +240,13 @@ public class StateTransitionMatrixTest {
         assertTrue(synchd.isPresent());
         assertEquals(OPERATIONAL, synchd.get().target());
 
-        // Default transitions
-        assertTrue(matrix.getTransition(SYNCHRONIZING, "nextView").isPresent());
         assertTrue(matrix.getTransition(SYNCHRONIZING, "rotateViewKeys").isPresent());
     }
 
     @Test
     public void testCheckpointingTransitions() {
-        // CHECKPOINTING has 4 valid transitions (2 explicit + 2 defaults: nextView, rotateViewKeys)
-        assertEquals(4, countTransitionsFor(CHECKPOINTING));
+        // CHECKPOINTING has 3 valid transitions besides fail()
+        assertEquals(3, countTransitionsFor(CHECKPOINTING));
 
         var combine = matrix.getTransition(CHECKPOINTING, "combine");
         assertTrue(combine.isPresent());
@@ -271,48 +255,20 @@ public class StateTransitionMatrixTest {
         assertTrue(finish.isPresent());
         assertTrue(finish.get().isLoopback());  // FSM pop, returns null
 
-        // Default transitions
-        assertTrue(matrix.getTransition(CHECKPOINTING, "nextView").isPresent());
         assertTrue(matrix.getTransition(CHECKPOINTING, "rotateViewKeys").isPresent());
     }
 
     @Test
     public void testRegeneratingTransitions() {
-        // REGENERATING has 4 valid transitions
-        assertEquals(4, countTransitionsFor(REGENERATING));
+        // REGENERATING has 2 valid transitions besides fail()
+        assertEquals(2, countTransitionsFor(REGENERATING));
 
         var combine = matrix.getTransition(REGENERATING, "combine");
         assertTrue(combine.isPresent());
 
-        var nextView = matrix.getTransition(REGENERATING, "nextView");
-        assertTrue(nextView.isPresent());
-        assertEquals(RECOVERING, nextView.get().target());
-
-        var regenerated = matrix.getTransition(REGENERATING, "regenerated");
-        assertTrue(regenerated.isPresent());
-        assertEquals(OPERATIONAL, regenerated.get().target());
-
         var rotateKeys = matrix.getTransition(REGENERATING, "rotateViewKeys");
         assertTrue(rotateKeys.isPresent());
         assertEquals(OPERATIONAL, rotateKeys.get().target());
-    }
-
-    @Test
-    public void testAwaitingRegenerationTransitions() {
-        // AWAITING_REGENERATION has 4 valid transitions (2 explicit + 2 defaults: nextView, rotateViewKeys)
-        assertEquals(4, countTransitionsFor(AWAITING_REGENERATION));
-
-        var combine = matrix.getTransition(AWAITING_REGENERATION, "combine");
-        assertTrue(combine.isPresent());
-        assertTrue(combine.get().isLoopback());
-
-        var syncFailed = matrix.getTransition(AWAITING_REGENERATION, "synchronizationFailed");
-        assertTrue(syncFailed.isPresent());
-        assertTrue(syncFailed.get().isLoopback());
-
-        // Default transitions
-        assertTrue(matrix.getTransition(AWAITING_REGENERATION, "nextView").isPresent());
-        assertTrue(matrix.getTransition(AWAITING_REGENERATION, "rotateViewKeys").isPresent());
     }
 
     @Test
@@ -329,8 +285,8 @@ public class StateTransitionMatrixTest {
     private int countTransitionsFor(Combine.Mercantile state) {
         var transitions = new String[] {
             "start", "bootstrap", "combine", "synchronizing", "synchd",
-            "beginCheckpoint", "finishCheckpoint", "regenerate", "regenerated",
-            "rotateViewKeys", "nextView", "synchronizationFailed"
+            "beginCheckpoint", "finishCheckpoint", "regenerate",
+            "rotateViewKeys", "synchronizationFailed"
         };
 
         int count = 0;

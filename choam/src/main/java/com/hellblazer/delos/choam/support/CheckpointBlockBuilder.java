@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.CheckpointManager;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.fsm.Combine;
+import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.Checkpoint;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -17,6 +18,9 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.io.File;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
 
@@ -30,6 +34,8 @@ import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
  * @author hal.hildebrand
  */
 public class CheckpointBlockBuilder {
+    private static final Duration WAIT = Duration.ofMillis(50); // between looks at whether it is the turn of a checkpoint
+
     private final Parameters.RuntimeParameters params;
     private final BlockChainStateHolder        blockChainState;
     private final CheckpointManager            checkpointManager;
@@ -62,11 +68,17 @@ public class CheckpointBlockBuilder {
      * Creates a checkpoint block from the current state. Triggers the checkpointer to create a
      * state snapshot, builds checkpoint metadata, and assembles a checkpoint block with proper
      * header linkage.
+     * <p>
+     * A member makes one checkpoint at a time, and only while it is operational. Views go on while it makes one, so another
+     * can be asked for meanwhile. That waits for its turn, on the thread that asks.
      *
-     * @return the checkpoint block, or null if checkpoint creation fails
+     * @param wanted whether the checkpoint is still needed. It is not waited for any longer than that
+     * @return the checkpoint block, or null if it is no longer wanted, or cannot be made and the member has failed
      */
-    public Block createCheckpoint() {
-        transitions.beginCheckpoint();
+    public Block createCheckpoint(BooleanSupplier wanted) {
+        if (!begin(wanted)) {
+            return null;
+        }
         final Block block;
         try {
             block = build();
@@ -81,6 +93,49 @@ public class CheckpointBlockBuilder {
         }
         transitions.finishCheckpoint();
         return block;
+    }
+
+    /** @return false if the checkpoint is not wanted any more, or the member has failed */
+    private boolean begin(BooleanSupplier wanted) {
+        var waited = false;
+        var interrupted = false;
+        try {
+            while (wanted.getAsBoolean()) {
+                var state = beginIfOperational();
+                if (state == Mercantile.OPERATIONAL) {
+                    return true;
+                }
+                if (state == Mercantile.PROTOCOL_FAILURE) {
+                    return false;
+                }
+                if (!waited) {
+                    waited = true;
+                    log.info("Waiting to create a checkpoint while: {} on: {}", state, params.member().getId());
+                }
+                try {
+                    Thread.sleep(WAIT);
+                } catch (InterruptedException e) {
+                    interrupted = true; // whoever wants the checkpoint says when it is not wanted any more
+                }
+            }
+            return false;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** No transition between finding this member operational and leaving that state */
+    private Combine.Transitions beginIfOperational() {
+        var found = new AtomicReference<Combine.Transitions>();
+        transitions.fsm().synchonizeOnState(() -> {
+            found.set(transitions.fsm().getCurrentState());
+            if (found.get() == Mercantile.OPERATIONAL) {
+                transitions.beginCheckpoint();
+            }
+        });
+        return found.get();
     }
 
     private Block build() {
