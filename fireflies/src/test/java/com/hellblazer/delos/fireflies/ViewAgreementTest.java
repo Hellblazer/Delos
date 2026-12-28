@@ -1119,6 +1119,91 @@ public class ViewAgreementTest {
         assertNotNull(second.gateway);
     }
 
+    /** It had a place at another one only. The observers of the view that it is in may be as new as it is */
+    @Test
+    public void whoeverLetAMemberInAnswersItWithoutBeingAnObserverAnyMore() throws Exception {
+        rebuttalTime = Duration.ofSeconds(4);
+        var views = formed(8, 0.1);
+        for (int i = 0; i < 50; i++) {
+            var before = observers(views);
+            var old = views.getFirst().currentView();
+            var joiner = member();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            finish(views, views);
+            assertEquals(9 + i, onlyView(views));
+            var now = observers(views);
+            var replaced = before.stream().filter(v -> !now.contains(v)).findFirst().orElse(null);
+            if (replaced == null) {
+                continue;
+            }
+            var id = joiner.getId();
+            var answered = ask(replaced, join, id);
+            assertNull(answered.failure);
+            assertEquals(replaced.viewManagement.chained, Binding.Chained.of(answered.gateway.getTrust()));
+            assertNotEquals(old, replaced.currentView());
+
+            assertRefused(ask(replaced, joinOf(joiner, replaced), id), "that is for the observers to say");
+            assertRefused(ask(replaced, join.toBuilder().setView(ALGO.digest("another view").toDigeste()).build(), id),
+                          "it did not come from there");
+            var other = other(views).getNode().getId();
+            assertRefused(ask(replaced, joinAs(other, replaced, "again", 0).toBuilder().setView(old.toDigeste()).build(), other),
+                          "it was in before");
+            ticks(replaced, 1_000);
+            assertNotNull(ask(replaced, join, id).gateway, "the rounds alone are not enough");
+            Thread.sleep(2_200);
+            assertRefused(ask(replaced, join, id), "the others may have voted to leave it out");
+            return;
+        }
+        fail("no observer was replaced");
+    }
+
+    /** Its answer for the present view would count as that of an observer, which knows what it has voted for */
+    @Test
+    public void whoeverStopsBeingAnObserverWhileACallWaitsRefusesIt() throws Exception {
+        var views = formed(8, 0.1);
+        for (int i = 0; i < 50; i++) {
+            var before = observers(views);
+            var others = views.stream().filter(v -> !before.contains(v)).toList();
+            var joiner = member();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            before.forEach(View::finalizeViewChange);
+            pass(before, views);
+            others.forEach(View::finalizeViewChange);
+            var next = others.getFirst().viewManagement.observers();
+            var replaced = before.stream().filter(v -> !next.contains(v.getNode().getId())).findFirst().orElse(null);
+            if (replaced == null) {
+                before.forEach(View::finalizeViewChange);
+                assertEquals(9 + i, onlyView(views));
+                continue;
+            }
+            var asked = new Joining();
+            var late = joinOf(joiner, others.getFirst()); // it has heard of the view that is installed next here
+            var call = new Thread(() -> replaced.viewManagement.join(late, joiner.getId(), asked, 0));
+            replaced.viewChange(() -> {
+                assertTrue(replaced.viewManagement.isObserver());
+                call.start();
+                assertTrue(Utils.waitForCondition(10_000, 1, () -> call.getState() == Thread.State.WAITING));
+                replaced.finalizeViewChange();
+            });
+            call.join(10_000);
+            assertEquals(others.getFirst().currentView(), replaced.currentView());
+            assertRefused(asked, "it is no observer of the view that the call names");
+            return;
+        }
+        fail("no observer was replaced");
+    }
+
+    private static void assertRefused(Joining asked, String why) {
+        assertNull(asked.gateway, why);
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode(), why);
+    }
+
     /** It came in by the votes of others, and both its calls are open */
     @Test
     public void aMemberThatAsksToJoinIsAnswered() {

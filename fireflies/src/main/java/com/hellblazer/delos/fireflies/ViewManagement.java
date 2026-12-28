@@ -111,6 +111,8 @@ public class ViewManagement {
     /** When the present view was installed, and in which round. Under the view change lock */
     private          long                                          installedAt;
     private          int                                           installedIn;
+    /** The place of the view that this member was in when it installed the present one, or null if it joined in that */
+    private volatile Digest                                        installedAfter;
     /**
      * Members that joined in the previous view (from the second-most-recent ballot).
      * Deterministically derived from previous ballot to ensure consistency across nodes.
@@ -717,6 +719,7 @@ public class ViewManagement {
         chained = installedAs;
         installedAt = System.nanoTime();
         installedIn = view.currentRound();
+        installedAfter = previous.link();
         setDiadem(installed);
         listedAnew.keySet().removeIf(id -> installedAs.listed(id) == null);
         anew.stream().filter(id -> installedAs.listed(id) != null).forEach(id -> listedAnew.put(id, view.currentRound()));
@@ -863,10 +866,9 @@ public class ViewManagement {
             return;
         }
 
-        // Early non-observer rejection (lock-free fast-path)
-        // Pattern: Optimistic check BEFORE lock, authoritative re-check INSIDE lock (line 379)
-        // Safety: Stale "not observer" → harmless redirect; Stale "is observer" → caught by re-check
-        if (!observers.contains(node.getId())) {
+        // Without the lock, and again under it. While a view is installed this may refuse one that it is about to let in,
+        // which then asks again
+        if (!observers.contains(node.getId()) && !hasLetIn(from, joinView)) {
             log.warn("ViewManagement.join() NOT OBSERVER (early check) - redirecting from: {} on: {}", from, node.getId());
             responseObserver.onError(new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -905,6 +907,12 @@ public class ViewManagement {
                     // Later on some may have said that it is to leave that one, and it has to ask for it
                     responseObserver.onError(new StatusRuntimeException(
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
+                    return;
+                }
+                if (!observers.contains(node.getId()) && !hasLetIn(from, joinView)) {
+                    log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
+                    responseObserver.onError(new StatusRuntimeException(
+                        Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
                     return;
                 }
                 if (member && observers.contains(node.getId()) && !mayVote() && canChangeWithout(from)) {
@@ -954,13 +962,6 @@ public class ViewManagement {
                         // responseObserver may already be closed/completed/timed out - log and investigate
                         log.warn("CRITICAL: Could not send already-member Gateway to: {} on: {} - exception:", from, node.getId(), t);
                     }
-                    return;
-                }
-
-                if (!observers.contains(node.getId())) {
-                    log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
-                    responseObserver.onError(new StatusRuntimeException(
-                        Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
                     return;
                 }
 
@@ -1321,6 +1322,18 @@ public class ViewManagement {
             }
         });
         view.tellVotedOut();
+    }
+
+    /**
+     * The observers that a member has asked may have had no place for it, and yet it came in by one that had. When it asks
+     * again, whoever has installed the view with it answers, observer or not: those of this view may all have joined with
+     * it, and wait for the same answers. In a view that it names itself only the observers know whether they have voted to
+     * leave it out.
+     *
+     * @return whether the member came in with the present view, and names the one before, that it asked to join
+     */
+    private boolean hasLetIn(Digest member, Digest asked) {
+        return recentJoins.contains(member) && asked.equals(installedAfter);
     }
 
     /** @return whether this member has joined, and has not been voted out since */

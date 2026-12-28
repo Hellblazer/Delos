@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -65,6 +66,8 @@ public class GatewayReplyTest {
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
     private final Binding                             binding  = binding();
+    private final AtomicBoolean                       letIn     = new AtomicBoolean();
+    private final AtomicInteger                       toldLetIn = new AtomicInteger();
     private int present = 2;
     private Digest askedFor = VIEW;
     private       GatewayLogs                         logs     = new GatewayLogs(Verifiers.NONE, 2, ALGO);
@@ -133,6 +136,20 @@ public class GatewayReplyTest {
         reply(gateway(one, note()), remaining);
 
         assertEquals(1, gateway.getNow(null).view().getCardinality());
+    }
+
+    /** The others may have refused it for want of a place, and answer if they are asked again */
+    @Test
+    public void theFirstAnswerForAnotherViewIsTold() {
+        var remaining = new AtomicInteger(4);
+        askedFor = Binding.Chained.of(linked(ALGO.digest("link")).getTrust()).link();
+        reply(linked(ALGO.digest("link")), remaining);
+        assertEquals(0, toldLetIn.get(), "that is the view that it asked for");
+        askedFor = VIEW;
+        reply(linked(ALGO.digest("false")), remaining);
+        reply(linked(ALGO.digest("other")), remaining);
+        assertEquals(1, toldLetIn.get());
+        assertFalse(complete.isDone());
     }
 
     /** Else the joining member would refuse the votes of the others on the next view */
@@ -496,7 +513,7 @@ public class GatewayReplyTest {
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
                          new Binding.Round(askedFor, 2, _ -> present, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
-                                           logs), reply);
+                                           logs, letIn, _ -> toldLetIn.incrementAndGet()), reply);
     }
 
     private static HexBloome diadem(String content) {

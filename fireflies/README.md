@@ -134,6 +134,11 @@ held until the next view, or until it is heard after all. An observer that has a
 holds it as well. No observer holds a member that the view cannot do without. One that does not know what it has voted for
 refuses, as does one that is in another view than the member asks for.
 
+When more join at once than the observers have places for (`maxPending`), a member can be let in by one observer while
+the others refused it. It then asks them again for the view that it wanted to join. For half of the time to rebut after
+the next view is installed, every member that came there from the view it names answers, observer or not.
+It does not wait for one that never answers: soon after the first answer that it was let in, it asks all of them anew.
+
 The member goes on in the old view only if so many observers take it back, within a quarter of that time, that the rest
 cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself. It can still be voted out afterwards,
 as any member can: with a faulty observer among them while somebody else joins, or if others shun it for what it did.
