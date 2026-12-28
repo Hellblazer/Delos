@@ -112,7 +112,8 @@ that may still answer stay in the view. The vote also waits until no join has co
 for 200, but for 300 rounds more in all, whatever comes meanwhile. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
-consensus on the membership.
+consensus on the membership. A majority of equal votes is confirmed, and a majority of equal confirmations installs the
+view, in the gossip round in which it is there. A timer is only for votes that differ or do not come.
 
 #### Shunning
 
