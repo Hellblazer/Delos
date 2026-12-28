@@ -540,6 +540,14 @@ public class Ethereal {
     }
 
     /**
+     * Whether this member is behind the others and makes no units until it has caught up, so that nothing it is given now
+     * is ordered before then
+     */
+    public boolean isWaiting() {
+        return creator.isWaiting();
+    }
+
+    /**
      * Whether this member may make units of the epoch. It may not if it would halt when the one after it opens: were it one
      * of the quorum that ends this one, more than f could halt. A member whose epoch was closed on it orders no more, so it
      * soon enters none

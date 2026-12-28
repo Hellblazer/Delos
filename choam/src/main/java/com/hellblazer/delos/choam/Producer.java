@@ -40,6 +40,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -64,6 +65,7 @@ public class Producer {
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
     private final        com.hellblazer.delos.choam.consensus.ConsensusOracle consensusOracle;
     private final        HaltWatch                    haltWatch;
+    private final        BooleanSupplier              isBehind;
     private final        TxDataSource                 ds;
     private              Map<Digest, PendingBlock>    pending;  // Either EvictingPendingStore or legacy map
     private              Map<Digest, List<Validate>>  pendingValidations;  // Either EvictingPendingStore or legacy map
@@ -208,6 +210,7 @@ public class Producer {
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
+        this.isBehind = ethereal::isWaiting;
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler,
                                      etherealConfig);
@@ -300,6 +303,14 @@ public class Producer {
             return SubmitResult.newBuilder()
                                .setResult(Result.UNAVAILABLE)
                                .setErrorMsg("consensus halted in epoch: " + halted.getAsInt())
+                               .build();
+        }
+
+        if (isBehind.getAsBoolean()) {
+            // It takes transactions again when it has caught up. Another member can order this one now
+            return SubmitResult.newBuilder()
+                               .setResult(Result.UNAVAILABLE)
+                               .setErrorMsg("this member is behind in consensus")
                                .build();
         }
 

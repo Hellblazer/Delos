@@ -70,6 +70,7 @@ public class Creator {
     private final        Verifier[]                           verifiers;
     private final        IntPredicate                         mayEnter;
     private final        NavigableMap<Integer, ByteString>    ahead      = new TreeMap<>(); // the epochs it may not enter yet
+    private volatile     boolean                              waiting; // for one of those
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
                    Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers) {
@@ -206,6 +207,11 @@ public class Creator {
         }
     }
 
+    /** Whether an epoch has ended and this member may not enter the next yet, so that it makes no units of it */
+    boolean isWaiting() {
+        return waiting;
+    }
+
     /** Enter the newest of the epochs that this member had to wait with and may enter by now, if any */
     synchronized void resume() {
         for (var next : ahead.descendingMap().entrySet()) {
@@ -223,6 +229,7 @@ public class Creator {
             newEpoch(target, proof, from);
             return true;
         }
+        waiting = target > epoch.get();
         if (ahead.putIfAbsent(target, proof) == null) {
             log.info("Waiting to enter epoch: {}, too much before it is not ordered here on: {}", target,
                      conf.logLabel());
@@ -429,6 +436,7 @@ public class Creator {
             this.epoch.set(targetEpoch);
             resetEpoch(targetEpoch);
             ahead.headMap(targetEpoch, true).clear();
+            waiting = !ahead.isEmpty();
             epochProof.set(epochProofBuilder.apply(targetEpoch));
             log.debug("Transitioning to new epoch: {} from {} on: {}",
                       targetEpoch, currentEpoch, conf.logLabel());
