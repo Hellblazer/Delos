@@ -712,6 +712,15 @@ public class CheckpointRestoreTest {
         }
     }
 
+    /** That connection is one of the database's own. It closes with it */
+    @Test
+    public void aTriggerThatClosesItsConnectionClosesNoOther() throws Exception {
+        checkpointsAreEqual(List.of("create table told(names varchar)", "create table t(id int primary key)",
+                                    "create trigger g after insert on t for each row call '%s'".formatted(
+                                    ClosesItsConnection.class.getName()), "alter table t rename to u",
+                                    "insert into u values (1)"), List.of("insert into u values (2)"));
+    }
+
     /** A trigger is told the names of its table and schema once, when it is made, and those can change after it */
     @ParameterizedTest
     @ValueSource(strings = { "alter table s.t rename to s.u", "alter table s.t add column c int",
@@ -799,6 +808,22 @@ public class CheckpointRestoreTest {
             try (var create = connection.createStatement()) {
                 create.execute("create table if not exists read(id int)");
             }
+        }
+    }
+
+    public static class ClosesItsConnection extends SaysNames {
+        private java.sql.Connection connection;
+
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            this.connection = connection;
+        }
+
+        @Override
+        public void close() throws SQLException {
+            connection.close();
         }
     }
 

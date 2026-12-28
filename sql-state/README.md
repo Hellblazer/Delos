@@ -303,6 +303,10 @@ Likewise, it's important in the Java stored procedures, functions and triggers t
 not
 enforced at the moment.
 
+The `init` of a trigger can run at other times on other members: when the trigger is made, when a member restores a
+checkpoint or opens its database, and at the next use after its table, a column of it or its schema was given another
+name. So it should only keep what it is told, and leave the reading and writing of tables to `fire`.
+
 ## Checkpointing and Bootstrapping
 
 Checkpoints are implemented with H2's _SCRIPT_ command, which dumps the current database state in a form that will

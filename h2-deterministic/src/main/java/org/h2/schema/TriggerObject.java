@@ -54,7 +54,7 @@ public final class TriggerObject extends SchemaObject {
     private String triggerClassName;
     private String triggerSource;
     private Trigger triggerCallback;
-    private Trigger former; // Delos: told names that have changed, until there is another in its place
+    private Trigger former; // Delos: told names that have changed, the last one before this. Closed with the database
 
     public TriggerObject(Schema schema, int id, String name, Table table) {
         super(schema, id, name, Trace.TRIGGER);
@@ -91,7 +91,6 @@ public final class TriggerObject extends SchemaObject {
             triggerCallback = (Trigger) obj;
             triggerCallback.init(c2, getSchema().getName(), getName(),
                     table.getName(), before, typeMask);
-            closeFormer();
             return triggerCallback;
         } catch (Throwable e) {
             // try again later
@@ -110,7 +109,8 @@ public final class TriggerObject extends SchemaObject {
     /**
      * Delos: the trigger, its table or its schema has another name. The Java object was told the old one, also that which a
      * table has while it is copied, and a member that restores this tells its own the new one. So a new object is made when
-     * the trigger is called next.
+     * the trigger is called next. The former one is not closed before the database is: it may close the connection of its
+     * init, and with that the database.
      */
     public synchronized void initAgain() {
         if (triggerCallback != null) {
