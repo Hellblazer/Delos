@@ -118,7 +118,7 @@ public class MtlsThreeTierBootstrapTest {
         identities.forEach((id, identity) -> {
             // Provision X509 certificate from KERI identity
             certs.put(id, identity.provision(Instant.now(), Duration.ofDays(1), SignatureAlgorithm.DEFAULT));
-            // A free port of the system's choice, not given to another node before
+            // A free port, not given to another node before
             var port = Utils.allocatePort();
             while (!ports.add(port)) {
                 port = Utils.allocatePort();
