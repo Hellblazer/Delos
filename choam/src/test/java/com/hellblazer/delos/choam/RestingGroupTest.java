@@ -7,6 +7,10 @@
  */
 package com.hellblazer.delos.choam;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -31,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -47,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -61,7 +67,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(300)
 public class RestingGroupTest {
-    private static final int VIEWS = 3;
+    private static final int REFUSED = 5;
+    private static final int VIEWS   = 3;
 
     private Map<Digest, CHOAM>                         choams;
     private Map<Digest, ConcurrentLinkedQueue<Digest>> executed;
@@ -157,6 +164,44 @@ public class RestingGroupTest {
                                                                   .allMatch(c -> c.currentHeight() != null
                                                                   && c.currentHeight().longValue() >= 2)),
                    () -> "not chosen, heights: " + choams.values().stream().map(CHOAM::currentHeight).toList());
+    }
+
+    /**
+     * The last units of a committee have no room for what comes then. A member refuses it and has nothing left to say, and
+     * the next committee must not be long in coming
+     */
+    @Test
+    public void whatIsRefusedIsExecutedInTime() throws Exception {
+        var refused = new AtomicInteger();
+        var logger = (Logger) LoggerFactory.getLogger(Session.class);
+        var level = logger.getLevel();
+        var counter = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("BUFFER_FULL")) {
+                    refused.incrementAndGet();
+                }
+            }
+        };
+        counter.start();
+        logger.setLevel(Level.TRACE);
+        logger.addAppender(counter);
+        try {
+            start(4);
+            var from = List.copyOf(choams.values());
+            var slowest = 0L;
+            var submitted = 0;
+            // several, and on a slow machine, where they are rare, at least one
+            for (; refused.get() == 0 || submitted < 400 && refused.get() < REFUSED; submitted++) {
+                var began = System.nanoTime();
+                submit(from.get(submitted % from.size()).getSession(), submitted);
+                slowest = Math.max(slowest, (System.nanoTime() - began) / 1_000_000);
+            }
+            assertTrue(slowest < 20_000, "waited for the slowest pace, ms: " + slowest);
+        } finally {
+            logger.detachAppender(counter);
+            logger.setLevel(level);
+        }
     }
 
     private void start(int cardinality) throws Exception {
