@@ -409,6 +409,43 @@ public class KnownKeysTest {
         }
     }
 
+    /** The copy has other interactions, so it refuses these until the rotation comes. They are not tried each time */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void whatIsRefusedIsNotTriedWithEachAnswer(boolean rotations) throws Exception {
+        var tried = new AtomicInteger();
+        copy = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                tried.incrementAndGet();
+                return super.append(event);
+            }
+        };
+        known = new KnownKeys(copy);
+        var thief = new Controller(OWNER);
+        thief.interact();
+        learn(thief);
+        tried.set(0);
+        var forger = new Controller(OWNER);
+        var asked = new AtomicInteger();
+        assertFalse(known.learn(owner.identifier(), _ -> {
+            asked.incrementAndGet();
+            var next = forger.log().getEventsCount();
+            if (rotations) {
+                forger.id.rotate();
+            }
+            forger.interact();
+            var answer = KERL_.newBuilder();
+            forger.log().getEventsList().stream().skip(next).forEach(answer::addEvents);
+            if (rotations) {
+                answer.getEventsBuilder(0).getRotationBuilder().getCommonBuilder().clearAuthentication();
+            }
+            return answer.build();
+        }));
+        assertEquals(rotations ? 1 : 100, asked.get(), "asked");
+        assertTrue(tried.get() <= 3, "tried: " + tried);
+    }
+
     /** Whoever has the next key too is refused, whether the log is presented or learned */
     @Test
     public void theFirstLogOfAStrangerIsKept() throws Exception {

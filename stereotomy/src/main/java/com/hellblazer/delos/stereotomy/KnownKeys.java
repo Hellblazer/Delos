@@ -559,12 +559,15 @@ public class KnownKeys implements Verifiers {
             if (first.getSequenceNumber().longValue() != 0 && !first.getPriorEventDigest().equals(after)) {
                 return false; // it does not go on from what was asked for
             }
+            var refused = waiting.getEventsCount() > 0;
+            var rotated = goesOnFrom(current(identifier), answer);
             waiting.addAllEvents(answer.getEventsList());
             var events = waiting.build();
             if (stranger(identifier) == null && kerl.getKeyState(identifier) == null) {
                 return false;
             }
-            if (learnFrom(identifier, events)) {
+            // Only a rotation changes that those before were refused
+            if ((!refused || rotated) && learnFrom(identifier, events)) {
                 return true;
             }
             var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
@@ -575,13 +578,22 @@ public class KnownKeys implements Verifiers {
             }
             if (held != null && held.hash(kerl.getDigestAlgorithm()).equals(digest)) {
                 waiting.clear();
-            } else if (!(end instanceof InteractionEvent) || events.getSerializedSize() > maxStrangers / 4) {
+            } else if (rotated || !(end instanceof InteractionEvent) || events.getSerializedSize() > maxStrangers / 4) {
                 return false;
             }
             reached = end.getSequenceNumber().longValue();
             after = digest;
         }
         return false;
+    }
+
+    /** Whether there is an establishment event after the one with the keys */
+    private static boolean goesOnFrom(Optional<EstablishmentSeal> keys, KERL_ events) {
+        return events.getEventsList()
+                     .stream()
+                     .map(e -> ProtobufEventFactory.from(e).event())
+                     .anyMatch(e -> e instanceof EstablishmentEvent && keys.map(
+                     k -> Long.compareUnsigned(e.getSequenceNumber().longValue(), k.sequenceNumber()) > 0).orElse(true));
     }
 
     @Override
