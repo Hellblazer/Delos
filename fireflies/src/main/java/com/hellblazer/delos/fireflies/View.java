@@ -997,7 +997,7 @@ public class View {
         final var attempt = level / 2;
         final var held = attempt == 0 ? 0L : (long) roundsAfter(attempt - 1) * context.timeToLive();
         final var rounds = 2 * (viewManagement.mostRoundsToWait() + held) * awaited.times;
-        final var nanos = 4 * params.rebuttalTime().toNanos() * awaited.times;
+        final var nanos = 4 * params.rebuttalTime().plus(params.quietTime()).toNanos() * awaited.times;
         final var since = System.nanoTime() - awaited.nanos;
         final var late = round - awaited.round >= rounds && since >= nanos;
         final var missing = new TreeSet<>(viewManagement.observers());

@@ -452,15 +452,13 @@ public class ViewManagement {
             shunnedNow();
 
             final var lost = observers.contains(member.id);
-            view.hasten(30);
+            view.hasten(delayOf(SHUN_QUIESCENCE_ROUNDS));
             if (lost) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                // Schedule view change with stabilization window to allow leave/shun propagation
-                // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
-                // before ballot creation, preventing ballot divergence on leaves
+                // The time for the others to hear of it and shun it too, so that the ballots do not differ
                 // Only schedule if not already scheduled/ongoing - allows concurrent leaves to share same window
                 if (!view.isViewChangeScheduledOrOngoing()) {
-                    view.scheduleViewChange(30);
+                    view.scheduleViewChange(delayOf(SHUN_QUIESCENCE_ROUNDS));
                 }
             }
         });
