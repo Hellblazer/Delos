@@ -746,6 +746,12 @@ public class CheckpointRestoreTest {
         isToldOfTheDrop(ReadsAtTheStart.class, change, "drop table read", drop);
     }
 
+    /** Whoever drops it holds the lock that its init waits for */
+    @Test
+    public void aTriggerThatCreatesATableAtItsStartIsToldOfItsDrop() throws Exception {
+        isToldOfTheDrop(CreatesAtTheStart.class, "alter table s.t rename to s.u", "drop trigger s.g");
+    }
+
     private void isToldOfTheDrop(Class<?> trigger, String change, String... drop) throws Exception {
         checkpointsAreEqual(List.of("create schema s", "create table told(names varchar)", "create table read(id int)",
                                     "create table s.t(id int primary key, n int)",
@@ -781,6 +787,17 @@ public class CheckpointRestoreTest {
             super.init(connection, schema, trigger, table, before, type);
             try (var query = connection.createStatement()) {
                 query.executeQuery("select count(*) from read");
+            }
+        }
+    }
+
+    public static class CreatesAtTheStart extends SaysDropped {
+        @Override
+        public void init(java.sql.Connection connection, String schema, String trigger, String table, boolean before,
+                         int type) throws SQLException {
+            super.init(connection, schema, trigger, table, before, type);
+            try (var create = connection.createStatement()) {
+                create.execute("create table if not exists read(id int)");
             }
         }
     }
