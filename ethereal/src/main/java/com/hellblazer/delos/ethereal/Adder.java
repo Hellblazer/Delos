@@ -158,7 +158,7 @@ public class Adder {
     // A creator's units are taken at the WINDOW heights which follow what the dag holds of its chain in this epoch, and no
     // others. The window moves only as the dag gains the first of them, so the unit it is waiting for always has room,
     // whatever else the creator sends and in whatever order. A unit further on is deferred: nothing of it is kept, and as
-    // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
+    // have() does not name it, it is offered again. There is one unit per (creator, height), see
     // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
     private static final int                        WINDOW          = 3;
 

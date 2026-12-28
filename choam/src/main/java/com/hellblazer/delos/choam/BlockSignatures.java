@@ -197,7 +197,7 @@ class BlockSignatures implements BlockCertifierService {
         try {
             final var answer = Validations.newBuilder();
             var room = MOST_ANSWERED;
-            for (var block : asked.getBlocksList().stream().limit(MOST_ASKED).toList()) {
+            for (var block : asked.getBlocksList().stream().limit(MOST_ASKED).distinct().toList()) {
                 final var hash = view.wellFormed("hash", () -> Digest.from(block.getHash()));
                 if (hash == null) {
                     break;
@@ -377,10 +377,12 @@ class BlockSignatures implements BlockCertifierService {
         private void sendAll() {
             var ended = false;
             try {
+                var last = stopped;
                 for (var batch = next(); batch != null; batch = next()) {
                     if (!sent(batch)) {
-                        failed(batch);
+                        failed(batch, last);
                     }
+                    last = stopped;
                 }
                 ended = true;
             } finally {
@@ -429,16 +431,23 @@ class BlockSignatures implements BlockCertifierService {
             }
         }
 
-        /** It may not have begun the view yet, or be down. These go again after a while, before any made since */
-        private void failed(List<Validate> batch) {
+        /**
+         * It may not have begun the view yet, or be down. These go again after a while, before any made since. Once this
+         * member has stopped they go again at once, and only what was on its way before that
+         */
+        private void failed(List<Validate> batch, boolean last) {
             final Duration wait;
             synchronized (unsent) {
-                if (stopped) {
+                if (last) {
                     return;
                 }
                 batch.reversed().forEach(v -> unsent.putFirst(Digest.from(v.getHash()), v));
                 while (unsent.size() > MOST_SENT) {
                     unsent.pollFirstEntry();
+                }
+                if (stopped) {
+                    resting = false;
+                    return;
                 }
                 if (resting) {
                     return;

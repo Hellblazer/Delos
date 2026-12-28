@@ -34,15 +34,21 @@ import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.ServerInterceptor;
 import io.grpc.Status;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +61,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -85,6 +92,7 @@ public class RestingGroupTest {
     private Map<Digest, ConcurrentLinkedQueue<Digest>> executed;
     private ExecutorService                            executor;
     private Function<Digest, List<ServerInterceptor>>  interceptors = _ -> List.of();
+    private int                                        mostInAUnit  = 10_000;
     private Map<Digest, Router>                        routers;
     private ScheduledExecutorService                   scheduler;
 
@@ -120,6 +128,7 @@ public class RestingGroupTest {
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(10))
                                                               .setBatchInterval(Duration.ofMillis(50))
+                                                              .setMaxBatchCount(mostInAUnit)
                                                               .setEthereal(Config.newBuilder()
                                                                                  .setNumberOfEpochs(2)
                                                                                  .setEpochLength(11)
@@ -222,6 +231,53 @@ public class RestingGroupTest {
             slowest = Math.max(slowest, (System.nanoTime() - began) / 1_000_000);
         }
         assertTrue(slowest < 20_000, "waited for the slowest pace, ms: " + slowest);
+    }
+
+    /**
+     * The units of an epoch have room for a few, so most of these are refused, also the last ones of a member that then has
+     * nothing else to say
+     */
+    @Test
+    public void whatIsRefusedIsExecutedInTime() throws Exception {
+        var refused = new AtomicInteger();
+        var logger = (Logger) LoggerFactory.getLogger(Session.class);
+        var level = logger.getLevel();
+        var counter = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("BUFFER_FULL")) {
+                    refused.incrementAndGet();
+                }
+            }
+        };
+        counter.start();
+        mostInAUnit = 1;
+        start(4);
+        logger.setLevel(Level.TRACE);
+        logger.addAppender(counter);
+        try (var clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            var from = List.copyOf(choams.values());
+            for (int burst = 0; burst < 5; burst++) {
+                var began = System.nanoTime();
+                var waits = new ArrayList<Future<?>>();
+                for (int i = 0; i < 80; i++) {
+                    var id = burst * 1_000 + i;
+                    waits.add(clients.submit(() -> {
+                        submit(from.get(id % from.size()).getSession(), id);
+                        return null;
+                    }));
+                }
+                for (var wait : waits) {
+                    wait.get();
+                }
+                var took = (System.nanoTime() - began) / 1_000_000;
+                assertTrue(took < 20_000, "waited for the slowest pace, ms: " + took);
+            }
+        } finally {
+            logger.detachAppender(counter);
+            logger.setLevel(level);
+        }
+        assertTrue(refused.get() > 0, "none was refused");
     }
 
     /** Refuses the calls, as if they were lost. The test is given the method and who calls */

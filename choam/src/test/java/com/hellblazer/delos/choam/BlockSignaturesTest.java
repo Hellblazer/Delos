@@ -9,6 +9,7 @@ package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.*;
@@ -26,6 +27,11 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Metadata;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.Status;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +62,7 @@ public class BlockSignaturesTest {
     private final List<Seat>               seats = new ArrayList<>();
     private       Context<Member>          context;
     private       ExecutorService          executor;
+    private       List<ServerInterceptor>  interceptors = List.of();
     private       List<SigningMember>      members;
     private       String                   prefix;
     private       ScheduledExecutorService scheduler;
@@ -207,15 +214,15 @@ public class BlockSignaturesTest {
         assertEquals(0, b.unsynced.get());
     }
 
-    /** One that gives a majority for one block at a time is not the only one asked */
+    /** One that gives a majority for one block at a time is not asked for the next before the others were */
     @Test
     public void goesOnToTheNextMember() {
-        var stingy = seat(members.get(1), 1_000);
-        var generous = seat(members.get(2), 1_000);
-        var blocks = IntStream.range(1, 61).mapToObj(BlockSignaturesTest::block).toList();
-        stingy.stingy = true;
-        for (var block : blocks) { // fewer than are asked for at once
-            for (var s : List.of(stingy, generous)) {
+        var one = seat(members.get(1), 1_000);
+        var other = seat(members.get(2), 1_000);
+        var blocks = IntStream.range(1, 9).mapToObj(BlockSignaturesTest::block).toList(); // all are asked for at once
+        for (var s : List.of(one, other)) {
+            s.stingy = true;
+            for (var block : blocks) {
                 s.made(block);
                 members.subList(1, 4).forEach(m -> s.valid.computeIfAbsent(block.hash, _ -> new ConcurrentHashMap<>())
                                                           .put(m, sign(m, block)));
@@ -225,7 +232,43 @@ public class BlockSignaturesTest {
         blocks.forEach(a::made);
         a.signatures.start();
         blocks.forEach(block -> eventually("still lacks: " + block.height(), () -> a.on(block).size() >= MAJORITY));
-        assertTrue(stingy.syncs.get() < 5, "asked over and over: " + stingy.syncs);
+        assertEquals(blocks.size(), one.syncs.get() + other.syncs.get(), "answers");
+        assertTrue(Math.abs(one.syncs.get() - other.syncs.get()) <= 1,
+                   "one is asked over and over: " + one.syncs + ", " + other.syncs);
+    }
+
+    /** The first to have the last block of a view leaves while its signature is on the way, and that gets lost */
+    @Test
+    public void whatWasOnItsWayAtTheStopIsSentOnceMore() throws Exception {
+        var arrived = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        interceptors = List.of(new ServerInterceptor() {
+            @Override
+            public <Q, A> ServerCall.Listener<Q> interceptCall(ServerCall<Q, A> call, Metadata headers,
+                                                               ServerCallHandler<Q, A> next) {
+                if (arrived.getCount() == 0) {
+                    return next.startCall(call, headers);
+                }
+                arrived.countDown();
+                try {
+                    stopped.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                call.close(Status.UNAVAILABLE, new Metadata());
+                return new ServerCall.Listener<>() {
+                };
+            }
+        });
+        var b = seat(members.get(1), 1_000);
+        interceptors = List.of();
+        var a = seat(members.get(0), 1_000);
+        var block = block(1);
+        a.make(block);
+        assertTrue(arrived.await(20, TimeUnit.SECONDS));
+        a.signatures.stop();
+        stopped.countDown();
+        eventually("did not come", () -> b.signatures.waiting(block.hash).size() == 1);
     }
 
     /** Whoever passes a block on can add to its signatures. Those which are none do no harm */
@@ -288,7 +331,9 @@ public class BlockSignaturesTest {
 
         private Seat(SigningMember member, int mostWaiting) {
             this.member = member;
-            router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(),
+                                                              RouterImpl::defaultServerLimit, null, interceptors, null,
+                                                              executor);
             params = Parameters.newBuilder()
                                    .build(RuntimeParameters.newBuilder()
                                                            .setContext(context)

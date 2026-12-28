@@ -97,7 +97,8 @@ class Names {
 
     /**
      * The levels at which a member with these sums has something else than this one, or all if there are no sums. Whoever
-     * can choose names can have two sums be the same, so not every answer may depend on this.
+     * can choose names can have two sums be the same, so now and then an answer has to be given without sums. That counts as
+     * something else, so the filter of this member is also replaced in the end when all sums are the same.
      */
     synchronized boolean[] differing(List<Long> others) {
         renew();
