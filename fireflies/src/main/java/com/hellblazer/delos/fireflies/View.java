@@ -562,8 +562,8 @@ public class View {
                 return false;
             }
             final var note = held.getNote().getHash();
-            final var first = withoutView.compute(held.getId(), (_, since) -> since != null && since.view.equals(view)
-            && since.note.equals(note) ? since : new NoView(view, note, System.nanoTime(), currentRound()));
+            final var first = withoutView.compute(held.getId(), (_, since) -> since != null && since.note.equals(note)
+            ? since : new NoView(note, System.nanoTime(), currentRound()));
             return hasPassed(1, first.since, first.round);
         });
         if (over) {
@@ -4074,6 +4074,7 @@ public class View {
                     return behind;
                 }
                 validate(from, request);
+                hasView(from);
 
                 Participant member = context.getActiveMember(from);
                 if (member != null && rejoining.containsKey(from)
@@ -4198,8 +4199,8 @@ public class View {
         }
     }
 
-    /** Since when the process of a member answers that it has no view, while the others are in this one and hold this note */
-    private record NoView(Digest view, Digest note, long since, int round) {
+    /** Since when the process of a member answers that it has no view, while this is its last note. It makes one in each view */
+    private record NoView(Digest note, long since, int round) {
     }
 
     /** A gossip exchange under way: with the member, on the ring */

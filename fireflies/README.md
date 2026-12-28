@@ -246,8 +246,9 @@ on that ring. An accused member can rebut; if it does not do so before its rebut
 it is back with a later note. The next view leaves it out if enough of the observers have shunned it.
 
 A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
-as an accused member has to rebut. If it still says so after that, and has said nothing else meanwhile, it is accused
-like one that cannot be reached. So a member whose view was stopped while its process goes on is left out as well.
+as an accused member has to rebut, across view changes too. If it still says so after that, and its view has said nothing
+and made no note meanwhile, it is accused like one that cannot be reached. So a member whose view was stopped while its
+process goes on is left out as well.
 
 ### `Context<Member>`
 

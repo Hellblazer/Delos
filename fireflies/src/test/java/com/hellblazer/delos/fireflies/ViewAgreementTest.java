@@ -1099,6 +1099,10 @@ public class ViewAgreementTest {
             org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refusal);
             view.gossip(link, ring, view.currentView());
         }
+
+        private void sayToUpdate(io.grpc.StatusRuntimeException refusal) {
+            view.handleSRE("update", ring, successor, view.currentView(), refusal);
+        }
     }
 
     private Refusing refusing() {
@@ -1126,6 +1130,57 @@ public class ViewAgreementTest {
         r.say(NO_VIEW);
         assertTrue(r.successor.isAccused());
         assertFalse(r.view.getShunnedMembers().contains(r.successor.getId()), "it can still rebut");
+    }
+
+    /** Views can change more often than that. A stopped member makes no note for the new one, as any other does */
+    @Test
+    public void theTimeWithoutAViewGoesOnInTheNextView() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var context = view.getContext();
+        var ttl = context.timeToLive();
+        var before = view.currentView();
+        // those next to it before and after
+        var rings = java.util.stream.IntStream.range(0, context.getRingCount()).boxed().toList();
+        java.util.function.Function<Digest, java.util.Optional<Integer>> ringTo = id -> rings.stream().filter(ring -> {
+            var next = context.successor(ring, view.getNode(), context::isActive);
+            return next.getId().equals(id) && !next.isDisabled(ring);
+        }).findFirst();
+        var asked = new HashMap<Digest, Integer>();
+        views.stream().skip(1).map(v -> v.getNode().getId()).forEach(id -> ringTo.apply(id).ifPresent(ring -> asked.put(id, ring)));
+        asked.forEach((id, ring) -> view.handleSRE("update", ring, context.getMember(id), before, NO_VIEW));
+
+        var join = joinOf(member(), view);
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(observers(views), views);
+        finish(views, views);
+        assertNotEquals(before, view.currentView());
+
+        for (int i = 0; i < ttl * ttl; i++) {
+            view.tick();
+        }
+        var still = asked.keySet().stream().filter(id -> ringTo.apply(id).isPresent()).toList();
+        assertFalse(still.isEmpty(), "none is next to it any more");
+        still.forEach(id -> {
+            assertFalse(context.getMember(id).isAccused());
+            view.handleSRE("update", ringTo.apply(id).orElseThrow(), context.getMember(id), view.currentView(), NO_VIEW);
+            assertTrue(context.getMember(id).isAccused());
+        });
+    }
+
+    @Test
+    public void anUpdateFindsOutAsWell() {
+        var r = refusing();
+        r.sayToUpdate(NO_VIEW);
+        r.pass(r.rounds - 1);
+        r.sayToUpdate(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException());
+        r.pass(1);
+        r.sayToUpdate(NO_VIEW);
+        assertFalse(r.successor.isAccused(), "too early");
+        r.pass(r.rounds);
+        r.sayToUpdate(NO_VIEW);
+        assertTrue(r.successor.isAccused());
     }
 
     /** The process of a stopped view goes on with its limits and its keys. They do not give it more time */
@@ -1166,7 +1221,9 @@ public class ViewAgreementTest {
         var answers = Map.<String, java.util.function.Consumer<Refusing>>of(
         "gossip", r -> r.answer(), "not introduced", r -> r.say(io.grpc.Status.FAILED_PRECONDITION.asRuntimeException()),
         "note", r -> {
-            r.itself.getNode().nextNote();
+            do { // or it cannot be accused on the ring any more
+                r.itself.getNode().nextNote();
+            } while (!r.itself.getNode().getNote().getMask().get(r.ring));
             assertTrue(r.view.addToView(r.itself.getNode().getNote()));
         }, "taken back", r -> assertTrue(r.view.takesBack(r.successor.getNote())));
         answers.forEach((what, answer) -> {
