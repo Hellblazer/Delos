@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.TxDataSource;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.ethereal.ClosedLogException;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.ConsensusLog;
 import com.hellblazer.delos.ethereal.Config.Builder;
@@ -39,6 +40,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -63,6 +65,7 @@ public class Producer {
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
     private final        com.hellblazer.delos.choam.consensus.ConsensusOracle consensusOracle;
     private final        HaltWatch                    haltWatch;
+    private final        BooleanSupplier              isBehind;
     private final        TxDataSource                 ds;
     private              Map<Digest, PendingBlock>    pending;  // Either EvictingPendingStore or legacy map
     private              Map<Digest, List<Validate>>  pendingValidations;  // Either EvictingPendingStore or legacy map
@@ -207,6 +210,7 @@ public class Producer {
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
+        this.isBehind = ethereal::isWaiting;
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler,
                                      etherealConfig);
@@ -299,6 +303,14 @@ public class Producer {
             return SubmitResult.newBuilder()
                                .setResult(Result.UNAVAILABLE)
                                .setErrorMsg("consensus halted in epoch: " + halted.getAsInt())
+                               .build();
+        }
+
+        if (isBehind.getAsBoolean()) {
+            // It takes transactions again when it has caught up. Another member can order this one now
+            return SubmitResult.newBuilder()
+                               .setResult(Result.UNAVAILABLE)
+                               .setErrorMsg("this member is behind in consensus")
                                .build();
         }
 
@@ -402,11 +414,11 @@ public class Producer {
 
     /** Units of the new epoch are about to be made: they may be given data again */
     private void epochOpened(Integer e) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             if (!finalBlock.isEnding()) {
                 ds.reset();
             }
-        }, log));
+        });
     }
 
     /**
@@ -414,7 +426,7 @@ public class Producer {
      * also at a member which lags and opened this one while still in that one.
      */
     private void newEpoch(Integer e) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             this.epoch.set(e);
             log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
             assembly.newEpoch();
@@ -428,7 +440,7 @@ public class Producer {
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);
-        }, log));
+        });
     }
 
     /**
@@ -436,7 +448,7 @@ public class Producer {
      * told they are published. The rest of what is in the units, {@link #offerAgain} sees to.
      */
     private void submitAgain(List<ByteString> lost) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             var transactions = lost.stream().map(data -> {
                 try {
                     return UnitData.parseFrom(data).getTransactionsList();
@@ -450,7 +462,7 @@ public class Producer {
                          epoch, params().member().getId());
                 ds.offerAgain(transactions);
             }
-        }, log));
+        });
     }
 
     private Parameters params() {
@@ -713,12 +725,25 @@ public class Producer {
     }
 
     private void serial(List<ByteString> preblock, Boolean endsEpoch) {
+        inSequence(() -> create(preblock, endsEpoch));
+    }
+
+    /** One after the other. Consensus can still tell something while this is closed: nobody waits for that any more */
+    private void inSequence(Runnable action) {
         try {
-            serialize.execute(Utils.wrapped(() -> create(preblock, endsEpoch), log));
-        } catch (Throwable e) {
-            if (!(e instanceof RejectedExecutionException ree)) {
-                log.error("cannot serialize preblock processing: {} on: {}", preblock, params().member().getId(), e);
-            }
+            serialize.execute(Utils.wrapped(() -> {
+                try {
+                    action.run();
+                } catch (ClosedLogException e) {
+                    if (!stopped.get()) {
+                        throw e;
+                    }
+                    // what was still queued finds the log of this view closed
+                    log.trace("Closed: {} on: {}", getViewId(), params().member().getId());
+                }
+            }, log));
+        } catch (RejectedExecutionException e) {
+            log.trace("Closed: {} on: {}", getViewId(), params().member().getId());
         }
     }
 
@@ -882,7 +907,7 @@ public class Producer {
                 return;
             }
             // What came before the restart is now in the queue, and this is behind it
-            serialize.execute(Utils.wrapped(Producer.this::replayed, log));
+            inSequence(Producer.this::replayed);
         }
     }
 }

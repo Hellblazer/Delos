@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -251,6 +252,42 @@ public class CreatorAfterShareTest {
         creator.consume(ofTheNextEpoch(share));
 
         assertEquals(List.of(0), sent.stream().map(Unit::epoch).toList());
+    }
+
+    @Test
+    public void saysThatItWaitsUntilItMayEnterTheNextEpoch() {
+        var may = new AtomicBoolean();
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
+                           .setNumberOfEpochs(-1).setSigner(members.get(0)).build();
+        var creator = new Creator(config, () -> ByteString.EMPTY, lastTiming, sent::add, _ -> new EpochProofBuilder() {
+            @Override
+            public ByteString buildShare(Unit lastTimingUnit) {
+                return ByteString.EMPTY;
+            }
+
+            @Override
+            public ByteString tryBuilding(Unit unit) {
+                return null;
+            }
+
+            @Override
+            public boolean verify(Unit unit) {
+                return true;
+            }
+        }, members.toArray(Verifier[]::new), epoch -> epoch == 0 || may.get(), _ -> true, System::nanoTime);
+        creator.start();
+        assertFalse(creator.isWaiting());
+
+        creator.consume(PreUnit.newFreeUnit((short) 1, 1, new Unit[4], 0, ByteString.copyFromUtf8("proof"),
+                                            DigestAlgorithm.DEFAULT, members.get(1)));
+        assertTrue(creator.isWaiting());
+        creator.resume();
+        assertTrue(creator.isWaiting());
+
+        may.set(true);
+        creator.resume();
+        assertFalse(creator.isWaiting());
+        assertEquals(List.of(0, 1), sent.stream().map(Unit::epoch).toList());
     }
 
     @Test

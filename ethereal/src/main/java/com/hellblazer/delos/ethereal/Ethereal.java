@@ -36,6 +36,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
@@ -339,6 +340,50 @@ public class Ethereal {
     }
 
     public Processor processor() {
+        final var open = openProcessor();
+        return new Processor() {
+            @Override
+            public Gossip gossip(Digest context) {
+                return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
+            }
+
+            @Override
+            public Update gossip(Gossip gossip) {
+                return unlessStopped(() -> open.gossip(gossip), Update.getDefaultInstance());
+            }
+
+            @Override
+            public Update update(Update update) {
+                return unlessStopped(() -> open.update(update), Update.getDefaultInstance());
+            }
+
+            @Override
+            public void updateFrom(Update update) {
+                unlessStopped(() -> {
+                    open.updateFrom(update);
+                    return null;
+                }, null);
+            }
+        };
+    }
+
+    /**
+     * A message can still be on its way when this stops, and finds the log closed. Nothing is said then, as nothing is
+     * once this has stopped. A log that fails is a failure also then.
+     */
+    private <T> T unlessStopped(Supplier<T> exchange, T nothing) {
+        try {
+            return exchange.get();
+        } catch (ClosedLogException e) {
+            if (!stopped) {
+                throw e;
+            }
+            log.trace("Stopped: {} on: {}", e.getMessage(), config.logLabel());
+            return nothing;
+        }
+    }
+
+    private Processor openProcessor() {
         return new Processor() {
             @Override
             public Gossip gossip(Digest context) {
@@ -483,7 +528,11 @@ public class Ethereal {
             try {
                 rest = creator.wake();
             } catch (Throwable e) { // without this thread the member would only follow the others
-                log.error("Error making a unit on: {}", config.logLabel(), e);
+                if (stopped && e instanceof ClosedLogException) {
+                    log.trace("Stopped: {} on: {}", e.getMessage(), config.logLabel());
+                } else {
+                    log.error("Error making a unit on: {}", config.logLabel(), e);
+                }
             }
             try {
                 if (wake.tryAcquire(rest, TimeUnit.NANOSECONDS)) {
@@ -525,6 +574,14 @@ public class Ethereal {
         final var from = own.isEmpty() ? 0 : own.getLast().epoch();
         restoring = false;
         units.stream().filter(u -> u.epoch() >= from).forEach(this::consume);
+    }
+
+    /**
+     * Whether this member is behind the others and makes no units until it has caught up, so that nothing it is given now
+     * is ordered before then
+     */
+    public boolean isWaiting() {
+        return creator.isWaiting();
     }
 
     /**

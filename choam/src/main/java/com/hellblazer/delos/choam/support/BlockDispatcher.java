@@ -158,6 +158,6 @@ public class BlockDispatcher {
         if (preceding.height().equals(ULong.valueOf(0))) {
             return; // genesis, nothing below it
         }
-        store.gcFrom(preceding.height(), ULong.valueOf(preceding.block.getHeader().getLastCheckpoint()).add(1));
+        store.gcFrom(preceding.height(), ULong.valueOf(preceding.block.getHeader().getLastCheckpoint()));
     }
 }

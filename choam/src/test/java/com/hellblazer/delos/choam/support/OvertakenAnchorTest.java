@@ -171,8 +171,9 @@ public class OvertakenAnchorTest {
         chain.userBlocks(3).viewChange();   // 7, 8, 9 and view 10
         acceptCheckpoint();                 // 11
 
-        assertFalse(memberStore.containsBlock(ULong.valueOf(3)));
-        assertFalse(memberStore.containsBlock(ULong.valueOf(4)));
+        assertTrue(memberStore.containsBlock(ULong.valueOf(1)), "the checkpoints are retained");
+        IntStream.rangeClosed(2, 4)
+                 .forEach(i -> assertFalse(memberStore.containsBlock(ULong.valueOf(i)), "not collected: " + i));
         assertTrue(memberStore.containsBlock(ULong.valueOf(5)), "the view chain is retained");
         IntStream.rangeClosed(6, 11)
                  .forEach(i -> assertTrue(memberStore.containsBlock(ULong.valueOf(i)), "missing block: " + i));

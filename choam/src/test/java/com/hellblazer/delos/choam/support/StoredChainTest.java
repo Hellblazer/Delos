@@ -331,11 +331,14 @@ public class StoredChainTest {
                 broken.add("write " + write + ", in the put of " + putting[0].height() + ": " + t.getMessage());
             }
         };
-        written.openMap("BLOCKS", new Watched.Builder<>(commit));
-        written.openMap("HASHES", new Watched.Builder<ULong, Digest>(commit).valueType(new DigestType()));
-        written.openMap("HASH_TO_HEIGHT", new Watched.Builder<Digest, ULong>(commit).keyType(new DigestType()));
-        written.openMap("CERTIFICATIONS", new Watched.Builder<>(commit));
-        written.openMap("VIEW_CHAIN", new Watched.Builder<>(commit));
+        written.openMap("BLOCKS", new Watched.Builder<ULong, byte[]>(commit).keyType(new HeightType()));
+        written.openMap("HASHES", new Watched.Builder<ULong, Digest>(commit).keyType(new HeightType())
+                                                                             .valueType(new DigestType()));
+        written.openMap("HASH_TO_HEIGHT", new Watched.Builder<Digest, ULong>(commit).keyType(new DigestType())
+                                                                                     .valueType(new HeightType()));
+        written.openMap("CERTIFICATIONS", new Watched.Builder<ULong, byte[]>(commit).keyType(new HeightType()));
+        written.openMap("VIEW_CHAIN", new Watched.Builder<ULong, ULong>(commit).keyType(new HeightType())
+                                                                               .valueType(new HeightType()));
         var writing = new MVBlockStore(DIGEST, written);
         for (var block : blocks) {
             putting[0] = block;
@@ -526,7 +529,7 @@ public class StoredChainTest {
         written.setAutoCommitDelay(0);
         var other = new AtomicReference<Runnable>();
         var failure = new AtomicReference<Throwable>();
-        written.openMap("CERTIFICATIONS", new Watched.Builder<>(() -> {
+        written.openMap("CERTIFICATIONS", new Watched.Builder<ULong, byte[]>(() -> {
             var meanwhile = other.getAndSet(null);
             if (meanwhile == null) {
                 return;
@@ -543,7 +546,7 @@ public class StoredChainTest {
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
             }
-        }));
+        }).keyType(new HeightType()));
         var writing = new MVBlockStore(DIGEST, written);
         writing.put(genesis);
         other.set(() -> failing.accept(writing));

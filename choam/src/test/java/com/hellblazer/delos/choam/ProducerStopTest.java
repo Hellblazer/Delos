@@ -7,6 +7,10 @@
  */
 package com.hellblazer.delos.choam;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -31,6 +35,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import com.hellblazer.delos.ethereal.ClosedLogException;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.membership.Member;
@@ -43,12 +48,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.joou.ULong;
 import org.mockito.stubbing.Answer;
+import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +90,10 @@ public class ProducerStopTest {
             }
         }
         throw new NoSuchFieldException(name);
+    }
+
+    private static long errors(ListAppender<ILoggingEvent> logged) {
+        return List.copyOf(logged.list).stream().filter(e -> e.getLevel() == Level.ERROR).count();
     }
 
     private static boolean running(Object component) throws Exception {
@@ -201,11 +215,47 @@ public class ProducerStopTest {
             assertTrue(running(gossip), "gossip stopped with the last block");
             assertTrue(running(ethereal), "consensus stopped with the last block");
 
-            producer.stop(); // the committee is retired
+            // what is still queued finds the log of the view closed, which is no failure then
+            var inSequence = Producer.class.getDeclaredMethod("inSequence", Runnable.class);
+            inSequence.setAccessible(true);
+            var logger = (Logger) LoggerFactory.getLogger(Producer.class);
+            var logged = new ListAppender<ILoggingEvent>();
+            logged.start();
+            logger.addAppender(logged);
+            Runnable closed = () -> {
+                throw new ClosedLogException(Path.of("log"));
+            };
+            var release = new CountDownLatch(1);
+            try {
+                inSequence.invoke(producer, closed);
+                serialize.submit(() -> null).get(10, TimeUnit.SECONDS);
+                assertEquals(1, errors(logged), "a log that fails while the view goes on is not told");
+                serialize.submit(() -> release.await(10, TimeUnit.SECONDS));
+                inSequence.invoke(producer, closed);
+                inSequence.invoke(producer, (Runnable) () -> {
+                    throw new UncheckedIOException(new IOException("no room"));
+                });
+
+                producer.stop(); // the committee is retired
+
+                release.countDown();
+                assertTrue(serialize.awaitTermination(10, TimeUnit.SECONDS));
+                assertEquals(2, errors(logged), "a log closed with its view is told as a failure, or one that failed is not");
+            } finally {
+                release.countDown();
+                logger.detachAppender(logged);
+            }
 
             assertFalse(running(gossip), "gossip still running");
             assertFalse(running(ethereal), "consensus still running");
             assertTrue(serialize.isShutdown(), "serialize executor still running");
+
+            // consensus can be about to tell of an epoch when it is stopped, as when it starts from what it had stored
+            for (var told : List.of("newEpoch", "epochOpened")) {
+                var tell = Producer.class.getDeclaredMethod(told, Integer.class);
+                tell.setAccessible(true);
+                assertDoesNotThrow(() -> tell.invoke(producer, 1));
+            }
 
             // what was still going on in it then fails, and the member goes on with the next one
             var driven = Class.forName(Producer.class.getName() + "$DriveIn").getDeclaredConstructor(Producer.class);

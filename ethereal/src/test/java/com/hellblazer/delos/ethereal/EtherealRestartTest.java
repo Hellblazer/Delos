@@ -20,7 +20,9 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.memberships.ChRbcGossip;
+import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.LogEntry;
+import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
@@ -46,6 +50,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
@@ -271,6 +276,52 @@ public class EtherealRestartTest {
                               && e.getThrowableProxy().getCause() != null
                               && "no room".equals(e.getThrowableProxy().getCause().getMessage())),
                    "the failure to commit is not logged: " + logged.list);
+    }
+
+    /** The log is closed when consensus stops, and a message on its way then is no failure. While it runs that is one, and a log that fails always */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void aMessageWhichFindsTheLogClosedIsAnsweredWithNothing(boolean closed) {
+        var stopping = new AtomicBoolean();
+        var controller = new Ethereal[1];
+        var log = new ConsensusLog() {
+            @Override
+            public void append(LogEntry entry) {
+            }
+
+            @Override
+            public void close() {
+            }
+
+            @Override
+            public List<LogEntry> entries() {
+                return List.of();
+            }
+
+            @Override
+            public void sync() {
+                if (stopping.get()) {
+                    controller[0].stop(); // in the middle of the exchange
+                }
+                throw closed ? new ClosedLogException(dir) : new UncheckedIOException(new IOException("no room"));
+            }
+        };
+        controller[0] = controller((short) 0, log, new CopyOnWriteArrayList<>());
+        var processor = controller[0].processor();
+        controller[0].start();
+        try {
+            assertThrows(UncheckedIOException.class, () -> processor.gossip(CONTEXT));
+            assertThrows(UncheckedIOException.class, () -> processor.gossip(Gossip.getDefaultInstance()));
+            assertThrows(UncheckedIOException.class, () -> processor.update(Update.getDefaultInstance()));
+            stopping.set(true);
+            if (closed) {
+                assertEquals(Update.getDefaultInstance(), processor.update(Update.getDefaultInstance()));
+            } else {
+                assertThrows(UncheckedIOException.class, () -> processor.update(Update.getDefaultInstance()));
+            }
+        } finally {
+            controller[0].stop();
+        }
     }
 
     private Ethereal controller(short pid, ConsensusLog log, List<String> preblocks) {

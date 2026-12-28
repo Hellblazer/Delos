@@ -439,6 +439,9 @@ public final class Parser extends ParserBase {
     /** Delos: how deep the statement is nested */
     private final Nesting nesting = new Nesting();
 
+    /** Delos: see getRead */
+    private final LinkedHashSet<Table> read = new LinkedHashSet<>();
+
     /** The text is a statement, and not that of a view or a constraint that the group has accepted */
     private boolean ofSender;
 
@@ -473,6 +476,11 @@ public final class Parser extends ParserBase {
     /** Delos: how often the views and derived tables of the statement that was parsed are planned */
     public int getPlans() {
         return nesting.plans();
+    }
+
+    /** Delos: the tables and views that the statement names, also in the queries inside of it, in the order of the text */
+    public LinkedHashSet<Table> getRead() {
+        return read;
     }
 
     /** Delos: the work of planning the statement that was parsed, with the views and derived tables that it reads */
@@ -8127,6 +8135,7 @@ public final class Parser extends ParserBase {
 
     private Table readTableOrView(String tableName, boolean resolveMaterializedView) {
         Table table = findTableOrView(tableName, resolveMaterializedView);
+        read.add(table);
         // not for those that only read the database: they would count at the same time as who executes
         if (nesting.isLimited() && Work.isLimited() && table instanceof TableView) {
             TableView view = (TableView) table;

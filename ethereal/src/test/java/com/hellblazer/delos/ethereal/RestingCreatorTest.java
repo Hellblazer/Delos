@@ -59,6 +59,7 @@ public class RestingCreatorTest {
     public void begin() {
         begin(Duration.ofSeconds(1));
         assertEquals(List.of(0), levels(), "a unit without a reason");
+        assertFalse(creator.isWaiting(), "a member that rests is not behind");
     }
 
     private void begin(Duration pace) {

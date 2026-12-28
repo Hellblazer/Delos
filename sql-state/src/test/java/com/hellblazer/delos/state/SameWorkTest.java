@@ -385,6 +385,156 @@ public class SameWorkTest {
         assertEquals(before, tables(startedAgain(member), 2));
     }
 
+    /** The copy of the table takes the synonyms over, with the views and references that name them */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d add column x int", "alter table d add column x int unique", "alter table d add column x int references a.s(id)",
+                             "alter table d alter column n varchar", "alter table d drop column m", "alter table d add column x int check (x > 0) before n" })
+    public void aTableWithSynonymsChanges(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int primary key, n int, m int)", "create synonym a.s for d", "create synonym s2 for d",
+                "create view v as select n from a.s", "create view w as select n from v", "create table r(x int references a.s(id))",
+                "insert into a.s values(1, 2, 3)", "insert into r values(1)");
+        var did = execute(member, 2, List.of(change, "insert into s2(id, n) values(2, 5)", "insert into r values(2)", "create table seen as select n from w"));
+        assertTrue(did.endsWith("done"), did);
+        did = execute(member, 3, List.of("alter table d drop column n"));
+        assertTrue(did.contains("may be referenced"), did); // by the view, through the synonym
+        did = execute(member, 4, List.of("alter table d rename to e", "alter table e add column y int", "insert into a.s(id, y) values(3, 4)"));
+        assertTrue(did.endsWith("done"), did);
+
+        var restored = restored(member, 4, true);
+        member = startedAgain(member);
+        var last = List.of("alter table e add column z int", "insert into s2(id, y) select id + 10, y from a.s");
+        did = execute(member, 5, last);
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(did, execute(restored, 5, last));
+        assertEquals(tables(member, 5), tables(restored, 5));
+    }
+
+    /** The table would go to the schema of the synonym. Statements that rename it or add a constraint do not take one either */
+    @ParameterizedTest
+    @ValueSource(strings = { "add column x int", "add column x int auto_increment", "add column x int unique", "alter column n varchar", "alter column n set default 3",
+                             "drop column n", "rename to e", "add constraint u unique(n)" })
+    public void aTableDoesNotChangeThroughASynonym(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int, n int)", "create synonym a.d for public.d", "create synonym a.s for public.d",
+                "create synonym s2 for d", "insert into d values(1, 2)");
+        var before = tables(member, 1);
+        var height = 2;
+        for (var synonym : List.of("a.d", "a.s", "s2")) {
+            var did = execute(member, height, List.of("alter table " + synonym + " " + change));
+            assertTrue(did.contains("not found"), did);
+            assertEquals(before, tables(member, height++));
+        }
+        assertEquals(before, tables(restored(member, 4, true), 4));
+        assertEquals(before, tables(startedAgain(member), 4));
+    }
+
+    /** The first view that is in the way is in the answer, and what was checked before it counts */
+    @Test
+    public void theViewsOfATableAreCheckedInOneOrder() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int, n int, m int)", "create view p as select n from d", "create view z as select m from d",
+                "create view o as select z.m from z join d on d.m = z.m", "create view b as select n, m from d", "create view y as select id from d");
+        var restored = restored(member, 1, true);
+        var height = 2;
+        for (var change : List.of("alter table d drop column n", "alter table d drop column m", "drop table d restrict", "alter table d alter column n bigint",
+                                  "alter table d drop column m", "alter table d add column x int", "drop view z cascade", "drop table d cascade")) {
+            assertEquals(execute(member, height, List.of(change)), execute(restored, height, List.of(change)), change);
+            assertEquals(tables(member, height), tables(restored, height), change);
+            height++;
+        }
+    }
+
+    /** H2 knew only the tables that the query itself reads, so the view kept its old columns, but not on a restored member */
+    @ParameterizedTest
+    @ValueSource(strings = { "select * from (select n from d) t", "select (select max(n) from d) as n from e",
+                             "select t.n from e join (select n from (select n from d) i) t on t.n = e.id",
+                             "select id as n from e union all (select x.n from (select n from d) x)",
+                             "select id as n from e where exists (select 1 from d where d.n = e.id)",
+                             "select id as n from e group by id having id >= (select min(d.n) from d)", "select n from (select n from s) t" })
+    public void aViewKnowsTheTablesOfTheQueriesInsideOfIt(String query) throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int, n int)", "create synonym s for d", "create table e(id int)", "insert into d values(1, 1)",
+                "insert into e values(1)", "create view v as " + query, "create view w as select n from (select n from v) t");
+        var did = execute(member, 2, List.of("alter table d alter column n bigint"));
+        assertTrue(did.endsWith("done"), did);
+        var restored = restored(member, 2, true);
+        var changes = List.of(List.of("create table made as select * from w"), List.of("alter table d drop column n"), List.of("drop table d restrict"),
+                              List.of("alter table d alter column n varchar", "create table made2 as select * from w"), List.of("drop table d cascade"));
+        for (int height = 3; height < 3 + changes.size(); height++) {
+            var change = changes.get(height - 3);
+            did = execute(member, height, change);
+            assertEquals(did, execute(restored, height, change), change.toString());
+            assertEquals(tables(member, height), tables(restored, height), change.toString());
+            if (height == 4 || height == 5) {
+                assertTrue(did.contains(height == 4 ? "may be referenced" : "depends on it"), did);
+            }
+        }
+        assertTrue(!tables(member, 7).toString().contains("VIEW"), "the views went with the table");
+    }
+
+    /** Not each change makes a copy of the table, and only with one were the views compiled again */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d alter column s varchar(50)", "alter table d alter column s set data type varchar(50)", "alter table d alter column p decimal(20, 2)",
+                             "alter table d alter column b varbinary(50)", "alter table d alter column a int array[50]", "alter table d alter column n set not null",
+                             "alter table d alter column m drop not null", "alter table d alter column s varchar(50) not null",
+                             "alter table d alter column s set invisible", "alter table d alter column s set default 'x'", "alter table d alter column n selectivity 1" })
+    public void aViewFollowsAChangeInPlace(String change) throws Exception {
+        var views = List.of("create view v as select * from d", "create view w as select * from (select * from v) t",
+                            "create view x as select n from d where n is null", "create view y as select m from d where m is null or s is not null",
+                            "create view z as select count(m) as c, count(n) as d, coalesce(m, n) as e from d group by m, n");
+        var member = machine(true);
+        var other = machine(true);
+        var genesis = Stream.concat(Stream.of("create table d(s varchar(5), p decimal(10, 2), b varbinary(5), a int array[5], n int, m int not null)",
+                                                "insert into d values('a', 1, x'01', array[1], 1, 1)"), views.stream()).toArray(String[]::new);
+        genesis(member, genesis);
+        genesis(other, genesis);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.endsWith("done"), did);
+        var restored = restored(member, 2, true);
+        assertEquals(did, execute(other, 2, List.of(change)));
+        var again = startedAgain(other);
+        var height = 3;
+        for (var next : List.of(List.of("insert into d values('0123456789', 12345678901.25, x'01020304050607', array[1, 2, 3, 4, 5, 6, 7], null, null)"),
+                                List.of("insert into d values('b', 2, x'02', array[2], 3, 3)"), List.of("create table made as select * from w"),
+                                List.of("create table made2 as select * from v"), List.of("create table made3 as select x.n, y.m from x, y"), List.of("create table made4 as select * from z"),
+                                List.of("alter table d alter column m drop not null", "insert into d values('c', 2, x'02', array[2], 3, null)"),
+                                List.of("create table made5 as select x.n, y.m from x, y"), List.of("alter table d add column more int"))) {
+            did = execute(member, height, next);
+            assertEquals(did, execute(restored, height, next), next.toString());
+            assertEquals(did, execute(again, height, next), next.toString());
+            assertEquals(tables(member, height), tables(restored, height), next.toString());
+            assertEquals(tables(member, height), tables(again, height), next.toString());
+            height++;
+        }
+    }
+
+    /** What the database wrote says VARCHAR, and a member that restores it would read that as another type */
+    @Test
+    public void whatVarcharMeansDoesNotChange() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(s varchar)", "insert into d values('a')");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of("set ignorecase true"));
+        assertTrue(did.contains("SET IGNORECASE in a transaction"), did);
+        assertEquals(before, tables(member, 2));
+    }
+
+    /** A database that has a synonym and a table or view of one name does not open again */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table t rename to s", "alter table a.u rename to t2", "alter table v rename to s", "create view s as select 1 as c", "create force view s as select 1 as c",
+                             "create or replace view s as select 1 as c", "create table s(id int)", "create synonym t for d", "create synonym v for d" })
+    public void nothingTakesTheNameOfASynonym(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int)", "create table t(id int)", "create view v as select id from t",
+                "create synonym s for d", "create synonym a.s3 for d", "create synonym a.t2 for t", "create table a.u(id int)", "create synonym s3 for d");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.contains("already exists"), did);
+        assertEquals(before, tables(member, 2));
+        assertEquals(before, tables(startedAgain(member), 2));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "alter table d alter column id drop identity", "alter table d alter column id set default 5",
                              "alter table d alter column id drop default", "alter table d alter column id bigint" })
