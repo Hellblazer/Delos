@@ -175,3 +175,27 @@ A transaction names the view it is submitted in ([ADR-0022](../../docs/adr/0022-
 Java at `72c862cd`: Go is `Producer.processTransactions`, and Restart is the replay of the consensus log of the view.
 
 Assumed: all correct members get the same order, and the log of the view is whole after a restart. Two valid signatures of one transaction, the time limits of the submitter and members that join are not in the model.
+
+# When does a member say that the others have left it behind?
+
+Members keep the blocks since their last checkpoint but one. A member that was down for longer finds the block after its head nowhere, and tells its application so. In [LeftBehind.tla](LeftBehind.tla) one member needs block 2, while the others make blocks, drop old ones, and can stop and start again. It asks a sample of them. Once one says that it dropped the block, it asks all others in one round. It tells its application if nobody asked had the block and more than t said that they dropped it.
+
+**Result.** When it is told, a member that is up and still has the block has said in that round that it was itself behind, or did not answer (OnlyLaggards). At least one correct member has dropped the block (OneCorrect). If all correct members have dropped it and more than t of them stay up, the application is told (Comes). If one that has the block stays up, the signal is taken back (Back).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| LeftOnlyLate | three correct others, one stop | OnlyLaggards holds |
+| LeftOnlyLateLiar | two correct others and a liar, one stop | OnlyLaggards holds |
+| LeftHeld | three correct others, no stop | no member that is up has the block when it is told (NotWhileHeld) |
+| LeftHeldCrash | the same, one stop | NotWhileHeld is violated: the one that has it was down when asked |
+| LeftSampleOnly | the sample is enough, and all others are not asked | OnlyLaggards is violated |
+| LeftOneCorrect | two correct others and a liar, one stop | OneCorrect holds |
+| LeftComes, LeftComesLiar | three correct others and one stop, or two and a liar | Comes holds |
+| LeftTakenBack | three correct others, one stop | Back holds |
+| LeftReach | | shows that the application is told |
+
+LeftHeldCrash is why the signal is a hint and the member goes on asking.
+
+Java at `32ad4c34`: Ask is `MissedBlocks.adopt`, End is `MissedBlocks.nothingFound` with the choice of `everyone` in `round`, and the signal is `MissedBlocks.lowestKept`. The model was compared with the code by reading.
+
+Not in this model: larger groups, changes of the view, whether a block is certified, the height that is given with the signal, and time.
