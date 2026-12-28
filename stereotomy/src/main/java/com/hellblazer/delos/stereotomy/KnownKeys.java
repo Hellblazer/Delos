@@ -572,11 +572,10 @@ public class KnownKeys implements Verifiers {
             }
             var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
             var digest = end.hash(kerl.getDigestAlgorithm());
-            var held = storeOf(identifier).getKeyEvent(end.getCoordinates());
             if (end.getSequenceNumber().longValue() <= reached) {
                 return false; // sent before, and there could be more of it without an end
             }
-            if (held != null && held.hash(kerl.getDigestAlgorithm()).equals(digest)) {
+            if (isFollowed(identifier, end)) {
                 waiting.clear();
             } else if (rotated || !(end instanceof InteractionEvent) || events.getSerializedSize() > maxStrangers / 4) {
                 return false;
@@ -588,11 +587,10 @@ public class KnownKeys implements Verifiers {
     }
 
     /**
-     * Whether there is an establishment event that the log does not have. One of a delegate can take the place of a later
-     * one, so its number does not tell.
+     * Whether there is an establishment event that the log does not follow. One of a delegate can take the place of a
+     * later one, so its number does not tell.
      */
     private boolean rotates(Identifier identifier, KERL_ events) {
-        var store = storeOf(identifier);
         for (var e : events.getEventsList()) {
             KeyEvent event;
             try {
@@ -600,15 +598,17 @@ public class KnownKeys implements Verifiers {
             } catch (RuntimeException refused) {
                 continue; // it is left out when the others are appended
             }
-            if (event instanceof EstablishmentEvent) {
-                var held = store.getKeyEvent(event.getCoordinates());
-                var algorithm = kerl.getDigestAlgorithm();
-                if (held == null || !held.hash(algorithm).equals(event.hash(algorithm))) {
-                    return true;
-                }
+            if (event instanceof EstablishmentEvent && !isFollowed(identifier, event)) {
+                return true;
             }
         }
         return false;
+    }
+
+    /** Whether the log leads to its current keys by this event. It also keeps those that others took the place of */
+    private boolean isFollowed(Identifier identifier, KeyEvent event) {
+        var state = storeOf(identifier).getKeyState(identifier, event.getSequenceNumber());
+        return state != null && state.getDigest().equals(event.hash(kerl.getDigestAlgorithm()));
     }
 
     @Override

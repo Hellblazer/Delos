@@ -315,6 +315,36 @@ public class DelegationSealTest {
         assertEquals(rotation.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
     }
 
+    /** The log has had it before, and keeps it beside the false one that took its place */
+    @ParameterizedTest
+    @CsvSource({ "memory, 0, 1", "memory, 2, 1", "memory, 2, 2", "memory, 2, 3", "memory, 2, 100", "memory, 99, 100",
+                 "database, 2, 2", "database, 2, 100", "database, 99, 100" })
+    public void theOwnRotationComesBackInParts(String kind, int interactions, int limit) throws Exception {
+        var theft = new Theft(kind);
+        var stolen = theft.thief.delegateRotate(RotationSpecification.newBuilder());
+        for (int i = 0; i < interactions; i++) {
+            theft.delegate.seal(InteractionSpecification.newBuilder());
+        }
+        var own = theft.delegate.delegateRotate(RotationSpecification.newBuilder());
+        theft.seal(own);
+        theft.log.append(own);
+        theft.copyDelegator();
+        var id = theft.delegate.getIdentifier();
+        theft.other.append(events(theft.log, id).stream().skip(1).toList(), Collections.emptyList());
+
+        var forger = new StereotomyImpl(stolen(theft.keys, theft.log, theft.delegator.getIdentifier()), theft.other,
+                                        entropy(4)).controlOf(theft.delegator.getIdentifier());
+        forger.seal(seals(stolen));
+        theft.other.append(stolen);
+        assertEquals(stolen.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
+
+        theft.delegator.rotate();
+        theft.copyDelegator();
+        var source = new KnownKeys(theft.log);
+        assertTrue(new KnownKeys(theft.other).learn(id, after -> source.eventsAfter(id, after, limit)));
+        assertEquals(own.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
+    }
+
     /** The first replica has only what the owners did. The second one has the events up to the delegate's inception */
     private static class Theft {
         private final MemKeyStore                                    keys = new MemKeyStore();
