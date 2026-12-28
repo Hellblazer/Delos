@@ -448,7 +448,7 @@ public class CHOAM implements ConsensusEngine {
 
     /**
      * The epoch at which the consensus of this member's current committee reported that it halted, if it has. The member
-     * then refuses new transactions; the next view builds a new consensus
+     * then refuses new transactions, unless it gets past that epoch after all; the next view builds a new consensus
      */
     public OptionalInt halted() {
         final var c = committeeState.getCommittee();

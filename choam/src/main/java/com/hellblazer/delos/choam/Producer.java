@@ -227,7 +227,7 @@ public class Producer {
 
     /**
      * The epoch this member's consensus reported that it does not get past, if it has. This producer then refuses new
-     * transactions. The next view's producer, with a consensus of its own, takes them again
+     * transactions, unless the member gets past that epoch after all. The next view's producer, with a consensus of its own, takes them again
      */
     public OptionalInt halted() {
         return haltWatch.halted();

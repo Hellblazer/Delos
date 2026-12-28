@@ -195,11 +195,16 @@ public class HaltedMemberTest {
         behind(ethereal, false);
         assertEquals(SubmitResult.Result.PUBLISHED, choam.submit(transaction, member).getResult());
 
-        var halted = Ethereal.class.getDeclaredMethod("halted", int.class);
-        halted.setAccessible(true);
-        halted.invoke(ethereal, 1);
+        // as if the epoch had closed before all of it was ordered
+        var order = read(ethereal, "order");
+        var epoch = order.getClass().getDeclaredMethod("epoch");
+        epoch.setAccessible(true);
+        var closed = order.getClass().getDeclaredMethod("closed", int.class);
+        closed.setAccessible(true);
+        var at = (int) epoch.invoke(order) + 1;
+        closed.invoke(order, at);
 
-        assertEquals(OptionalInt.of(1), choam.halted());
+        assertEquals(OptionalInt.of(at), choam.halted());
         assertEquals(SubmitResult.Result.UNAVAILABLE, choam.submit(transaction, member).getResult());
 
         assertTrue(Utils.waitForCondition(90_000, 50, () -> {

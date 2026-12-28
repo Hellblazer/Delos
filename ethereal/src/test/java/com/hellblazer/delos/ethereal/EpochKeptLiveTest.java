@@ -366,6 +366,35 @@ public class EpochKeptLiveTest {
         assertEquals(had, late.out);
     }
 
+    /** Those counted need not have dropped what it lacks, but for one. It gets that, and has not halted any more */
+    @Test
+    public void aMemberToldTooEarlyThatItHaltedGoesOn() throws Exception {
+        var all = cutOffUntil(3, 0);
+        var late = all.get(3);
+        var halted = new CopyOnWriteArrayList<Integer>();
+        late.ethereal.whenHalted(halted::add);
+        assertFalse(late.ethereal.isHalted());
+
+        late.ethereal.processor().updateFrom(carrying(late.config, 3, List.copyOf(dealings(members, 3, 1, 2))));
+        assertEquals(List.of(0), halted);
+        assertTrue(late.ethereal.isHalted());
+
+        for (var i = 0; i < 300 && !late.out.contains("begins|1"); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertTrue(late.out.contains("begins|1"), "stopped at: " + late.out.getLast());
+        assertFalse(late.ethereal.isHalted());
+        assertEquals(List.of(0), halted);
+
+        // and is told again if it is left behind again
+        var lacking = Integer.parseInt(late.out.stream().filter(o -> o.startsWith("begins|")).toList().getLast().substring(7));
+        late.ethereal.processor()
+                     .updateFrom(carrying(late.config, lacking + 4,
+                                          List.copyOf(dealings(members, lacking + 4, 1, 2))));
+        assertEquals(2, halted.size(), "told of: " + halted);
+        assertTrue(late.ethereal.isHalted());
+    }
+
     /**
      * One of four has halted, and another is away for a while. Did the halted one make units, the two others would go on with
      * it until the one that is away has halted too, and no quorum would be left that outputs anything

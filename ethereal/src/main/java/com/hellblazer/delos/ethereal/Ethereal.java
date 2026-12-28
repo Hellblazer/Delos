@@ -65,7 +65,8 @@ public class Ethereal {
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
     private final        BitSet                          farDealers   = new BitSet(); // out of reach; guarded by epochs
     private              int                             farFrom      = -1; // not wholly ordered; guarded by epochs
-    private final        AtomicBoolean                   signalled    = new AtomicBoolean();
+    private final        AtomicInteger                   signalled    = new AtomicInteger(-1); // the epoch last told of
+    private volatile     int                             outOfReach   = -1; // the epoch it was told that it cannot count on
     private final        Queue<Unit>                     lastTiming;
     private final        int                             maxSerializedSize;
     private final        EtherealMetrics                 metrics;
@@ -278,8 +279,9 @@ public class Ethereal {
     /**
      * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
      * was ordered here, or because f+1 members have opened an epoch so far on that they no longer hold the first which is
-     * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past,
-     * once at most. The member goes on gossiping, and voting in the epochs it had entered, and has to get the blocks it
+     * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past.
+     * If it gets past that one after all, {@link #isHalted} no longer says that it has halted, and this may be told
+     * once more, of a later epoch. The member goes on gossiping, and voting in the epochs it had entered, and has to get the blocks it
      * lacks some other way. In a later one it makes no units and votes on the first two of each creator only, until it
      * may enter it. This is called on a thread of the
      * consensus, which may hold its locks: it must not block, or call back into this.
@@ -288,8 +290,17 @@ public class Ethereal {
         haltedAction = Objects.requireNonNull(action);
     }
 
+    /**
+     * Whether this member has halted, see {@link #whenHalted}. One that has because it is too far behind may still get
+     * what it lacks from a member that is less far on: once it has ordered that epoch it has not halted any more.
+     */
+    public boolean isHalted() {
+        final var at = outOfReach;
+        return order.isHalted() || (at >= 0 && at == order.epoch());
+    }
+
     private void halted(int epoch) {
-        if (!signalled.compareAndSet(false, true)) {
+        if (signalled.getAndSet(epoch) == epoch) {
             return;
         }
         try {
@@ -300,6 +311,9 @@ public class Ethereal {
     }
 
     private void begins(int epoch) {
+        if (outOfReach >= 0 && epoch == outOfReach + 1) {
+            log.info("Epoch: {} was ordered after all, this member goes on, on: {}", outOfReach, config.logLabel());
+        }
         final var action = lostAction;
         if (action != null) {
             final var lost = unordered.values()
@@ -925,7 +939,7 @@ public class Ethereal {
 
     /** Whether one who has opened the far epoch no longer holds the first which is not wholly ordered here */
     private boolean isOutOfReach(int far) {
-        return currentEpoch.get() >= 0 && far >= order.epoch() + config.epochsHeld() && !signalled.get();
+        return currentEpoch.get() >= 0 && far >= order.epoch() + config.epochsHeld() && !isHalted();
     }
 
     /**
@@ -960,16 +974,15 @@ public class Ethereal {
                 return;
             }
             farDealers.or(counted);
-            if (farDealers.cardinality() <= config.toleranceLevel()) {
+            if (farDealers.cardinality() <= config.toleranceLevel() || isHalted()) {
                 return;
             }
+            outOfReach = lacking;
         }
-        if (!signalled.get()) {
-            final var last = Math.min(lacking, currentEpoch.get());
-            log.error("Epoch: {} is as far as this member gets, others have reached: {} on: {}", last, id,
-                      config.logLabel());
-            halted(last);
-        }
+        final var last = Math.min(lacking, currentEpoch.get());
+        log.error("Epoch: {} is as far as this member gets, others have reached: {} on: {}", last, id,
+                  config.logLabel());
+        halted(last);
     }
 
     /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */

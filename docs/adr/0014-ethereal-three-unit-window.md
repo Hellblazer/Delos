@@ -82,9 +82,9 @@ An epoch closes before all of its preblocks were ordered here (`EpochOrder.close
 
 Or more than f members' first units of an epoch arrive which is `epochsHeld` or more after the first that is not wholly ordered here (`Ethereal.countFarDealers`). One of those members is honest, and has dropped the epoch this member lacks. Another may still hold it, so the member goes on asking for it until it drops the epoch itself.
 
-On halting, `Ethereal` calls the action set by `whenHalted`, once, with the epoch the member does not get past. The member then:
+On halting, `Ethereal` calls the action set by `whenHalted`, once for an epoch, with the epoch the member does not get past. While `Ethereal.isHalted` says so the member:
 
-logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on;
+logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on. Once it has ordered that epoch it has not halted any more, and takes transactions again;
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
@@ -111,7 +111,7 @@ A change must keep these true.
 3. At most `epochsHeld` epochs are held: the current one and those just before it.
 4. A member opens `e+1` only by its own first unit after finishing `e`, or by more than f verified first units of `e+1` from distinct, non-blacklisted creators.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
-6. A halted member signals once. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
+6. A halted member signals once for an epoch. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
 
@@ -129,7 +129,7 @@ Invariant 4: `EpochDealingsTest.fMembersDealingsOpenNothingAndOneMoreOpensTheEpo
 
 Invariant 5: `EpochOrderTest.roundsOfTheNextEpochAreHeldUntilTheLastOfThisOne`, `anEpochClosedUnfinishedStopsAllThatFollows`.
 
-Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne`, and the choam test `HaltedMemberTest`, which shows the refusal and its end at a view change.
+Invariant 6: `EpochOrderTest.signalsTheEpochWhichHaltedItAndNoOther`, `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne`, `EpochKeptLiveTest.aMemberToldTooEarlyThatItHaltedGoesOn`, and the choam test `HaltedMemberTest`, which shows the refusal and its end at a view change.
 
 Invariant 7: `EpochLeftRoundTest.oneMemberAloneMovesItNoFurtherThanOnePastTheOthers`, `followsTheOthersOnceItMakesNoMore`.
 
