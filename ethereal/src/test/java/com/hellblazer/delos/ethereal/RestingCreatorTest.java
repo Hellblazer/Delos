@@ -129,6 +129,7 @@ public class RestingCreatorTest {
     @Test
     public void aPaceOfLessThanAMillisecondIsRefused() {
         var builder = Config.newBuilder();
+        assertEquals(Duration.ofSeconds(1), builder.getSlowestPace(), "members rest by default");
         assertThrows(IllegalArgumentException.class, () -> builder.setSlowestPace(Duration.ofNanos(1)));
         assertThrows(IllegalArgumentException.class, () -> builder.setSlowestPace(Duration.ofSeconds(-1)));
         assertEquals(Duration.ZERO, builder.setSlowestPace(Duration.ZERO).getSlowestPace());

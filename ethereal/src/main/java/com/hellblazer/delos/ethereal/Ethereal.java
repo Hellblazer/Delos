@@ -482,7 +482,7 @@ public class Ethereal {
             var rest = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
             try {
                 rest = creator.wake();
-            } catch (RuntimeException | AssertionError e) {
+            } catch (Throwable e) { // without this thread the member would only follow the others
                 log.error("Error making a unit on: {}", config.logLabel(), e);
             }
             try {
