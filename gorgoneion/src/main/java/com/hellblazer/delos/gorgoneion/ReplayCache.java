@@ -95,6 +95,15 @@ public class ReplayCache {
     }
 
     /**
+     * Forget a nonce whose use came to nothing, so that it can be used again
+     *
+     * @param key The nonce key to forget
+     */
+    public synchronized void forget(NonceKey key) {
+        seenNonces.invalidate(key);
+    }
+
+    /**
      * Get the current size of the cache.
      *
      * @return Number of entries currently in the cache

@@ -488,7 +488,8 @@ public class Gorgoneion implements Closeable {
         this.provisioner = provisioner;
         this.metrics = metrics;
         this.scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
-        this.replayCache = new ReplayCache(parameters.replayCacheSize(), parameters.maxDuration(), Duration.ofSeconds(5));
+        this.replayCache = new ReplayCache(parameters.replayCacheSize(), parameters.maxDuration(),
+                                           parameters.clockSkewTolerance());
         this.credentialValidator = new CredentialValidator(context, parameters, member.getId());
 
         admissionsComm = admissionsRouter.create(member, context.getId(), new Admit(), ":admissions",
@@ -939,15 +940,18 @@ public class Gorgoneion implements Closeable {
         return validateCredentials(credentials, from);
     }
 
+    private static ReplayCache.NonceKey nonceKey(Credentials credentials) {
+        var nonce = credentials.getNonce().getNonce();
+        return new ReplayCache.NonceKey(Digest.from(nonce.getNoise()), Digest.from(nonce.getIssuer()),
+                                        nonce.getTimestamp());
+    }
+
     private boolean validateCredentials(Credentials credentials, Digest from) {
         if (!isAuthentic(credentials, from, parameters.maxDuration())) {
             return false;
         }
         // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
-        var nonce = credentials.getNonce().getNonce();
-        var nonceKey = new ReplayCache.NonceKey(Digest.from(nonce.getNoise()), Digest.from(nonce.getIssuer()),
-                                                nonce.getTimestamp());
-        if (!replayCache.tryAdmit(nonceKey)) {
+        if (!replayCache.tryAdmit(nonceKey(credentials))) {
             log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
@@ -1134,33 +1138,40 @@ public class Gorgoneion implements Closeable {
             }
             // Start async registration without blocking the gRPC handler thread
             // Use scheduler executor to ensure response is sent on a proper executor thread
-            Gorgoneion.this.registerAsync(request)
-                           .whenCompleteAsync((establishment, throwable) -> {
-                               if (throwable != null) {
-                                   // Unwrap CompletionException to get the real cause
-                                   var cause = throwable;
-                                   while (cause instanceof CompletionException && cause.getCause() != null) {
-                                       cause = cause.getCause();
-                                   }
-                                   if (cause instanceof StatusRuntimeException sre) {
-                                       responseObserver.onError(sre);
-                                   } else {
-                                       log.error("Registration failed with unexpected exception: {}", cause.getMessage(), cause);
-                                       responseObserver.onError(
-                                       new StatusRuntimeException(Status.INTERNAL.withDescription(
-                                           cause.getMessage() != null ? cause.getMessage() : "Registration failed")));
-                                   }
-                               } else if (establishment == null) {
-                                   responseObserver.onError(
-                                   new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials")));
-                               } else {
-                                   responseObserver.onNext(establishment);
-                                   responseObserver.onCompleted();
-                               }
-                               if (start > 0 && metrics != null) {
-                                   metrics.recordRegisterDuration(System.nanoTime() - start);
-                               }
-                           }, scheduler);
+            CompletableFuture<Establishment> registration;
+            try {
+                registration = Gorgoneion.this.registerAsync(request);
+            } catch (RuntimeException e) {
+                registration = CompletableFuture.failedFuture(refusal(e));
+            }
+            registration.whenCompleteAsync((establishment, throwable) -> {
+                if (throwable != null) {
+                    // the applicant tries again with the same credentials
+                    replayCache.forget(nonceKey(request));
+                    // Unwrap CompletionException to get the real cause
+                    var cause = throwable;
+                    while (cause instanceof CompletionException && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    if (cause instanceof StatusRuntimeException sre) {
+                        responseObserver.onError(sre);
+                    } else {
+                        log.error("Registration failed with unexpected exception: {}", cause.getMessage(), cause);
+                        responseObserver.onError(
+                        new StatusRuntimeException(Status.INTERNAL.withDescription(
+                            cause.getMessage() != null ? cause.getMessage() : "Registration failed")));
+                    }
+                } else if (establishment == null) {
+                    responseObserver.onError(
+                    new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials")));
+                } else {
+                    responseObserver.onNext(establishment);
+                    responseObserver.onCompleted();
+                }
+                if (start > 0 && metrics != null) {
+                    metrics.recordRegisterDuration(System.nanoTime() - start);
+                }
+            }, scheduler);
         }
 
         private boolean validate(KERL_ kerl, Digest from) {

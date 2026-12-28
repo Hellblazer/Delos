@@ -12,8 +12,12 @@ import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * Only credentials that have been authenticated enter the replay cache
@@ -21,6 +25,27 @@ import static org.junit.jupiter.api.Assertions.*;
 public class ReplayCacheAuthenticationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+    /** The client keeps its credentials to try again when a registration fails */
+    @Test
+    public void aFailedRegistrationDoesNotUseUpTheNonce() throws Exception {
+        var refuse = new AtomicBoolean(true);
+        try (var harness = new GorgoneionHarness(1, 6, UnaryOperator.identity(), _ -> !refuse.get())) {
+            var client = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+            var admissions = harness.admissionsFor(client);
+            var credentials = GorgoneionHarness.credentials(admissions.apply(client.kerl(), TIMEOUT), client.kerl(),
+                                                            client.getIdentifier().getSigner());
+            assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+
+            // a failure to enroll, thrown rather than given in the future
+            refuse.set(false);
+            doThrow(new IllegalStateException("not now")).doNothing().when(harness.observer).publish(any(), any());
+            assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+
+            assertNotNull(admissions.register(credentials, TIMEOUT));
+            assertThrows(StatusRuntimeException.class, () -> admissions.register(credentials, TIMEOUT));
+        }
+    }
 
     @Test
     public void unauthenticatedCredentialsDoNotEnterTheCache() throws Exception {
