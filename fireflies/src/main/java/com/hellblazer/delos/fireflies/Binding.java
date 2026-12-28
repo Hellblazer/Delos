@@ -66,6 +66,7 @@ class Binding {
     private final        View                                    view;
     private final        ScheduledExecutorService                scheduler;
 
+    private final        AtomicInteger                            endedEarly = new AtomicInteger();
     private final        AtomicInteger                            reseedDepth = new AtomicInteger(0);
     // Over all the introductions this member has been given
     private final        AtomicInteger                            rounds      = new AtomicInteger(0);
@@ -445,7 +446,6 @@ class Binding {
         this.context.rebalance(cardinality);
         node.noteToJoin(v);
 
-        final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
         int quorum = Context.minimalQuorum(redirect.getRings(), this.context.getBias());
         // A bootstrap view may have fewer members to introduce than a quorum needs: then more than half of them. The seed
         // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
@@ -465,8 +465,11 @@ class Binding {
             final var began = System.nanoTime();
             final ToIntFunction<Bootstrapping> present = in -> present(in, System.nanoTime() - began <= counted.toNanos());
             // One that says that this member was let in into the next view: if it had no place at the others they have refused
-            // it, and answer now if they are asked again. They do so for a time, and one that is silent may take all of it
-            final Consumer<Round> onLetIn = letIn -> after(counted.dividedBy(2).toNanos(), letIn::end);
+            // it, and answer now if they are asked again. They do so for a time, and one that is silent may take all of it.
+            // One that lies can say so at once every time, while the others are slow. So each time waits twice as long as the
+            // one before, whatever view it is for
+            final Consumer<Round> onLetIn = letIn -> after(
+            counted.dividedBy(2).toNanos() << Math.min(endedEarly.getAndIncrement(), 7), letIn::end);
             final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority), onLetIn);
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
@@ -542,6 +545,8 @@ class Binding {
                 complete.complete(false);
                 return;
             }
+            // Its own: a round can end before all have been asked, and the next one asks them all
+            final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, futureSailor, attempt),
                                 () -> {
