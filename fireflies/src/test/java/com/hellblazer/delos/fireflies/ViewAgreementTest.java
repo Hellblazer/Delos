@@ -1366,6 +1366,30 @@ public class ViewAgreementTest {
         assertEquals(Set.of(id), observer.getShunnedMembers());
     }
 
+    /** That it is accused is a reason to doubt that it comes */
+    @Test
+    public void aMemberThatWasJustLetInAndIsAccusedHasToComeWhenItAsksAgain() {
+        var views = formed(8, 0.1);
+        var before = observers(views);
+        var joiner = member();
+        var id = joiner.getId();
+        var join = joinOf(joiner, views.getFirst());
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(before, views);
+        finish(views, views);
+        var observer = observers(views).getFirst();
+        var member = observer.getContext().getMember(id);
+        accuse(views, observer, member);
+        assertTrue(member.isAccused());
+
+        assertNotNull(ask(observer, join, id).gateway);
+        assertFalse(member.isAccused());
+        assertNotNull(ask(observer, join, id).gateway, "and once more, which does not end its time");
+        ticks(observer, 1_000);
+        assertEquals(Set.of(id), observer.getShunnedMembers());
+    }
+
     /** Its answer for the present view would count as that of an observer, which knows what it has voted for */
     @Test
     public void whoeverStopsBeingAnObserverWhileACallWaitsRefusesIt() throws Exception {
