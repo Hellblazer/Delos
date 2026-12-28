@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -157,6 +158,7 @@ public class FaultyValidatorsTest {
                                .setnProc((short) members.size())
                                .setPid((short) pid)
                                .setEpochLength(EPOCH_LENGTH)
+                               .setFastestPace(Duration.ZERO) // the test tells when it is their turn
                                .setNumberOfEpochs(-1)
                                .setConsumerThreadCount(1)
                                .setSigner(members.get(pid))

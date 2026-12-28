@@ -37,6 +37,7 @@ public class RestingCreatorTest {
     private       boolean    data;
     private       boolean    unordered;
     private       long       now;
+    private       long       step; // the time that passes with each look at the clock
     private       Creator    creator;
     private       Unit[]     first;
 
@@ -85,7 +86,11 @@ public class RestingCreatorTest {
         creator = new Creator(config, source, new ArrayDeque<>(), sent::add,
                               e -> new EpochProofBuilder.epochProofImpl(config, e, new EpochProofBuilder.sharesDB(config,
                                                                                                                   new ConcurrentHashMap<>())),
-                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, () -> now);
+                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, () -> {
+            var at = now;
+            now += step;
+            return at;
+        });
         creator.start();
         first = new Unit[] { sent.getFirst(), unit(1, new Unit[4], 0), unit(2, new Unit[4], 0), unit(3, new Unit[4], 0) };
         for (var i = 1; i < 4; i++) {
@@ -129,10 +134,8 @@ public class RestingCreatorTest {
     @Test
     public void makesNoUnitsFasterThanTheFastestPace() {
         begin(Duration.ofSeconds(1), Duration.ofMillis(10));
-        assertFalse(creator.isEarly(), "no reason for one");
         data = true;
         assertEquals(10_000_000, creator.wake(), "nanoseconds until the next");
-        assertTrue(creator.isEarly());
         now += 9_999_999;
         assertEquals(1, creator.wake());
         assertEquals(List.of(0), levels());
@@ -142,13 +145,34 @@ public class RestingCreatorTest {
         assertEquals(List.of(0, 1), levels());
     }
 
-    /** That one had a reason, and waited for its own time */
+    /** One may lie, and would have the others go as fast as it does. It is a reason for a unit all the same */
     @Test
-    public void followsAtOnce() {
+    public void followsOneMemberInItsOwnTime() {
         begin(Duration.ofSeconds(1), Duration.ofMillis(10));
-        data = true;
-        creator.consume(unit(2, first, 1));
+        assertTrue(creator.consume(unit(2, first, 1)), "whoever paces this is not told that a unit is due soon");
+        assertEquals(List.of(0), levels());
+
+        now += 10_000_000;
+        creator.wake();
         assertEquals(List.of(0, 1), levels());
+    }
+
+    @Test
+    public void followsACorrectMemberAtOnce() {
+        begin(Duration.ofSeconds(1), Duration.ofMillis(10));
+        creator.consume(unit(2, first, 1));
+        assertFalse(creator.consume(unit(3, first, 1)));
+        assertEquals(List.of(0, 1), levels());
+    }
+
+    /** The clock goes on while it decides: what it decided counts, not what it would a moment later */
+    @Test
+    public void tellsThatItRestedThoughTheUnitIsDueByNow() {
+        begin(Duration.ofSeconds(1), Duration.ofMillis(10));
+        now += 9_999_999;
+        step = 1;
+        assertTrue(creator.consume(unit(2, first, 1)));
+        assertEquals(List.of(0), levels());
     }
 
     @Test

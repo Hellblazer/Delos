@@ -72,7 +72,9 @@ import java.util.Objects;
  * @param gossipBaseBackoffMs Base backoff delay in milliseconds for gossip retry (50-1000ms, default 100ms)
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
- * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
+ * @param replayCacheSize Most votes of each of the two kinds that an epoch holds (1-1000000). It has to be more than an
+ *                        epoch takes, or members fetch and check the ones they dropped again and again. By default this
+ *                        follows from the number of members, and is at least 10000
  * @param epochsHeld      Number of epochs a member holds, the newest included, before it drops the oldest (2-100,
  *                        default 5). A member which is further behind than that cannot catch up with this consensus, so
  *                        it is to be the same for all members. The units of an epoch, with their data, are in memory as
@@ -170,7 +172,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   gossipBaseBackoffMs          = 100L;   // Default 100ms
         private long                   gossipMaxBackoffMs           = 5000L;  // Default 5000ms
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
-        private int                    replayCacheSize              = 10_000; // Default 10,000 entries
+        private int                    replayCacheSize              = -1; // from the number of members
         private int                    epochsHeld                   = 5;
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
@@ -244,6 +246,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "consumerThreadCount must be between 1 and 32: " + consumerThreadCount);
             }
+            final var replayCacheSize = getReplayCacheSize();
             if (replayCacheSize < 1 || replayCacheSize > 1_000_000) {
                 throw new IllegalArgumentException(
                     "replayCacheSize must be between 1 and 1,000,000: " + replayCacheSize);
@@ -388,7 +391,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         }
 
         /**
-         * The least time from one unit of a member to its next, while no other member is ahead of it. The default is 10
+         * The least time from one unit of a member to its next, while no more others are ahead of it than may be faulty. The default is 10
          * milliseconds. Units and votes go to all members at once, so where messages take less than this, the committee
          * would otherwise make units as fast as it can sign and check them, with little in each. The number of signatures of
          * a level grows with the square of the number of members. This has no effect where members do not rest, see
@@ -536,8 +539,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             return this;
         }
 
+        /** Unless set, four votes by each member for a unit of each at each level: some epochs have half as many more levels */
         public int getReplayCacheSize() {
-            return replayCacheSize;
+            return replayCacheSize == -1 ? (int) Math.clamp(4L * nProc * nProc * epochLength, 10_000, 1_000_000)
+                                         : replayCacheSize;
         }
 
         public Builder setReplayCacheSize(int replayCacheSize) {

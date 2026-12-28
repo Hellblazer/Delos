@@ -57,6 +57,27 @@ public class TxDataSourceTest {
         assertFalse(ds.hasData());
     }
 
+    /** The next epoch or committee has room for what is refused, and comes only if members go on */
+    @Test
+    public void whatIsRefusedIsAReasonToGoOn() throws Exception {
+        var ds = new TxDataSource(mock(Member.class), 2, null, 1024, Duration.ofMillis(1), 100);
+        var told = new AtomicInteger();
+        ds.whenFilled(told::incrementAndGet);
+        ds.lastEpoch();
+        ds.getData();
+        ds.getData();
+        assertFalse(ds.hasData());
+
+        assertFalse(ds.offer(Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build()));
+        assertEquals(1, told.get());
+        assertTrue(ds.hasData());
+        assertEquals(List.of(), take(ds));
+        assertTrue(ds.hasData(), "nothing waits, and the one who submitted it is not served yet");
+
+        ds.reset();
+        assertFalse(ds.hasData());
+    }
+
     /** What a member that rests goes by: whether there is something to say, and that it is told when there is */
     @Test
     public void tellsWhenThereIsSomethingToSay() {

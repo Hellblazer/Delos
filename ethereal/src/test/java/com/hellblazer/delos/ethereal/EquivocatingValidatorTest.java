@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -146,6 +147,7 @@ public class EquivocatingValidatorTest {
                                .setnProc((short) members.size())
                                .setPid((short) pid)
                                .setEpochLength(60)
+                               .setFastestPace(Duration.ZERO) // the test tells when it is their turn
                                .setNumberOfEpochs(-1)
                                .setConsumerThreadCount(1)
                                .setSigner(members.get(pid))

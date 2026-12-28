@@ -9,22 +9,20 @@ package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
-import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.*;
-import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
@@ -139,6 +137,9 @@ public class Adder {
     // CRITICAL (Delos-0s4b): Bounded LRU caches prevent Byzantine DoS via signature flooding
     private final        Map<Digest, SignedCommit>  signedCommits;
     private final        Map<Digest, SignedPreVote> signedPrevotes;
+    private final        Names                      namesOfCommits;
+    private final        Names                      namesOfPrevotes;
+    private final        Names                      namesOfUnits;
     private final        int                        toleranceLevel;
     private final        int                        quorum;
     private final        Verifier[]                 verifiers;
@@ -163,6 +164,12 @@ public class Adder {
 
     /** The most that a filter naming the votes, or the units, held may take. A response has three for each epoch */
     static final int VOTE_FILTER_BYTES = 160 * 1024;
+
+    /**
+     * One in so many answers for each member looks for all votes in the partner's filters, also for those whose sums are the
+     * same. In a round there are two answers for each, so this happens every second round at some partner
+     */
+    private static final int CHECKS_OF_ALL = 4;
 
     /** The most updates that go by before this process asks again whether it vouches for a unit */
     private static final int                        MAX_UPDATES_UNASKED = 64;
@@ -245,6 +252,14 @@ public class Adder {
                                                    c -> c.getCommit().getSource() == conf.pid());
         this.signedPrevotes = new BoundedLRUCache<>(conf.replayCacheSize(),
                                                     p -> p.getVote().getSource() == conf.pid());
+        this.namesOfCommits = new Names(() -> votesToName(signedCommits), names -> signedCommits.forEach(
+        (name, c) -> names.take(name, levelOf(c.getCommit().getUnit()))), conf.nProc());
+        this.namesOfPrevotes = new Names(() -> votesToName(signedPrevotes), names -> signedPrevotes.forEach(
+        (name, p) -> names.take(name, levelOf(p.getVote().getUnit()))), conf.nProc());
+        this.namesOfUnits = new Names(() -> conf.epochLength() * conf.nProc() * 4, names -> {
+            waiting.keySet().forEach(name -> names.take(name, 0));
+            dag.have(name -> names.take(name, 0));
+        }, conf.nProc());
     }
 
     /** Votes are known by what they say, whatever the signature: whoever passes one on could change that */
@@ -280,6 +295,9 @@ public class Adder {
             waitingForRound.clear();
             signedCommits.clear();
             signedPrevotes.clear();
+            namesOfCommits.forget();
+            namesOfPrevotes.forget();
+            namesOfUnits.forget();
             prevotes.clear();
             commits.clear();
             prevoteCharges.clear();
@@ -360,9 +378,12 @@ public class Adder {
         return readLocked(() -> {
             return Have.newBuilder()
                        .setEpoch(epoch)
-                       .setHaveCommits(haveCommits())
-                       .setHavePreVotes(havePreVotes())
-                       .setHaveUnits(haveUnits())
+                       .setHaveCommits(namesOfCommits.filter())
+                       .setHavePreVotes(namesOfPrevotes.filter())
+                       .setHaveUnits(namesOfUnits.filter())
+                       .addAllUnitSums(namesOfUnits.sums())
+                       .addAllCommitSums(namesOfCommits.sums())
+                       .addAllPrevoteSums(namesOfPrevotes.sums())
                        .build();
         });
     }
@@ -503,9 +524,12 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get() && !prevote(hash, (short) pv.getVote().getSource())) {
-                        // not had, so that it is offered again
-                        signedPrevotes.remove(digest);
+                    if (validated.get()) {
+                        if (prevote(hash, (short) pv.getVote().getSource())) {
+                            namesOfPrevotes.add(digest, levelOf(pv.getVote().getUnit()));
+                        } else {
+                            signedPrevotes.remove(digest); // not had, so that it is offered again
+                        }
                     }
                 });
 
@@ -538,8 +562,12 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get() && !commit(hash, (short) c.getCommit().getSource())) {
-                        signedCommits.remove(digest); // not had, so that it is offered again
+                    if (validated.get()) {
+                        if (commit(hash, (short) c.getCommit().getSource())) {
+                            namesOfCommits.add(digest, levelOf(c.getCommit().getUnit()));
+                        } else {
+                            signedCommits.remove(digest); // not had, so that it is offered again
+                        }
                     }
                 });
             follow();
@@ -885,6 +913,10 @@ public class Adder {
      * Votes are good for ever, so those of an earlier epoch can be sent again. Taken here they would use up the share of
      * the honest member which made them, and this member's own would never be evicted.
      */
+    private static int levelOf(long unit) {
+        return PreUnit.decode(unit).height();
+    }
+
     private boolean ofAnotherEpoch(long unit) {
         return PreUnit.decode(unit).epoch() != epoch;
     }
@@ -1209,6 +1241,7 @@ public class Adder {
             journal.append(entry().setCommit(sc.signed()).build());
             wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
+            namesOfCommits.add(sc.hash(), levelOf(sc.signed().getCommit().getUnit()));
             made().addCommits(sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
@@ -1263,29 +1296,9 @@ public class Adder {
         return true;
     }
 
-    /** Room for all of them: a filter which is overfull claims votes this member lacks, and they are never sent */
+    /** Room for all of them and some more: a filter which is overfull claims votes this member lacks */
     private int votesToName(Map<Digest, ?> votes) {
-        return Math.max(conf.epochLength() * conf.nProc() * 4, votes.size());
-    }
-
-    /**
-     * Answer the bloom filter with the commits the receiver has
-     */
-    private Biff haveCommits() {
-        var n = votesToName(signedCommits);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        signedCommits.keySet().forEach(d -> bff.add(d));
-        return bff.toBff();
-    }
-
-    /**
-     * Answer the bloom filter with the prevotes the receiver has
-     */
-    private Biff havePreVotes() {
-        var n = votesToName(signedPrevotes);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        signedPrevotes.keySet().forEach(d -> bff.add(d));
-        return bff.toBff();
+        return Math.max(conf.epochLength() * conf.nProc() * 4, votes.size() + votes.size() / 4 + 1);
     }
 
     /**
@@ -1296,17 +1309,6 @@ public class Adder {
         var bits = VOTE_FILTER_BYTES / 10 * 64; // a word of 64 bits is sent as a varint, which can take 10 bytes
         var ln2 = Math.log(2);
         return Math.max(1.0 / (n * 2.0), Math.exp(-ln2 * ln2 * bits / n));
-    }
-
-    /**
-     * Answer the bloom filter with the units the receiver has
-     */
-    private Biff haveUnits() {
-        var n = conf.epochLength() * conf.nProc() * 4;
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
-        waiting.keySet().forEach(d -> bff.add(d));
-        dag.have(bff);
-        return bff.toBff();
     }
 
     /**
@@ -1502,6 +1504,7 @@ public class Adder {
         journal.append(entry().setPrevote(spv.signed()).build());
         wpu.setState(State.PREVOTED);
         signedPrevotes.put(spv.hash(), spv.signed());
+        namesOfPrevotes.add(spv.hash(), levelOf(wpu.id()));
         made().addPrevotes(spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {
@@ -1558,6 +1561,7 @@ public class Adder {
 
     private void hold(Digest digest, Waiting wpu) {
         waiting.put(digest, wpu);
+        namesOfUnits.add(digest, 0);
         prevoteCharges.release(digest); // the unit is here: what names it is bounded with the units
         commitCharges.release(digest);
     }
@@ -1688,20 +1692,28 @@ public class Adder {
      * Provide the missing state from the receiver based on the supplied haves
      */
     private void update(Have have, Missing.Builder builder, Room room) {
-        final var cbf = BloomFilter.from(have.getHaveCommits());
+        // now and then whatever the sums say, as a faulty member can have those of two others be the same
+        final var all = ThreadLocalRandom.current().nextInt(CHECKS_OF_ALL * conf.nProc()) == 0;
+        final var differingCommits = namesOfCommits.differing(all ? List.of() : have.getCommitSumsList());
+        final var differingPrevotes = namesOfPrevotes.differing(all ? List.of() : have.getPrevoteSumsList());
         var commits = new ArrayList<SignedCommit>();
-        signedCommits.entrySet().forEach(e -> {
-            if (!cbf.contains(e.getKey())) {
-                commits.add(e.getValue());
-            }
-        });
-        final var pbf = BloomFilter.from(have.getHavePreVotes());
+        if (Names.any(differingCommits)) {
+            final var had = BloomFilter.from(have.getHaveCommits());
+            signedCommits.forEach((name, c) -> {
+                if (differingCommits[levelOf(c.getCommit().getUnit()) % Names.SUMS] && !had.contains(name)) {
+                    commits.add(c);
+                }
+            });
+        }
         var prevotes = new ArrayList<SignedPreVote>();
-        signedPrevotes.entrySet().forEach(e1 -> {
-            if (!pbf.contains(e1.getKey())) {
-                prevotes.add(e1.getValue());
-            }
-        });
+        if (Names.any(differingPrevotes)) {
+            final var had = BloomFilter.from(have.getHavePreVotes());
+            signedPrevotes.forEach((name, p) -> {
+                if (differingPrevotes[levelOf(p.getVote().getUnit()) % Names.SUMS] && !had.contains(name)) {
+                    prevotes.add(p);
+                }
+            });
+        }
         // This member's own votes come first: the others' may be a faulty member's, made up to fill the room
         for (var own : new boolean[] { true, false }) {
             Room.offer(commits, c -> {
@@ -1715,8 +1727,10 @@ public class Adder {
                 }
             });
         }
-        final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
-        missing(pubf, builder, room);
+        if (Names.any(namesOfUnits.differing(all ? List.of() : have.getUnitSumsList()))) {
+            final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
+            missing(pubf, builder, room);
+        }
     }
 
     /**

@@ -719,8 +719,7 @@ public class Ethereal {
 
                 // the creator already knows about units created by this node.
                 if (unit.creator() != config.pid()) {
-                    creator.consume(unit);
-                    if (creator.isEarly()) {
+                    if (creator.consume(unit)) {
                         wake.release(); // the pacer may be waiting for the slowest pace
                     }
                 }

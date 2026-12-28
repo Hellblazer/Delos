@@ -609,9 +609,14 @@ class CommitteeProcess implements AutoCloseable {
 
         /**
          * A member that is held back learns of the units of others only a step at a time: one gossip that it starts, or
-         * one update that it is sent. What it has made goes to the others all the same.
+         * one update that it is sent. It gets no signatures on blocks, or it could be the first to have enough of them. What
+         * it has made goes to the others all the same.
          */
         private boolean heldBack(String method, Digest from, Digest to) {
+            if (method.equals("delos.choam.BlockCertifier/certify") && steps.containsKey(to)
+            || method.equals("delos.choam.BlockCertifier/lacking") && steps.containsKey(from)) {
+                return true;
+            }
             var taker = method.equals("ethereal.Gossiper/gossip") ? from
                                                                   : method.equals("ethereal.Gossiper/update") ? to : null;
             var step = taker == null ? null : steps.get(taker);

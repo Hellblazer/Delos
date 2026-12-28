@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -931,6 +932,7 @@ public class EpochKeptLiveTest {
                            .setPid((short) pid)
                            .setEpochLength(11)
                            .setNumberOfEpochs(-1)
+                           .setFastestPace(Duration.ZERO) // the test tells when it is their turn
                            .setEpochsHeld(epochsHeld)
                            .setConsumerThreadCount(1)
                            .setSigner(members.get(pid))
