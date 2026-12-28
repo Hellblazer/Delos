@@ -310,3 +310,13 @@ choam/LeftBehind  LeftComes         holds
 choam/LeftBehind  LeftComesLiar     holds
 choam/LeftBehind  LeftTakenBack     holds
 choam/LeftBehind  LeftReach         NeverTold
+
+ethereal/Resting  RestHolds      holds
+ethereal/Resting  RestDeeper     holds
+ethereal/Resting  RestAgain      holds
+ethereal/Resting  RestPace       holds
+ethereal/Resting  RestLiar       holds
+ethereal/Resting  RestOwn        NoStop
+ethereal/Resting  RestSeen       NoStop
+ethereal/Resting  RestMany       NoStop
+ethereal/Resting  RestReachNext  NoneLeaves
