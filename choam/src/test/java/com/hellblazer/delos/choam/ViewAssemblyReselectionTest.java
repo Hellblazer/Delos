@@ -274,6 +274,25 @@ public class ViewAssemblyReselectionTest {
         return views.toBuilder().clearViews().addViews(views.getViews(0)).build();
     }
 
+    @Test
+    public void waitsLongUntilThereIsAnotherView() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        for (int i = 0; i <= ViewAssembly.LAST_IN_HASTE; i++) {
+            assertFalse(one.isWaitingLong(), "attempt: " + i);
+            epochsUntilAnotherVote(one);
+            elect(one);
+        }
+        assertTrue(one.isWaitingLong());
+
+        // Members that came are in it, and may be in the committee of the next attempt only
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group())
+                                                              .add(diadem.prefix("another"), group()));
+        assertFalse(one.isWaitingLong());
+        epochsUntilAnotherVote(one);
+        assertTrue(one.isWaitingLong(), "there was another attempt since");
+    }
+
     /** Members which are only slow get more time with every choice */
     @Test
     public void waitsLongerEachTime() {

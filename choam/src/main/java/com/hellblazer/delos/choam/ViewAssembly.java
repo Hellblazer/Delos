@@ -65,6 +65,8 @@ public class ViewAssembly {
     /* Epochs to wait for the keys of the first committee chosen, and the most to wait for those of a later one */
     static final         int                           FIRST_WAIT    = 8;
     static final         int                           LONGEST_WAIT  = 64;
+    /* The new attempts after which too few of those there are to choose from have been there for long */
+    static final         int                           LAST_IN_HASTE = 3;
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -85,7 +87,8 @@ public class ViewAssembly {
     private volatile     Vue                           selected;
     private              boolean                       voted;
     private              boolean                       electing      = true; // the proposals of this attempt count
-    private              int                           attempt;
+    private volatile     int                           attempt; // written in the sequence of consensus only
+    private volatile     Digest                        newest; // of the views this member knew at the last attempt
     private              int                           wait          = FIRST_WAIT; // epochs until the next attempt
     private              long                          number; // of the last proposal of this member
 
@@ -290,6 +293,7 @@ public class ViewAssembly {
                 vote();
             }
         } else if (lacksKeys() && --wait <= 0) {
+            newest = newest();
             attempt++;
             electing = true;
             viewProposals.clear();
@@ -298,6 +302,21 @@ public class ViewAssembly {
                      params().member().getId());
         }
         offerAgain();
+    }
+
+    /**
+     * Whether nothing is left but to wait for members to come: the committees of several attempts, each with more time
+     * than the one before, had too few. Epochs that follow each other fast bring none, and all are kept until the next
+     * view is entered. The joins of members that come are something to say, so they are not held up by a rest. Nor is the
+     * next attempt once this member knows of another view: those who came can be in none of the committees chosen so far.
+     */
+    boolean isWaitingLong() {
+        return attempt > LAST_IN_HASTE && Objects.equals(newest, newest());
+    }
+
+    private Digest newest() {
+        var last = view.pendingViews().last();
+        return last == null ? null : last.diadem();
     }
 
     /** Whether the committee chosen last has too few keys to complete */
