@@ -144,6 +144,10 @@ public class SessionTest {
             var result = session.submit(TXN, Duration.ofMillis(50));
             var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
             assertInstanceOf(expected.getValue(), failure.getCause(), expected.getKey().toString());
+            if (expected.getValue() == TransactionFailed.class) {
+                assertTrue(failure.getCause().getMessage().endsWith("the last answer: " + expected.getKey()),
+                           failure.getCause().getMessage());
+            }
         }
     }
 

@@ -29,11 +29,10 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * The data source for CHOAM. Provides back pressure to the caller when the capacity of the receiver is exceeded. This
- * data source has a fixed capacity and produces a data packet up to the maximum byte size allowed, if the receiver has
- * available data. Each time the data is pulled from the receiver, the remaining capacity is reduced by the max buffer
- * size. The receiver will not accept any more data after the capacity has been used, regardless of whether there is
- * space available.
+ * What a committee member puts into its units. An epoch has a fixed number of units that carry transactions, each up to
+ * the most bytes and transactions allowed. What comes when they have all been made waits for the next epoch. No more than
+ * fills the units of one epoch may wait: beyond that transactions are refused, and those who submit them slow down. The
+ * last epoch that carries any takes what its own units have room for.
  *
  * @author hal.hildebrand
  */
@@ -61,7 +60,7 @@ public class TxDataSource implements DataSource {
     private final BlockingQueue<Validate>    validations = new LinkedBlockingQueue<>();
     private final Queue<Transaction>         again       = new ConcurrentLinkedQueue<>();
     private final BooleanSupplier            busy;
-    private volatile boolean                 refused; // a transaction, which the next epoch has room for
+    private volatile boolean                 refused; // a transaction, for which the next epoch or committee has room
     private volatile Runnable                wake; // null if members do not rest
 
     public TxDataSource(Member member, int maxElements, ChoamMetrics metrics, int maxBatchByteSize,
@@ -213,7 +212,6 @@ public class TxDataSource implements DataSource {
         if (!draining.get()) {
             final var offered = processing.offer(txn);
             if (!offered) {
-                // The units of this epoch have all been made that can carry any: those who submit wait for the next
                 refused = true;
             }
             wake();
@@ -237,6 +235,14 @@ public class TxDataSource implements DataSource {
                   processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
         processing.renew();
         refused = false;
+    }
+
+    /**
+     * The epoch after this one may carry no transactions. Until it begins, those the units of this one have no room for are
+     * refused.
+     */
+    public void lastEpoch() {
+        processing.last();
     }
 
     /**

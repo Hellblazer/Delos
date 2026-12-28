@@ -22,6 +22,7 @@ public class BatchingQueue<T> {
     private final        LinkedBlockingQueue<List<T>> oldBatches = new LinkedBlockingQueue<>();
     private final        Function<T, Integer>         sizer;
     private              int                          added;
+    private              boolean                      last; // period
     private              int                          size;
     private              int                          taken;
 
@@ -53,11 +54,28 @@ public class BatchingQueue<T> {
         try {
             added = oldBatches.size() + 1;
             taken = 0;
+            last = false;
         } finally {
             lock.unlock();
         }
     }
 
+    /** There may be no period after this one: until it is renewed there is room only for what can still be taken in it */
+    public void last() {
+        lock.lock();
+        try {
+            last = true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * What comes after the last take of a period waits for the next one, if there is one. There is room for as many batches
+     * as can be taken in a period.
+     *
+     * @return false if there is no room, or the event does not fit into a batch
+     */
     public boolean offer(T event) {
         lock.lock();
         try {
@@ -131,14 +149,19 @@ public class BatchingQueue<T> {
     }
 
     private boolean reapCurrentBatch() {
-        if (added >= limit || taken == limit) {
+        if (oldBatches.size() + 2 > room()) {
             return false;
         }
 
         oldBatches.offer(new ArrayList<>(currentBatch.events));
         added++;
         currentBatch.clear();
-        return added <= limit;
+        return true;
+    }
+
+    /** How many batches may wait, the one being filled included */
+    private int room() {
+        return last ? limit - taken : limit;
     }
 
     public class Batch {
@@ -159,7 +182,7 @@ public class BatchingQueue<T> {
         }
 
         private boolean addEvent(T event) {
-            if (taken == limit) {
+            if (oldBatches.size() + 1 > room()) {
                 return false;
             }
             final var eventSize = sizer.apply(event);

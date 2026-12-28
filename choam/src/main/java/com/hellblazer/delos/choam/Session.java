@@ -388,6 +388,7 @@ public class Session {
         private          int                      unanswered; // offers of the same
         private          ScheduledFuture<?>       next;
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
+        private          SubmitResult.Result      refusal; // the last answer with which it was not taken
 
         private Submission(Message content, Entered in) throws InvalidTransaction {
             this.content = content;
@@ -440,8 +441,10 @@ public class Session {
 
         private void timedOut() {
             boolean unknown;
+            String offers;
             synchronized (this) {
                 unknown = mayBeTaken || unanswered > 0;
+                offers = "%s offers, the last answer: %s".formatted(turn, refusal);
             }
             if (taken || unknown) {
                 log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
@@ -450,7 +453,7 @@ public class Session {
                 if (params.metrics() != null) {
                     params.metrics().transactionSubmitRetriesExhausted();
                 }
-                result.completeExceptionally(new TransactionFailed("Submission retries exhausted"));
+                result.completeExceptionally(new TransactionFailed("Submission retries exhausted, " + offers));
             }
         }
 
@@ -530,6 +533,7 @@ public class Session {
             backoff = params.submitPolicy().build(); // the refusals were by the committee of the view before
             again = OFFER_AGAIN;
             mayBeTaken = false;
+            refusal = null;
             unanswered = 0;
             signed = sign();
             submitted.put(signed.hash(), this);
@@ -627,6 +631,7 @@ public class Session {
                 if (transaction != signed) {
                     return null; // the pauses are those of the view after, in which it was offered already
                 }
+                refusal = offer.result.getResult();
                 var pause = backoff.nextBackoff();
                 log.debug("Not taken: {} because: {} {} trying again in: {} ms on: {}", signed.hash(),
                           offer.result.getResult(), offer.result.getErrorMsg(), pause.toMillis(),

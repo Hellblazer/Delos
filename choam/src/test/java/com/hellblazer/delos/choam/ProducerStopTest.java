@@ -28,6 +28,7 @@ import com.hellblazer.delos.choam.proto.UnitData;
 import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
+import com.hellblazer.delos.choam.support.TxDataSource;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
@@ -194,6 +195,23 @@ public class ProducerStopTest {
                 return null;
             }).get(10, TimeUnit.SECONDS);
             assertEquals(2, produced[0].height().longValue(), "the transactions beside a malformed validation are lost");
+
+            // The units of an epoch have been made. What is submitted then waits for the next one, unless that may be the
+            // last of the view, which carries none
+            var maxEpoch = (int) field(producer, "maxEpoch");
+            var units = (TxDataSource) field(producer, "ds");
+            var newEpoch = Producer.class.getDeclaredMethod("newEpoch", Integer.class);
+            newEpoch.setAccessible(true);
+            var late = Transaction.newBuilder().setView(last.hash.toDigeste());
+            for (var epoch : List.of(maxEpoch - 2, maxEpoch - 1)) {
+                newEpoch.invoke(producer, epoch);
+                serialize.submit(() -> null).get(10, TimeUnit.SECONDS);
+                for (int i = 0; i < params.producer().ethereal().getEpochLength(); i++) {
+                    units.getData();
+                }
+                assertEquals(epoch < maxEpoch - 1 ? SubmitResult.Result.PUBLISHED : SubmitResult.Result.BUFFER_FULL,
+                             producer.submit(late.setNonce(epoch).build()).getResult(), "epoch: " + epoch);
+            }
 
             // drive the producer to the end of its view, as its consensus does
             var transitions = (Driven.Transitions) field(producer, "transitions");

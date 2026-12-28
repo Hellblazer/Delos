@@ -428,6 +428,11 @@ public class Producer {
     private void newEpoch(Integer e) {
         inSequence(() -> {
             this.epoch.set(e);
+            if (e + 1 >= maxEpoch) {
+                // The next epoch is the last if the committee after this one is chosen by then. The last block of a view is
+                // made as its last epoch begins, so that one carries no transactions
+                ds.lastEpoch();
+            }
             log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
             assembly.newEpoch();
             offerAgain();
