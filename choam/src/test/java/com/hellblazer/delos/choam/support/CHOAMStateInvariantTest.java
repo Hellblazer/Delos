@@ -198,31 +198,6 @@ public class CHOAMStateInvariantTest {
     }
 
     @Test
-    public void testAwaitingRegenerationInvariant() {
-        // Valid AWAITING_REGENERATION state: just needs to be started
-        var validSnapshot = new CHOAMStateSnapshot(
-            true, false,  // started
-            false, null,  // may not have committee yet
-            false, false, -1,
-            false, -1, 0,
-            0, false, false,
-            "AWAITING_REGENERATION"
-        );
-        assertTrue(CHOAMStateInvariant.AWAITING_REGENERATION_INVARIANT.test(validSnapshot));
-
-        // Invalid: not started
-        var invalidSnapshot = new CHOAMStateSnapshot(
-            false, false,  // not started - VIOLATES INVARIANT
-            false, null,
-            false, false, -1,
-            false, -1, 0,
-            0, false, false,
-            "AWAITING_REGENERATION"
-        );
-        assertFalse(CHOAMStateInvariant.AWAITING_REGENERATION_INVARIANT.test(invalidSnapshot));
-    }
-
-    @Test
     public void testProtocolFailureInvariant() {
         // PROTOCOL_FAILURE accepts any state (no invariants)
         var anySnapshot1 = new CHOAMStateSnapshot(

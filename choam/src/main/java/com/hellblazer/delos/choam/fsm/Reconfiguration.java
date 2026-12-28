@@ -31,8 +31,6 @@ public interface Reconfiguration {
 
     void publishViews();
 
-    void vibeCheck();
-
     enum Reconfigure implements Transitions {
         AWAIT_ASSEMBLY {
             // Publish the Views of this node
@@ -133,12 +131,9 @@ public interface Reconfiguration {
                 return null;
             }
 
-            // Entry to CHILLIN state: check assembly status, then proceed with waiting
+            // Wait for the rest of the committee, for a while
             @Entry
             public void chillin() {
-                // Check current assembly status
-                context().vibeCheck();
-                // Proceed with waiting for full committee commitment
                 context().chill();
             }
         }, PROTOCOL_FAILURE {
@@ -153,12 +148,32 @@ public interface Reconfiguration {
             }
 
             @Override
+            public Transitions chill() {
+                return null;
+            }
+
+            @Override
             public Transitions complete() {
                 return null;
             }
 
             @Override
+            public Transitions countdownCompleted() {
+                return null;
+            }
+
+            @Override
             public Transitions failed() {
+                return null;
+            }
+
+            @Override
+            public Transitions proposed() {
+                return null;
+            }
+
+            @Override
+            public Transitions viewAcquired() {
                 return null;
             }
 

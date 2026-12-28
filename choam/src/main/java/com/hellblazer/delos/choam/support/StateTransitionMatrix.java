@@ -19,14 +19,7 @@ import static com.hellblazer.delos.choam.fsm.Combine.Mercantile.*;
 /**
  * Complete mapping of all CHOAM state machine transitions with validation rules.
  * <p>
- * <b>Coverage:</b> 9 states × 14 transition methods = 126 possible combinations.
- * Of these, 58 are explicitly handled:
- * <ul>
- *   <li>36 valid non-default transitions (state-specific implementations)</li>
- *   <li>14 PROTOCOL_FAILURE transitions (absorbing state, all return null)</li>
- *   <li>8 fail() transitions (all states → PROTOCOL_FAILURE)</li>
- * </ul>
- * Remaining 68 combinations throw InvalidTransitionException (Tron default behavior).
+ * <b>Coverage:</b> every transition a state takes. Any other is invalid there, and Tron throws an exception.
  * </p>
  * <p>
  * <b>Matrix Structure:</b>
@@ -86,25 +79,17 @@ public class StateTransitionMatrix {
     }
 
     /**
-     * Check if matrix is complete (all expected transitions defined).
-     * Expected: 58 transitions (36 valid + 14 PROTOCOL_FAILURE + 8 fail()).
-     */
-    public boolean isComplete() {
-        return matrix.size() == 58;
-    }
-
-    /**
      * Initialize the complete transition matrix.
      */
     private void initializeMatrix() {
-        // INITIAL state transitions (1 valid)
+        // INITIAL state transitions
         add(INITIAL, RECOVERING, "start",
             snapshot -> !snapshot.started(),
             (pre, post) -> post.started() && !post.hasCommittee(),
             "Start CHOAM: INITIAL → RECOVERING"
         );
 
-        // RECOVERING state transitions (4 valid)
+        // RECOVERING state transitions
         add(RECOVERING, BOOTSTRAPPING, "bootstrap",
             snapshot -> snapshot.started() && !snapshot.hasCommittee(),
             (pre, post) -> post.hasCommittee() && "GenesisFormation".equals(post.committeeType()),
@@ -123,13 +108,7 @@ public class StateTransitionMatrix {
             "Trigger view regeneration: RECOVERING → REGENERATING"
         );
 
-        add(RECOVERING, AWAITING_REGENERATION, "synchronizationFailed",
-            snapshot -> snapshot.started(),
-            (pre, post) -> post.fsmState().equals("AWAITING_REGENERATION"),
-            "Sync failed during recovery: RECOVERING → AWAITING_REGENERATION"
-        );
-
-        // BOOTSTRAPPING state transitions (4 valid)
+        // BOOTSTRAPPING state transitions
         add(BOOTSTRAPPING, null, "combine",
             snapshot -> snapshot.started() && "GenesisFormation".equals(snapshot.committeeType()),
             (pre, post) -> post.fsmState().equals("BOOTSTRAPPING"),  // Queue blocks
@@ -155,7 +134,7 @@ public class StateTransitionMatrix {
             "Anchor cannot be completed: BOOTSTRAPPING → RECOVERING"
         );
 
-        // SYNCHRONIZING state transitions (2 valid)
+        // SYNCHRONIZING state transitions
         add(SYNCHRONIZING, null, "combine",
             snapshot -> snapshot.started() && snapshot.syncScheduled(),
             (pre, post) -> post.fsmState().equals("SYNCHRONIZING"),
@@ -174,7 +153,7 @@ public class StateTransitionMatrix {
             "Synchronization complete: SYNCHRONIZING → OPERATIONAL"
         );
 
-        // OPERATIONAL state transitions (3 valid)
+        // OPERATIONAL state transitions
         add(OPERATIONAL, null, "combine",
             snapshot -> snapshot.started() && snapshot.hasGenesis() && snapshot.hasCommittee(),
             (pre, post) -> post.fsmState().equals("OPERATIONAL"),
@@ -193,7 +172,7 @@ public class StateTransitionMatrix {
             "Rotate view keys (loopback)"
         );
 
-        // CHECKPOINTING state transitions (2 valid)
+        // CHECKPOINTING state transitions
         add(CHECKPOINTING, null, "combine",
             snapshot -> snapshot.started() && snapshot.hasGenesis(),
             (pre, post) -> post.fsmState().equals("CHECKPOINTING"),
@@ -206,23 +185,23 @@ public class StateTransitionMatrix {
             "Finish checkpoint: CHECKPOINTING → OPERATIONAL (FSM pop)"
         );
 
-        // REGENERATING state transitions (4 valid)
+        add(CHECKPOINTING, null, "rotateViewKeys",
+            snapshot -> snapshot.started() && snapshot.hasCommittee(),
+            (pre, post) -> post.fsmState().equals("CHECKPOINTING"),
+            "Rotate view keys (loopback)"
+        );
+
+        add(SYNCHRONIZING, null, "rotateViewKeys",
+            snapshot -> snapshot.started() && snapshot.hasCommittee(),
+            (pre, post) -> post.fsmState().equals("SYNCHRONIZING"),
+            "Rotate view keys (loopback)"
+        );
+
+        // REGENERATING state transitions
         add(REGENERATING, null, "combine",
             snapshot -> snapshot.started() && snapshot.hasCommittee(),
             (pre, post) -> post.fsmState().equals("REGENERATING"),
             "Queue blocks during regeneration (loopback)"
-        );
-
-        add(REGENERATING, RECOVERING, "nextView",
-            snapshot -> snapshot.started(),
-            (pre, post) -> post.fsmState().equals("RECOVERING"),
-            "View change triggered: REGENERATING → RECOVERING"
-        );
-
-        add(REGENERATING, OPERATIONAL, "regenerated",
-            snapshot -> snapshot.started() && snapshot.hasCommittee(),
-            (pre, post) -> post.hasView() && post.fsmState().equals("OPERATIONAL"),
-            "Regeneration complete: REGENERATING → OPERATIONAL"
         );
 
         add(REGENERATING, OPERATIONAL, "rotateViewKeys",
@@ -231,28 +210,13 @@ public class StateTransitionMatrix {
             "Keys rotated during regeneration: REGENERATING → OPERATIONAL"
         );
 
-        // AWAITING_REGENERATION state transitions (2 valid)
-        add(AWAITING_REGENERATION, null, "combine",
-            snapshot -> snapshot.started(),
-            (pre, post) -> post.fsmState().equals("AWAITING_REGENERATION"),
-            "Queue blocks while awaiting regeneration (loopback)"
-        );
-
-        add(AWAITING_REGENERATION, null, "synchronizationFailed",
-            snapshot -> snapshot.started(),
-            (pre, post) -> post.fsmState().equals("AWAITING_REGENERATION"),
-            "Sync failed while awaiting regeneration (loopback)"
-        );
-
-        // PROTOCOL_FAILURE state transitions (13 total - all return null, absorbing state)
+        // PROTOCOL_FAILURE state transitions
         addProtocolFailureTransition("beginCheckpoint");
         addProtocolFailureTransition("bootstrap");
         addProtocolFailureTransition("combine");
         addProtocolFailureTransition("fail");
         addProtocolFailureTransition("finishCheckpoint");
-        addProtocolFailureTransition("nextView");
         addProtocolFailureTransition("regenerate");
-        addProtocolFailureTransition("regenerated");
         addProtocolFailureTransition("rotateViewKeys");
         addProtocolFailureTransition("start");
         addProtocolFailureTransition("resume");
@@ -260,7 +224,7 @@ public class StateTransitionMatrix {
         addProtocolFailureTransition("synchronizationFailed");
         addProtocolFailureTransition("synchronizing");
 
-        // fail() transitions (8 valid - all states except PROTOCOL_FAILURE can fail)
+        // fail() transitions
         addFailTransition(INITIAL);
         addFailTransition(RECOVERING);
         addFailTransition(BOOTSTRAPPING);
@@ -268,29 +232,11 @@ public class StateTransitionMatrix {
         addFailTransition(OPERATIONAL);
         addFailTransition(CHECKPOINTING);
         addFailTransition(REGENERATING);
-        addFailTransition(AWAITING_REGENERATION);
 
-        // nextView() default transitions (7 loopback - all except REGENERATING and PROTOCOL_FAILURE)
-        // REGENERATING overrides to return RECOVERING (already added above)
-        // PROTOCOL_FAILURE overrides to return null (already added above)
-        addDefaultNextViewTransition(INITIAL);
-        addDefaultNextViewTransition(RECOVERING);
-        addDefaultNextViewTransition(BOOTSTRAPPING);
-        addDefaultNextViewTransition(SYNCHRONIZING);
-        addDefaultNextViewTransition(OPERATIONAL);
-        addDefaultNextViewTransition(CHECKPOINTING);
-        addDefaultNextViewTransition(AWAITING_REGENERATION);
-
-        // rotateViewKeys() default transitions (6 loopback - all except OPERATIONAL, REGENERATING, PROTOCOL_FAILURE)
-        // OPERATIONAL overrides with context call (already added above)
-        // REGENERATING overrides to return OPERATIONAL (already added above)
-        // PROTOCOL_FAILURE overrides to return null (already added above)
+        // Elsewhere the keys stay as they are
         addDefaultRotateKeysTransition(INITIAL);
         addDefaultRotateKeysTransition(RECOVERING);
         addDefaultRotateKeysTransition(BOOTSTRAPPING);
-        addDefaultRotateKeysTransition(SYNCHRONIZING);
-        addDefaultRotateKeysTransition(CHECKPOINTING);
-        addDefaultRotateKeysTransition(AWAITING_REGENERATION);
     }
 
     /**
@@ -345,18 +291,6 @@ public class StateTransitionMatrix {
             snapshot -> true,  // fail() can be called from any state
             (pre, post) -> post.fsmState().equals("PROTOCOL_FAILURE"),
             source + " → PROTOCOL_FAILURE (fail() called)"
-        );
-    }
-
-    /**
-     * Add a default nextView() transition (loopback, returns null).
-     * Default implementation returns null for all states except those with explicit overrides.
-     */
-    private void addDefaultNextViewTransition(Combine.Mercantile source) {
-        add(source, null, "nextView",
-            snapshot -> true,  // nextView() default accepts any state
-            (pre, post) -> post.fsmState().equals(source.name()),  // Loopback
-            source + ".nextView() (default loopback)"
         );
     }
 

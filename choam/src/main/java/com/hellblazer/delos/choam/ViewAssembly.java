@@ -578,9 +578,7 @@ public class ViewAssembly {
         @Override
         public void chill() {
             countdown.set(-1);
-            if (ViewAssembly.this.checkAssembly()) {
-                transitions.certified();
-            } else {
+            if (!ViewAssembly.this.checkAssembly()) {
                 countdown.set(2);
             }
         }
@@ -615,13 +613,6 @@ public class ViewAssembly {
         @Override
         public void publishViews() {
             propose(views());
-        }
-
-        @Override
-        public void vibeCheck() {
-            if (ViewAssembly.this.checkAssembly()) {
-                transitions.certified();
-            }
         }
     }
 }

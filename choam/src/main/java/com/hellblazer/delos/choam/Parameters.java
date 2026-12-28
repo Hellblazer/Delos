@@ -61,7 +61,6 @@ import java.util.function.Supplier;
  * @param digestAlgorithm       digest algorithm for hashing
  * @param viewSigAlgorithm      signature algorithm for view consensus keys
  * @param synchronizationCycles number of synchronization cycles
- * @param regenerationCycles    number of regeneration cycles
  * @param bootstrap             bootstrap parameters
  * @param producer              producer parameters
  * @param mvBuilder             MVStore builder configuration
@@ -83,7 +82,7 @@ import java.util.function.Supplier;
 public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGossip.Parameters combine,
                          Duration gossipDuration, int maxCheckpointSegments, Duration submitTimeout,
                          Digest genesisViewId, int checkpointBlockDelta, int crowns, DigestAlgorithm digestAlgorithm,
-                         SignatureAlgorithm viewSigAlgorithm, int synchronizationCycles, int regenerationCycles,
+                         SignatureAlgorithm viewSigAlgorithm, int synchronizationCycles,
                          Parameters.BootstrapParameters bootstrap, Parameters.ProducerParameters producer,
                          Parameters.MvStoreBuilder mvBuilder, Parameters.LimiterBuilder txnLimiterBuilder,
                          ExponentialBackoffPolicy.Builder submitPolicy, int checkpointSegmentSize,
@@ -810,7 +809,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         private int                              maxCheckpointSegments = 200;
         private MvStoreBuilder                   mvBuilder             = new MvStoreBuilder();
         private ProducerParameters               producer              = ProducerParameters.newBuilder().build();
-        private int                              regenerationCycles    = 20;
         private ExponentialBackoffPolicy.Builder submitPolicy          = ExponentialBackoffPolicy.newBuilder()
                                                                                                  .setInitialBackoff(
                                                                                                  Duration.ofMillis(500))
@@ -856,13 +854,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             // Synchronization and regeneration cycles based on profile
             if (profile.isProduction()) {
                 builder.setSynchronizationCycles(15);
-                builder.setRegenerationCycles(30);
             } else if (profile.isTest()) {
                 builder.setSynchronizationCycles(5);
-                builder.setRegenerationCycles(10);
             } else {
                 builder.setSynchronizationCycles(10);
-                builder.setRegenerationCycles(20);
             }
 
             // Memory management based on profile
@@ -949,7 +944,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             }
             return new Parameters(runtime, combine, gossipDuration, maxCheckpointSegments, submitTimeout, genesisViewId,
                                   checkpointBlockDelta, crowns, digestAlgorithm, viewSigAlgorithm,
-                                  synchronizationCycles, regenerationCycles, bootstrap, producer, mvBuilder,
+                                  synchronizationCycles, bootstrap, producer, mvBuilder,
                                   txnLimiterBuilder, submitPolicy, checkpointSegmentSize, founding, foundWithoutStore,
                                   maxPendingBlocks, maxSyncAttempts, minFreeMemoryRatio, maxCachedCheckpoints,
                                   asyncCheckpointCreation, callTimeout);
@@ -1110,15 +1105,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
         public Builder setProducer(ProducerParameters producer) {
             this.producer = producer;
-            return this;
-        }
-
-        public int getRegenerationCycles() {
-            return regenerationCycles;
-        }
-
-        public Builder setRegenerationCycles(int regenerationCycles) {
-            this.regenerationCycles = regenerationCycles;
             return this;
         }
 

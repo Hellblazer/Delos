@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -98,8 +99,9 @@ public class ViewContext {
                                           .toList());
     }
 
-    public Block checkpoint() {
-        return blockProducer.checkpoint();
+    /** @see BlockProducer#checkpoint(BooleanSupplier) */
+    public Block checkpoint(BooleanSupplier wanted) {
+        return blockProducer.checkpoint(wanted);
     }
 
     public int committeeSize() {

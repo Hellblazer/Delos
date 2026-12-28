@@ -71,8 +71,8 @@ private void consume(HashedCertifiedBlock next) {
 **Critical Section**: View reconfiguration method (lines 999-1015)
 
 ```java
-// Phase 1 (locked): Collect callbacks for deterministic computation
-List<Runnable> callbacks;
+// Phase 1 (locked): Collect the steps into the new view
+List<Runnable> steps;
 viewStateLock.lock();  // Line 999
 try {
     log.info("Setting next view id: {} on: {}", hash, params.member().getId());
@@ -86,14 +86,14 @@ try {
         params.context().setContext(pv.context());
     }
 
-    // Collect callbacks for execution outside lock
-    callbacks = collectReconfigureCallbacks(hash, reconfigure);
+    // Collect the steps for execution outside lock
+    steps = stepsInto(hash, reconfigure);
 } finally {
     viewStateLock.unlock();  // Line 1015
 }
 
-// Phase 2 (unlocked): Execute collected callbacks
-// This allows callbacks to acquire other locks without reentrancy risks
+// Phase 2 (unlocked): Take the steps, which can acquire other locks without reentrancy risks.
+// The member fails if one of them does
 ```
 
 **Protected State**:
@@ -242,7 +242,7 @@ These classes were extracted from CHOAM.java to improve maintainability. They ca
 #### 1. CombinerFSM (`choam/support/CombinerFSM.java`)
 - **Purpose**: FSM implementation for Combiner state machine
 - **Lock Usage**: NONE (calls `choam.blockChainState()`, `choam.committeeState()`, etc.)
-- **Methods**: `anchor()`, `awaitRegeneration()`, `combine()`, `recover()`, `regenerate()`
+- **Methods**: `anchor()`, `combine()`, `recover()`, `regenerate()`
 - **Lock Safety**: Safe - all state access through CHOAM/StateHolder methods which handle locks
 
 #### 2. GenesisFormation (`choam/support/GenesisFormation.java`)
