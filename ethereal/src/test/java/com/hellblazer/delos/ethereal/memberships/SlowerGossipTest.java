@@ -187,8 +187,33 @@ public class SlowerGossipTest {
         gossip.start(Duration.ofMillis(16));
         assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() >= rounds.size() + 8), "none out of turn");
         eventually(200);
-        var turns = rounds.size();
-        assertTrue(asked.size() <= turns + 3 * 4 + 1, "asked: " + asked.size() + " turns: " + turns);
+        assertTrue(outOfTurn() <= 3 * 4, "asked out of turn: " + outOfTurn());
+    }
+
+    /** Whoever brought the units, so that one that merely says it is ahead costs no more than that for them */
+    @Test
+    public void asksAgainAfterThreeMoreUnits() {
+        others = 3;
+        create(HAVES, false);
+        var progress = new AtomicLong();
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> progress.get());
+        gossip.start(Duration.ofMillis(16));
+        eventually(60);
+        var before = outOfTurn();
+        progress.set(2);
+        eventually(rounds.size() + 60);
+        assertTrue(outOfTurn() <= before + 1, "asked after two units: " + before + " then: " + outOfTurn());
+        progress.set(3);
+        eventually(rounds.size() + 60);
+        assertTrue(outOfTurn() >= before + 8, "not asked after three units: " + before + " then: " + outOfTurn());
+        assertTrue(outOfTurn() <= before + 3 * 4 + 1, "asked too often: " + before + " then: " + outOfTurn());
+    }
+
+    /** Each turn begins once the one after it is scheduled, and the first of the rounds is the wait before all */
+    private int outOfTurn() {
+        var so = asked.size();
+        return so - (rounds.size() - 1);
     }
 
     /** One that is slow and brings nothing does not take the time of the others, also while this member gets on */
