@@ -2559,7 +2559,7 @@ public class View {
      * it may invalidate other accusations.
      * Let m_j be m's first live successor on ring r.
      * All accusations for members q between m and m_j:
-     *   If q between accuser and accused: invalidate accusation.
+     *   If m between accuser and q: invalidate accusation.
      *   If accused now is cleared, rerun for this member.
      * </pre>
      *
@@ -2573,7 +2573,7 @@ public class View {
             context.rings().forEach(ring -> {
                 for (Participant q : ring.successors(checked, member -> !member.isAccused())) {
                     if (q.isAccusedOn(ring.getIndex())) {
-                        invalidate(q, ring, check);
+                        invalidate(q, checked, ring, check);
                     }
                 }
             });
@@ -3216,22 +3216,23 @@ public class View {
     }
 
     /**
-     * If member currently is accused on ring, keep the new accusation only if it is from a closer predecessor.
-     *
-     * @param q
-     * @param ring
-     * @param check
+     * Clear the accusation of q on the ring if m, which is not accused any more, is a closer predecessor than the accuser.
+     * What m itself has said of q stands, and so does what one between the two has said. One that was given up on stays
+     * accused: it would count as live, and those that follow it on the ring could not be accused.
      */
-    private void invalidate(Participant q, DynamicContextImpl.Ring<Participant> ring, Deque<Participant> check) {
+    private void invalidate(Participant q, Participant m, DynamicContextImpl.Ring<Participant> ring,
+                            Deque<Participant> check) {
         AccusationWrapper qa = q.getAccusation(ring.getIndex());
-        if (qa == null) {
+        if (qa == null || shunned.contains(q.getId())) {
             return;
         }
         Participant accuser = context.getMember(qa.getAccuser());
-        Participant accused = context.getMember(qa.getAccused());
-        if (ring.isBetween(accuser, q, accused)) {
+        if (accuser == null || !accuser.equals(m) && ring.isBetween(accuser, m, q)) {
             boolean cleared;
             synchronized (q) {
+                if (q.getAccusation(ring.getIndex()) != qa || shunned.contains(q.getId())) {
+                    return; // another one meanwhile, made or taken with m not accused, or given up on
+                }
                 q.invalidateAccusationOnRing(ring.getIndex());
                 cleared = !q.isAccused();
                 if (cleared) {
