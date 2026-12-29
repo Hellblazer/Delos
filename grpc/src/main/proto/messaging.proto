@@ -12,6 +12,8 @@ package messaging;
 message MessageBff {
   int32 ring = 1;
   crypto.Biff digests = 2;
+  // the sender needs no message at or below this position
+  optional uint64 reached = 3;
 }
 
 message ByteMessage {
@@ -26,6 +28,8 @@ service RBC {
 message Reconcile {
   repeated  AgedMessage updates = 1;
   crypto.Biff digests = 2;
+  // the sender needs no message at or below this position
+  optional uint64 reached = 3;
 }
 
 message ReconcileContext {

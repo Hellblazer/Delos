@@ -85,11 +85,13 @@ public class MessageBuffer {
      *
      * @param formerHash the hash by which members of an earlier build know the message, or null. It is computed when a
      *                   filter needs it, and so not for a duplicate
+     * @param position   where the message stands in the order of the messages, or null
      * @param from       the member that brought the message first, which need not be its source
      */
-    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age, Digest from) {
-        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, Digest from) {
-            this(hash, formerHash, msg, new AtomicInteger(msg.getAge()), from);
+    record State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, AtomicInteger age,
+                 Digest from) {
+        State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, Digest from) {
+            this(hash, formerHash, position, msg, new AtomicInteger(msg.getAge()), from);
         }
 
         /**
@@ -387,7 +389,8 @@ public class MessageBuffer {
         var content = message.getContent();
         var hash = read(adapter.hasher(), content);
         return hash == null ? null : new State(hash, Suppliers.memoize(
-        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message, from);
+        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, Suppliers.memoize(
+        () -> adapter.position() == null ? null : read(adapter.position(), content))::get, message, from);
     }
 
     /**
@@ -437,6 +440,17 @@ public class MessageBuffer {
     }
 
     public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from) {
+        return reconcile(biff, from, null);
+    }
+
+    /**
+     * @param biff    what the other member has
+     * @param from    the other member
+     * @param reached the position up to which it needs no messages, or null. It says so of itself, and nobody else goes
+     *                without a message if that is not true
+     * @return what it lacks
+     */
+    public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from, Long reached) {
         final var maxAge = this.maxAge.getAsInt();
         // PriorityQueue sorts by age - no need to shuffle first (Delos-2ft7)
         var lacked = lackedBy(biff);
@@ -446,12 +460,17 @@ public class MessageBuffer {
              .stream()
              .filter(s -> s.age.get() < maxAge)
              .filter(lacked)
+             .filter(s -> reached == null || !isUpTo(s.position.get(), reached))
              .forEach(mailBox::add);
         List<AgedMessage> reconciled = fit(mailBox.stream().map(State::buildWithCurrentAge).toList());
         if (!reconciled.isEmpty()) {
             log.trace("reconciled: {} for: {} on: {}", reconciled.size(), from, memberId);
         }
         return reconciled;
+    }
+
+    private static boolean isUpTo(Long position, long reached) {
+        return position != null && Long.compareUnsigned(position, reached) <= 0;
     }
 
     public int round() {

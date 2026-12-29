@@ -24,6 +24,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.messaging.beg.comms.BegClient;
 import com.hellblazer.delos.membership.messaging.beg.comms.BegServer;
 import com.hellblazer.delos.membership.messaging.beg.comms.Gossip;
+import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.messaging.proto.MessageBff;
 import com.hellblazer.delos.messaging.proto.Reconcile;
 import com.hellblazer.delos.messaging.proto.ReconcileContext;
@@ -49,6 +50,7 @@ import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -235,6 +237,53 @@ class BoundedEpidemicGossipUnitTest {
         assertThat(expected).as("lost").isEmpty();
     }
 
+    /** In the request, in the answer and in what follows it, whichever of the two members begins */
+    @Test
+    void aMemberIsNotSentWhatItIsPast() throws Exception {
+        var received = new ConcurrentSkipListSet<String>();
+        var prefix = UUID.randomUUID().toString();
+        for (int i = 0; i < members.size(); i++) {
+            var router = new LocalServer(prefix, members.get(i)).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var to = i;
+            var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> true, DigestAlgorithm.DEFAULT::digest,
+                                                                   _ -> List.of(), (_, any) -> any,
+                                                                   AgedMessageOrBuilder::getContent, null, any -> {
+                var text = textOf(any);
+                return "none".equals(text) ? null : Long.valueOf(text);
+            });
+            var gossip = new BoundedEpidemicGossip(context, members.get(i), Parameters.newBuilder().build(), router,
+                                                   null, adapter, () -> to == 1 || to == 2 ? 7L : null);
+            gossip.registerHandler(
+            (_, messages) -> messages.forEach(m -> received.add(to + "<" + textOf(m.content()))));
+            broadcasters.add(gossip);
+        }
+        broadcasters.forEach(b -> b.start(Duration.ofMillis(10)));
+        for (var message : List.of("6", "7", "8", "none")) {
+            broadcasters.getFirst().publish(ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8(message)).build());
+        }
+        var expected = new TreeSet<String>();
+        IntStream.range(1, 5).forEach(to -> {
+            expected.addAll(List.of(to + "<8", to + "<none"));
+            if (to > 2) {
+                expected.addAll(List.of(to + "<6", to + "<7"));
+            }
+        });
+        Utils.waitForCondition(20_000, () -> received.containsAll(expected));
+        var rounds = broadcasters.stream().mapToInt(BoundedEpidemicGossip::getRound).max().orElseThrow();
+        Utils.waitForCondition(20_000, () -> broadcasters.stream().allMatch(b -> b.getRound() > rounds + 5));
+        assertThat(received).isEqualTo(expected);
+    }
+
+    private static String textOf(ByteString message) {
+        try {
+            return ByteMessage.parseFrom(message).getContents().toStringUtf8();
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** @return the router, but calls to other members take that many milliseconds */
     private static Router slow(Router router, ToIntFunction<Member> latency) {
         return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
@@ -280,6 +329,56 @@ class BoundedEpidemicGossipUnitTest {
             }
             return method.invoke(router, args);
         });
+    }
+
+    /** Though it follows on several rings, as in any small group. What comes on the second is what came on the first */
+    @Test
+    void aMemberIsAskedOnceInARound() throws Exception {
+        var asked = new ConcurrentHashMap<Digest, AtomicInteger>();
+        var rings = ConcurrentHashMap.<Integer>newKeySet();
+        var counting = members.getLast();
+        var prefix = UUID.randomUUID().toString();
+        for (var member : members) {
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var gossip = new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(), router, null,
+                                                   BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                               DigestAlgorithm.DEFAULT));
+            broadcasters.add(gossip);
+            if (member.equals(counting)) {
+                var comm = router.create(member, context.getId(), gossip.new Service(),
+                                         r -> new BegServer(router.getClientIdentityProvider(), null, r),
+                                         BegClient.getCreate(null), Gossip.getLocalLoopback(member));
+                comm.register(context.getId(), gossip.new Service() {
+                    @Override
+                    public Reconcile gossip(MessageBff request, Digest from) {
+                        asked.computeIfAbsent(from, _ -> new AtomicInteger()).incrementAndGet();
+                        rings.add(request.getRing());
+                        return super.gossip(request, from);
+                    }
+                }, null);
+            }
+        }
+        var following = members.stream()
+                               .filter(m -> !m.equals(counting))
+                               .mapToLong(m -> context.successors(m.getId(), _ -> true, m)
+                                                      .stream()
+                                                      .filter(s -> counting.equals(s.m()))
+                                                      .count())
+                               .toArray();
+        assertTrue(LongStream.of(following).anyMatch(times -> times > 1), "no member is followed on two rings");
+        var others = broadcasters.subList(0, members.size() - 1);
+        others.forEach(b -> b.start(Duration.ofMillis(10)));
+        assertTrue(Utils.waitForCondition(20_000, () -> others.stream().allMatch(b -> b.getRound() > 30)));
+        others.forEach(BoundedEpidemicGossip::stop);
+        for (int i = 0; i < others.size(); i++) {
+            var times = asked.getOrDefault(members.get(i).getId(), new AtomicInteger()).get();
+            var rounds = others.get(i).getRound() + 1;
+            assertThat(times).as("asked by " + i + " in rounds: " + rounds)
+                             .isBetween(following[i] == 0 ? 0 : rounds / 2, following[i] == 0 ? 0 : rounds);
+        }
+        assertThat((long) rings.size()).as("rings used").isEqualTo(LongStream.of(following).sum());
     }
 
     /** It takes the call and does not answer, until the call has run out of time */

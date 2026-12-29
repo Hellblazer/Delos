@@ -42,6 +42,8 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.membership.messaging.beg.comms.BegClient.getCreate;
 
@@ -83,6 +85,8 @@ public class BoundedEpidemicGossip {
     private final CommonCommunications<Gossip, Service> comm;
     private final Context<Member>                                  context;
     private final SigningMember                                    member;
+    /** The position up to which this member needs no messages, or null */
+    private final Supplier<Long>                                   reached;
     private final BegMetrics                                       metrics;
     private final Parameters                                       params;
     private final Map<UUID, Consumer<Integer>>                     roundListeners  = new ConcurrentHashMap<>();
@@ -110,6 +114,18 @@ public class BoundedEpidemicGossip {
 
     public BoundedEpidemicGossip(Context<Member> context, SigningMember member, Parameters parameters,
                                  Router communications, BegMetrics metrics, MessageAdapter adapter) {
+        this(context, member, parameters, communications, metrics, adapter, () -> null);
+    }
+
+    /**
+     * @param reached the position, see {@link MessageAdapter#position()}, up to which this member needs no messages, or null
+     *                if there is none. The others then send it none of those. It passes on only what it was sent, so one that
+     *                gets them in another way does not pass them on
+     */
+    public BoundedEpidemicGossip(Context<Member> context, SigningMember member, Parameters parameters,
+                                 Router communications, BegMetrics metrics, MessageAdapter adapter,
+                                 Supplier<Long> reached) {
+        this.reached = reached;
         this.params = parameters;
         this.context = context;
         this.member = member;
@@ -448,8 +464,12 @@ public class BoundedEpidemicGossip {
         log.trace("beg gossiping[{}:{}] with: {} ring: {} on: {}", context.getId(), buffer.round(),
                   link.getMember().getId(), ring, member.getId());
         try {
-            return link.gossip(
-            MessageBff.newBuilder().setRing(ring).setDigests(buffer.forReconcilliation().toBff()).build());
+            var request = MessageBff.newBuilder().setRing(ring).setDigests(buffer.forReconcilliation().toBff());
+            var position = reached.get();
+            if (position != null) {
+                request.setReached(position);
+            }
+            return link.gossip(request.build());
         } catch (StatusRuntimeException sre) {
             log.trace("beg gossiping[{}:{}] failed: {} with: {} ring: {} on: {}", context.getId(), buffer.round(),
                       sre.getStatus(), link.getMember().getId(), ring, member.getId());
@@ -477,7 +497,8 @@ public class BoundedEpidemicGossip {
                 link.update(ReconcileContext.newBuilder()
                                             .setRing(ring)
                                             .addAllUpdates(
-                                            buffer.reconcile(BloomFilter.from(biff), link.getMember().getId()))
+                                            buffer.reconcile(BloomFilter.from(biff), link.getMember().getId(),
+                                                             gossip.hasReached() ? gossip.getReached() : null))
                                             .build());
             }
         } finally {
@@ -563,11 +584,13 @@ public class BoundedEpidemicGossip {
      * slow network it takes longer. One that takes too long is late, and is waited for again once it has answered in
      * time, the more often the more often it was late. While it is late the rounds run ahead of it, and messages may be
      * gone before it has asked for them. This goes for each ring apart, as one that answers on a ring can still be
-     * silent on another.
+     * silent on another. But one that is late on the only ring it was asked on counts as late on its others too, until it
+     * answers there, or each of them could hold up a round of its own.
      *
      * @param exchanges those under way
+     * @param following all that there could be, on each ring on which a member follows
      */
-    private void await(Map<Exchange, CompletableFuture<Void>> exchanges) {
+    private void await(Map<Exchange, CompletableFuture<Void>> exchanges, Set<Exchange> following) {
         var began = System.nanoTime();
         var byMember = new HashMap<Digest, CompletableFuture<Void>>();
         exchanges.forEach((e, ended) -> byMember.merge(e.with(), ended, (a, b) -> CompletableFuture.allOf(a, b)));
@@ -583,7 +606,12 @@ public class BoundedEpidemicGossip {
             if (!others.await(limit - (System.nanoTime() - began), TimeUnit.NANOSECONDS)) {
                 expected.stream()
                         .filter(e -> !exchanges.get(e).isDone())
-                        .forEach(e -> late.merge(e, Late.NEVER.again(), (l, _) -> l.again()));
+                        .forEach(e -> {
+                            late.merge(e, Late.NEVER.again(), (l, _) -> l.again());
+                            following.stream()
+                                     .filter(f -> f.with().equals(e.with()) && !exchanges.containsKey(f))
+                                     .forEach(f -> late.putIfAbsent(f, Late.NEVER.again()));
+                        });
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -599,14 +627,23 @@ public class BoundedEpidemicGossip {
             Collections.shuffle(successors);
             // One that does not answer holds up neither the others nor what they sent
             var exchanges = new HashMap<Exchange, CompletableFuture<Void>>();
+            // One exchange brings all there is, so a member that follows on several rings has it on one of them, another
+            // each time. One that was late has it on all, so that each ring shows whether it answers there
+            var wereLate = late.keySet().stream().map(Exchange::with).collect(Collectors.toSet());
+            var following = new HashSet<Exchange>();
+            var chosen = new HashSet<Digest>();
             for (var successor : successors) {
                 if (successor.m() != null) {
-                    exchanges.put(new Exchange(successor.m().getId(), successor.ring()),
-                                  exchange(successor.m(), successor.ring()));
+                    var with = successor.m().getId();
+                    var exchange = new Exchange(with, successor.ring());
+                    following.add(exchange);
+                    if (chosen.add(with) || wereLate.contains(with)) {
+                        exchanges.put(exchange, exchange(successor.m(), successor.ring()));
+                    }
                 }
             }
-            late.keySet().retainAll(exchanges.keySet());
-            await(exchanges);
+            late.keySet().retainAll(following);
+            await(exchanges, following);
             contacts.values().removeIf(round -> round < buffer.round() - RECENT_ROUNDS);
 
             // Single delay after parallel gossips
@@ -686,17 +723,28 @@ public class BoundedEpidemicGossip {
      * @param formerHasher how builds before the present one hash a message, or null if they do it as {@code hasher} does.
      *                     Members of either build then know which messages the other has, and do not send them again. It
      *                     returns null for a message that such a build cannot hash
+     * @param position     where a message stands in the order of the messages, as an unsigned number, or null if they have
+     *                     none. A member that has got so far is not sent the message. It returns null for a message that is
+     *                     sent in any case
      */
     public record MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
                                  Function<ByteString, List<Digest>> source,
                                  BiFunction<SigningMember, ByteString, ByteString> wrapper,
                                  Function<AgedMessageOrBuilder, ByteString> extractor,
-                                 Function<ByteString, Digest> formerHasher) {
+                                 Function<ByteString, Digest> formerHasher, Function<ByteString, Long> position) {
         public MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
                               Function<ByteString, List<Digest>> source,
                               BiFunction<SigningMember, ByteString, ByteString> wrapper,
                               Function<AgedMessageOrBuilder, ByteString> extractor) {
             this(verifier, hasher, source, wrapper, extractor, null);
+        }
+
+        public MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
+                              Function<ByteString, List<Digest>> source,
+                              BiFunction<SigningMember, ByteString, ByteString> wrapper,
+                              Function<AgedMessageOrBuilder, ByteString> extractor,
+                              Function<ByteString, Digest> formerHasher) {
+            this(verifier, hasher, source, wrapper, extractor, formerHasher, null);
         }
     }
 
@@ -848,10 +896,15 @@ public class BoundedEpidemicGossip {
             if (predecessor != null) {
                 exchanged(predecessor, true);
             }
-            return Reconcile.newBuilder()
-                            .addAllUpdates(buffer.reconcile(BloomFilter.from(request.getDigests()), from))
-                            .setDigests(buffer.forReconcilliation().toBff())
-                            .build();
+            var reply = Reconcile.newBuilder()
+                                 .addAllUpdates(buffer.reconcile(BloomFilter.from(request.getDigests()), from,
+                                                                 request.hasReached() ? request.getReached() : null))
+                                 .setDigests(buffer.forReconcilliation().toBff());
+            var position = reached.get();
+            if (position != null) {
+                reply.setReached(position);
+            }
+            return reply.build();
         }
 
         public void update(ReconcileContext reconcile, Digest from) {

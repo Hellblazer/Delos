@@ -920,7 +920,6 @@ public class ArchipelagoErrorPathTest {
                                          .setMinIdle(Duration.ZERO)
                                          .setClock(fixedClock)
                                          .setMetrics(mockMetrics)
-                                         .setConnectionTimeout(Duration.ofSeconds(2))
                                          .build();
 
         int floodCount = 50; // Attempt to open 50 connections rapidly
@@ -1105,7 +1104,6 @@ public class ArchipelagoErrorPathTest {
                                          .setMinIdle(Duration.ZERO)
                                          .setClock(fixedClock)
                                          .setMetrics(mockMetrics)
-                                         .setConnectionTimeout(Duration.ofSeconds(2))
                                          .build();
 
         int attackThreads = 100;

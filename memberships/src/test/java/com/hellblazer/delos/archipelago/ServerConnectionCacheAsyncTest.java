@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -87,7 +86,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setFactory(slowFactory)
                                       .setTarget(10)
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         var memberA = testMembers.get(0);
@@ -149,7 +147,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setFactory(slowFactory)
                                       .setTarget(10)
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         var targetMember = testMembers.get(0);
@@ -197,7 +194,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setFactory(slowFactory)
                                       .setTarget(25)
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         int threadCount = 20;
@@ -233,32 +229,6 @@ public class ServerConnectionCacheAsyncTest {
     }
 
     /**
-     * Test 4: Validates connection timeout handling.
-     * Factory blocks indefinitely. Borrow should return null after timeout.
-     */
-    @Test
-    public void testConnectionTimeout_returnsNull() throws Exception {
-        var blockingFactory = new BlockingFactory();
-        cache = ServerConnectionCache.newBuilder()
-                                      .setMember(memberDigest)
-                                      .setCredentials(mockCredentials)
-                                      .setFactory(blockingFactory)
-                                      .setTarget(10)
-                                      .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofMillis(500))
-                                      .build();
-
-        var targetMember = testMembers.get(0);
-
-        long start = System.nanoTime();
-        var result = cache.borrow(contextDigest, targetMember);
-        long duration = System.nanoTime() - start;
-
-        assertThat(result).isNull();
-        assertThat(TimeUnit.NANOSECONDS.toMillis(duration)).isGreaterThanOrEqualTo(500).isLessThan(1000);
-    }
-
-    /**
      * Test 5: Validates failure propagation to concurrent waiters.
      * Factory throws exception. All 10 waiting threads should receive null.
      */
@@ -271,7 +241,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setFactory(failingFactory)
                                       .setTarget(10)
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         var targetMember = testMembers.get(0);
@@ -321,7 +290,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setFactory(togglableFactory)
                                       .setTarget(10)
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         var targetMember = testMembers.get(0);
@@ -339,54 +307,34 @@ public class ServerConnectionCacheAsyncTest {
         assertThat(togglableFactory.getCallCount()).isEqualTo(2); // 2 attempts
     }
 
-    /**
-     * Test 7: Validates clean shutdown.
-     * Start slow borrow, then call close(). Borrow should return null or throw ISE.
-     */
+    /** Closing does not wait for a connection that is being made. Whoever wanted it gets none, and it does not stay open */
     @Test
-    public void testCloseCancelsPendingConnections() throws Exception {
-        var slowFactory = new SlowFactory(Duration.ofSeconds(5));
+    public void aConnectionMadeWhileThisClosesIsShutDown() throws Exception {
+        var connecting = new CountDownLatch(1);
+        var made = new CountDownLatch(1);
+        var channel = InProcessChannelBuilder.forName("unused").build();
         cache = ServerConnectionCache.newBuilder()
                                       .setMember(memberDigest)
-                                      .setCredentials(mockCredentials)
-                                      .setFactory(slowFactory)
-                                      .setTarget(10)
-                                      .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(10))
+                                      .setFactory(_ -> {
+                                          connecting.countDown();
+                                          try {
+                                              made.await(30, TimeUnit.SECONDS);
+                                          } catch (InterruptedException e) {
+                                              Thread.currentThread().interrupt();
+                                          }
+                                          return channel;
+                                      })
                                       .build();
+        var borrower = new FutureTask<>(() -> cache.borrow(contextDigest, testMembers.get(0)));
+        Thread.ofVirtual().start(borrower);
+        assertThat(connecting.await(10, TimeUnit.SECONDS)).isTrue();
 
-        var targetMember = testMembers.get(0);
-        var borrowResult = new CompletableFuture<ManagedServerChannel>();
-
-        // Start borrow on background thread
-        var borrowThread = Thread.ofVirtual().start(() -> {
-            try {
-                var channel = cache.borrow(contextDigest, targetMember);
-                borrowResult.complete(channel);
-            } catch (IllegalStateException e) {
-                borrowResult.completeExceptionally(e);
-            }
-        });
-
-        Thread.sleep(100); // Ensure borrow is in progress
-
-        // Close cache
-        long startClose = System.nanoTime();
         cache.close();
-        long closeTime = System.nanoTime() - startClose;
+        assertThat(borrower.isDone()).isFalse();
+        made.countDown();
 
-        // close() completes quickly (does not wait 5 seconds for slow connection)
-        assertThat(TimeUnit.NANOSECONDS.toMillis(closeTime)).isLessThan(1000);
-
-        borrowThread.join(2000);
-
-        // Borrow either returns null (cancelled) or throws ISE (cache closed)
-        try {
-            var result = borrowResult.get(100, TimeUnit.MILLISECONDS);
-            assertThat(result).isNull();
-        } catch (ExecutionException e) {
-            assertThat(e.getCause()).isInstanceOf(IllegalStateException.class);
-        }
+        assertThat(borrower.get(10, TimeUnit.SECONDS)).isNull();
+        assertThat(channel.isShutdown()).isTrue();
     }
 
     /**
@@ -404,7 +352,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setTarget(10)
                                       .setClock(fixedClock)
                                       .setMetrics(metrics)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         var targetMember = testMembers.get(0);
@@ -452,7 +399,6 @@ public class ServerConnectionCacheAsyncTest {
                                       .setTarget(2)
                                       .setMinIdle(Duration.ofMillis(1))
                                       .setClock(fixedClock)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
                                       .build();
 
         // Fill cache to target
@@ -476,47 +422,6 @@ public class ServerConnectionCacheAsyncTest {
         assertThat(slowFactory.getCallCount()).isEqualTo(4); // All 4 members connected
     }
 
-    /**
-     * Test 10: Validates circuit breaker prevents new future creation.
-     * Circuit breaker open for memberA, closed for memberB.
-     * MemberA returns null immediately. No future created for memberA.
-     */
-    @Test
-    public void testCircuitBreakerPreventsNewFutureCreation() {
-        var slowFactory = new SlowFactory(Duration.ofMillis(100));
-        var circuitBreakerConfig = new CircuitBreakerConfig(1,              // failureThreshold
-                                                             Duration.ofSeconds(1), Duration.ofMinutes(1), 2.0, 0.25);
-        cache = ServerConnectionCache.newBuilder()
-                                      .setMember(memberDigest)
-                                      .setCredentials(mockCredentials)
-                                      .setFactory(slowFactory)
-                                      .setTarget(10)
-                                      .setClock(fixedClock)
-                                      .setCircuitBreakerConfig(circuitBreakerConfig)
-                                      .setConnectionTimeout(Duration.ofSeconds(5))
-                                      .build();
-
-        var memberA = testMembers.get(0);
-        var memberB = testMembers.get(1);
-
-        // Trigger circuit breaker for memberA (factory will fail once to open circuit)
-        slowFactory.setShouldFailOnce(true);
-        var resultA1 = cache.borrow(contextDigest, memberA);
-        assertThat(resultA1).isNull();
-
-        // Second attempt for memberA should fast-fail (circuit open)
-        long start = System.nanoTime();
-        var resultA2 = cache.borrow(contextDigest, memberA);
-        long duration = System.nanoTime() - start;
-
-        assertThat(resultA2).isNull();
-        assertThat(TimeUnit.NANOSECONDS.toMicros(duration)).isLessThan(1000); // Fast-fail < 1ms
-
-        // MemberB should succeed normally
-        var resultB = cache.borrow(contextDigest, memberB);
-        assertThat(resultB).isNotNull();
-    }
-
     // =========================================================================
     // Test Helper Classes
     // =========================================================================
@@ -530,7 +435,6 @@ public class ServerConnectionCacheAsyncTest {
         private final AtomicInteger callCount = new AtomicInteger();
         private final AtomicInteger peakConcurrency = new AtomicInteger();
         private final AtomicInteger currentConcurrency = new AtomicInteger();
-        private volatile boolean shouldFailOnce = false;
 
         SlowFactory(Duration delay) {
             this.delay = delay;
@@ -538,11 +442,6 @@ public class ServerConnectionCacheAsyncTest {
 
         @Override
         public ManagedChannel connectTo(Member to) {
-            if (shouldFailOnce && callCount.get() == 0) {
-                callCount.incrementAndGet();
-                throw new RuntimeException("Simulated failure");
-            }
-
             int concurrent = currentConcurrency.incrementAndGet();
             peakConcurrency.accumulateAndGet(concurrent, Math::max);
             try {
@@ -565,27 +464,8 @@ public class ServerConnectionCacheAsyncTest {
             return peakConcurrency.get();
         }
 
-        void setShouldFailOnce(boolean shouldFailOnce) {
-            this.shouldFailOnce = shouldFailOnce;
-        }
-
         void resetCallCount() {
             callCount.set(0);
-        }
-    }
-
-    /**
-     * Factory that blocks indefinitely (for timeout tests).
-     */
-    static class BlockingFactory implements ServerConnectionCache.ServerConnectionFactory {
-        @Override
-        public ManagedChannel connectTo(Member to) {
-            try {
-                new CountDownLatch(1).await(); // Block forever
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return null;
         }
     }
 

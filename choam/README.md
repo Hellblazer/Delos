@@ -303,6 +303,8 @@ The CHOAM group (context) uses **Bounded Epidemic Gossip** from the _membership_
 
 Messages ultimately age out and are discarded, ensuring bounded resource usage.
 
+Each member of the committee publishes a block with the certifications it has, so there are several versions of a block. A member says in each exchange how high its chain is (`AppliedHeight`), and is sent no version of a block up to that height. When it has had no new block for five seconds it takes the last one again, to pass it on to members that are behind.
+
 **Liveness guarantee**: As join and recovery synchronization rely upon getting these messages, during periods of no transactions the last block is periodically rebroadcast to ensure joining members can bootstrap.
 
 ## API

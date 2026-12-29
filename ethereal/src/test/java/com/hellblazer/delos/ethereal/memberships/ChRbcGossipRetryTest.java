@@ -176,8 +176,9 @@ public class ChRbcGossipRetryTest {
             for (int round = 0; round < 3; round++) {
                 assertEquals(Set.copyOf(others), Set.copyOf(asked.subList(3 * round, 3 * round + 3)));
             }
-            // the first is the wait before the gossip starts
-            assertEquals(Set.of(20_000L), Set.copyOf(delays.subList(1, 9)));
+            // the first is the wait before the gossip starts, and the rounds take 20, 40 and from then on 60 ms
+            assertEquals(List.of(6_666L, 6_666L, 6_666L, 13_333L, 13_333L, 13_333L, 20_000L, 20_000L),
+                         delays.subList(1, 9));
         } finally {
             scheduler.shutdownNow();
         }

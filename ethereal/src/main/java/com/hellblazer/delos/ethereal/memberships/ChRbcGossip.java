@@ -61,6 +61,8 @@ public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
     // how long a member goes on asking for what it lost before it lets the partner gossip again
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
+    // the first round, each after it takes twice as long until that is the interval
+    private static final Duration FIRST_ROUND = Duration.ofMillis(20);
 
     private final    CommonCommunications<Gossiper, GossiperService> comm;
     private final    Set<Digest>                                     busy     = ConcurrentHashMap.newKeySet(); // those whose turn has not ended
@@ -87,6 +89,7 @@ public class ChRbcGossip {
     private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
+    private volatile int                                             rounds; // those begun
 
     /**
      * A failed peer is not retried in line; it has its turn again in the next round.
@@ -155,9 +158,14 @@ public class ChRbcGossip {
 
     /**
      * Start the receiver's gossip. While it finds nothing that is lacking here or there, each round takes twice as long as the
-     * one before, up to {@link Config#slowestGossipMs}. Once it does, the rest of that round and the next go as fast as the first.
+     * one before, up to {@link Config#slowestGossipMs}. Once it does, the rest of that round and the next go as fast as the given
+     * duration.
+     * <p>
+     * The members do not start at the same moment, and what one sends at once to another that has not started is lost. The first
+     * rounds are therefore short, so that it gets there soon, however long a round is later: 20 ms for the first, and at most
+     * twice as long for each one after it.
      *
-     * @param duration of the first round, in which this member gossips once with each of the others
+     * @param duration of a round while something is lacking, in which this member gossips once with each of the others
      */
     public void start(Duration duration) {
         start(duration, null);
@@ -170,7 +178,7 @@ public class ChRbcGossip {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        Duration initialDelay = duration.plusMillis(Entropy.nextBitsStreamLong(duration.toMillis()));
+        var initialDelay = Entropy.nextBitsStreamLong(Math.max(1, roundOf(0, duration).toMillis()));
         log.trace("Starting GossipService[{}] on: {}", id, member.getId());
         comm.register(id, terminal, validator);
         try {
@@ -180,7 +188,7 @@ public class ChRbcGossip {
                 } catch (Throwable e) {
                     log.error("Error in gossip on: {}", member.getId(), e);
                 }
-            }, log)), initialDelay.toMillis(), TimeUnit.MILLISECONDS);
+            }, log)), initialDelay, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             log.trace("Rejected scheduling gossip on: {}", member.getId());
         } catch (Throwable e) {
@@ -203,6 +211,12 @@ public class ChRbcGossip {
         if (current != null) {
             current.cancel(true);
         }
+    }
+
+    /** @return how long the round takes that comes after this many others, if one takes the interval later */
+    static Duration roundOf(int before, Duration interval) {
+        var quick = FIRST_ROUND.multipliedBy(1L << Math.min(before, 20));
+        return quick.compareTo(interval) < 0 ? quick : interval;
     }
 
     /**
@@ -260,7 +274,7 @@ public class ChRbcGossip {
     }
 
     /**
-     * Start the turn of the next member. Each of the others has one turn in a round, which takes the interval, and the
+     * Start the turn of the next member. Each of the others has one turn in a round, see {@link #roundOf}, and the
      * order of them is new in each round. The turns are spread evenly over the round, so that a turn can bring on what
      * those before it brought. No turn waits for the one before it, as a member can take the whole time that a call has,
      * and would hold up the consensus of all. One that has not answered yet is left out.
@@ -279,6 +293,7 @@ public class ChRbcGossip {
         if (asked == 0) {
             round = lacking.getAndSet(false) ? shortest : Math.max(shortest, Math.min(slowest, 2 * round));
             Entropy.secureShuffle(others);
+            rounds++;
         }
         final var next = others.get(asked);
         asked = (asked + 1) % others.size();
@@ -286,7 +301,7 @@ public class ChRbcGossip {
             // before the turn, so that no failure of it ends the gossip
             scheduled = scheduler.schedule(
             () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(interval, scheduler), log)),
-            round / others.size(), TimeUnit.NANOSECONDS);
+            roundOf(rounds - 1, Duration.ofNanos(round)).toNanos() / others.size(), TimeUnit.NANOSECONDS);
             takeTurn(next);
         } catch (RejectedExecutionException e) {
             log.trace("Reject scheduling on: {}", member.getId());
