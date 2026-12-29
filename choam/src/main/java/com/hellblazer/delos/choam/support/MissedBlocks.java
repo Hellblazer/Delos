@@ -29,6 +29,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -44,7 +45,7 @@ import java.util.function.Supplier;
  * block for a limited number of rounds, and a full queue refuses blocks, so a block missed does not come again by itself.
  * <p>
  * The blocks found do not wait in the pending queue, which others can fill. They are kept here, in order, until the
- * consumer of blocks takes them, and are not stored before they are applied. The consumer validates each as it does any
+ * consumer of blocks takes them. It may store those that it has validated before it applies them. The consumer validates each as it does any
  * other, by the committee of the view it is then in. Before that, a reply is taken only if its first block follows the
  * head and is certified by the present committee, so a reply taken advances the head. When a later block of the reply
  * is refused, the rest is dropped and the members are asked again.
@@ -197,6 +198,11 @@ public class MissedBlocks {
         }
         round(); // there may be more
         return null;
+    }
+
+    /** @return the blocks found after this one, in order, if it is the one that {@link #next()} has given */
+    public synchronized List<HashedCertifiedBlock> after(HashedCertifiedBlock block) {
+        return found.peek() == block ? found.stream().skip(1).toList() : List.of();
     }
 
     private synchronized void round() {
