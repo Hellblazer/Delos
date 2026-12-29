@@ -107,7 +107,7 @@ public class AdderNewsTest {
     /** One further than the three units of a creator that are taken at a time has more for this member at once */
     @Test
     public void isPassedByOneThatHasOutputThreeMoreOfACreator() throws Exception {
-        var adder = adder(config(TestMembers.of(4), Duration.ofSeconds(10)), true);
+        var adder = adder(config(TestMembers.of(4), Duration.ofSeconds(10)), new ArrayList<>());
         var own = adder.have().getOutputList();
         assertEquals(4, own.size());
         assertFalse(adder.isPassedBy(own));
