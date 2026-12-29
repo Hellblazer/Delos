@@ -479,7 +479,7 @@ public class SliceIterator<Comm extends Link> {
             // Checked before anything else: the last member asked may be the one that completes the majority
             majoritySucceed = true;
             log.debug("Obtained: {} majority of: {} tally: {} on: {}", current, label, tally.get(), member.getId());
-            onMajority.run();
+            Utils.wrapped(onMajority, log).run();
         }
         if (!currentIteration.hasNext() && allow) {
             if (failedMajority != null && !majorityFailed) {
@@ -487,7 +487,7 @@ public class SliceIterator<Comm extends Link> {
                     majorityFailed = true;
                     log.debug("Failed to obtain majority for: {} tally: {} required: {} on: {}", label, tally.get(),
                               majority, member.getId());
-                    failedMajority.run();
+                    Utils.wrapped(failedMajority, log).run();
                 }
             }
             log.trace("Final iteration of: <{}> on: {}", label, member.getId());
@@ -541,12 +541,12 @@ public class SliceIterator<Comm extends Link> {
                 }
                 if (onMajority != null && !majoritySucceed && tally.get() >= majority) {
                     majoritySucceed = true;
-                    onMajority.run();
+                    Utils.wrapped(onMajority, log).run();
                 }
                 if (remaining == 0) {
                     if (onFailedMajority != null && tally.get() < majority) {
                         majorityFailed = true;
-                        onFailedMajority.run();
+                        Utils.wrapped(onFailedMajority, log).run();
                     }
                     if (onComplete != null) {
                         onComplete.run();

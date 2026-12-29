@@ -45,6 +45,8 @@ public class MessageBuffer {
 
     // Max messages per source per round (prevents flooding attacks)
     private static final int MAX_MESSAGES_PER_SOURCE = 100;
+    /** Of one that brought so many messages in a round that are not genuine, no more are looked at until the next */
+    private static final int MAX_UNVERIFIED          = 100;
     /**
      * The most bytes of messages in one gossip message, unless a single one is larger. A block of CHOAM is cut at 3 MiB,
      * and is to fit with its header and certifications: one that does not is sent only when it is drawn first.
@@ -75,6 +77,8 @@ public class MessageBuffer {
     private final Semaphore          tickGate          = new Semaphore(1);
     // Per-source message count for rate limiting (Delos-d1an Byzantine defense)
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
+    /** How many messages each member has brought in this round that were not genuine */
+    private final Map<Digest, AtomicInteger> unverified         = new ConcurrentHashMap<>();
 
     /**
      * Immutable message state with thread-safe age tracking.
@@ -133,6 +137,7 @@ public class MessageBuffer {
         state.clear();
         evicted.clear();
         sourceMessageCount.clear();
+        unverified.clear();
     }
 
     /**
@@ -173,6 +178,12 @@ public class MessageBuffer {
      */
     public void receive(List<AgedMessage> messages, Digest from) {
         if (messages.isEmpty()) {
+            return;
+        }
+        final var failed = unverified.get(from);
+        if (failed != null && failed.get() >= MAX_UNVERIFIED) {
+            log.debug("Byzantine defense: ignoring {} msgs from: {} that brought {} not genuine this round on: {}",
+                      messages.size(), from, failed, memberId);
             return;
         }
         log.trace("receiving: {} msgs on: {}", messages.size(), memberId);
@@ -301,8 +312,8 @@ public class MessageBuffer {
             metrics.recordVerificationDuration(System.nanoTime() - verifyStart);
         }
         if (!verified) {
-            state.remove(s.hash, s);
-            evicted.remove(s.hash); // dropped before it was verified: the genuine one may have the same hash
+            drop(s);
+            unverified.computeIfAbsent(s.from, _ -> new AtomicInteger()).incrementAndGet();
             if (metrics != null) {
                 metrics.incrementVerificationFailure();
             }
@@ -319,18 +330,24 @@ public class MessageBuffer {
     private boolean isWithinLimit(State s) {
         var sources = read(adapter.source(), s.msg.getContent());
         if (sources == null) {
-            state.remove(s.hash, s);
+            drop(s);
             return false;
         }
         for (Digest source : sources) {
             if (sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger()).incrementAndGet()
             > MAX_MESSAGES_PER_SOURCE) {
                 limited(source);
-                state.remove(s.hash, s);
+                drop(s);
                 return false;
             }
         }
         return true;
+    }
+
+    /** As if it had never come. A full buffer may have dropped it before it was verified, and would not take it again */
+    private void drop(State s) {
+        state.remove(s.hash, s);
+        evicted.remove(s.hash);
     }
 
     private void limited(Digest source) {
@@ -460,6 +477,7 @@ public class MessageBuffer {
         round.incrementAndGet();
         // Reset per-source rate limits each round (Delos-d1an)
         sourceMessageCount.clear();
+        unverified.clear();
         if (!tickGate.tryAcquire()) {
             log.trace("Unable to acquire tick gate for: {} tick already in progress on: {}", contextId,
                       memberId);

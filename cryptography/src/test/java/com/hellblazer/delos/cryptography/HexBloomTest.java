@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.cryptography;
 
+import com.hellblazer.delos.cryptography.proto.HexBloome;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -198,5 +199,6 @@ public class HexBloomTest {
                               .clearCrowns()
                               .build();
         assertThrows(IllegalArgumentException.class, () -> HexBloom.from(without));
+        assertThrows(IllegalArgumentException.class, () -> HexBloom.from(HexBloome.getDefaultInstance()));
     }
 }

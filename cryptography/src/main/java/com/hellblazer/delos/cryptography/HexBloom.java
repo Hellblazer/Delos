@@ -198,7 +198,6 @@ public class HexBloom {
     }
 
     public static HexBloom from(HexBloome hb) {
-        assert !HexBloome.getDefaultInstance().equals(hb);
         return new HexBloom(hb);
     }
 
