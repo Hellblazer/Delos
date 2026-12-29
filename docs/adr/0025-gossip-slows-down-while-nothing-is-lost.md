@@ -36,7 +36,7 @@ A member that is behind notices by the first message of an epoch that it cannot 
 
 ## Measurements
 
-One run each of 30 seconds, with 25 ms added to each call and all members in one process on a machine of 12 cores, before and after this change. "Writing" is one client at each member, and the times are those of half and of nine in ten of the writes.
+One run each of 30 seconds, with 25 ms added to each call and all members in one process on a machine of 15 cores, before and after this change. "Writing" is one client at each member, and the times are those of half and of nine in ten of the writes.
 
 Nothing lost:
 
@@ -56,7 +56,7 @@ One of 50 direct messages lost without an error:
 | 13 | 0.8 | 0.9 | 2.2 | 2.3 | 852, 1423 | 875, 1485 |
 | 31 | 7.2 | 7.3 | 12.5 | 13.2 | 1358, 2195 | 1622, 2093 |
 
-So it saves up to half of the work of an idle committee, and little of one that writes. Where messages are lost all the time it saves nothing, as gossip then goes at the full rate. Differences of a tenth in the times of writes are within what two runs of the same code differ by.
+So it saves up to half of the work of an idle committee, and little of one that writes. Where messages are lost all the time it saves nothing, as gossip then goes at the full rate most of the time. With 31 members half of the writes then took about a fifth longer than before, in both of two such runs. The other differences in the times are no larger than those between two runs of the same code.
 
 ## Invariants
 
