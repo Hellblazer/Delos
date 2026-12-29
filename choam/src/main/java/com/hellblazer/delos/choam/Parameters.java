@@ -600,9 +600,15 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return new Builder();
         }
 
+        /** A copy, with the number of epochs that CHOAM holds unless it was set */
+        Config.Builder etherealWithDefaults() {
+            var config = ethereal.clone();
+            return config.isEpochsHeldSet() ? config : config.setEpochsHeld(DEFAULT_EPOCHS_HELD);
+        }
+
         public static class Builder {
             private Duration       batchInterval          = Duration.ofMillis(100);
-            private Config.Builder ethereal               = Config.newBuilder().setEpochsHeld(DEFAULT_EPOCHS_HELD);
+            private Config.Builder ethereal               = Config.newBuilder();
             private Duration       gossipDuration         = DEFAULT_GOSSIP_DURATION;
             private int            maxBatchByteSize       = 2 * 1024 * 1024;
             private int            maxBatchCount          = 10_000;
@@ -628,6 +634,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 return ethereal;
             }
 
+            /**
+             * The consensus of a view. Members hold 50 epochs of it, unless {@link Config.Builder#setEpochsHeld} says
+             * otherwise. The settings are to be the same for all members.
+             */
             public Builder setEthereal(Config.Builder ethereal) {
                 this.ethereal = ethereal;
                 return this;
@@ -796,8 +806,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
         private BootstrapParameters              bootstrap             = BootstrapParameters.newBuilder().build();
         /**
-         * Checkpoint frequency in blocks. Default: 10 (balanced for most workloads).
-         * Range: 1-100000. See {@link #setCheckpointBlockDelta(int)} for tuning guidance.
+         * From one checkpoint to the next, in views and not in blocks. See {@link #setCheckpointBlockDelta(int)}
          */
         private int                              checkpointBlockDelta  = 170;
         private int                              checkpointSegmentSize = 8192;

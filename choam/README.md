@@ -216,7 +216,7 @@ CHOAM uses **ephemeral keys** for each member per view and the Join protocol is 
 
 CHOAM provides a model for mitigating one of the more serious issues with distributed ledger technology: **Bootstrapping**.
 
-In the production of work, CHOAM will periodically emit special _Checkpoint_ blocks that checkpoint the current state of the chain. When these checkpoints are processed, they eliminate the usefulness of the previous blocks before it that went into creating this checkpoint state and these blocks can be discarded. CHOAM keeps the View chain of reconfigurations all the way back to genesis, and it is this chain of reconfiguration blocks that prove the provenance of the Checkpoint and thus the state of the system maintained by the ledger.
+In the production of work, CHOAM will periodically emit special _Checkpoint_ blocks that checkpoint the current state of the chain. When these checkpoints are processed, they eliminate the usefulness of the previous blocks before it that went into creating this checkpoint state and these blocks can be discarded. A member that restarts with its block store executes the blocks since the last checkpoint again, unless its application says how far its own state goes, see `TransactionExecutor.lastExecuted()`. CHOAM keeps the View chain of reconfigurations all the way back to genesis, and it is this chain of reconfiguration blocks that prove the provenance of the Checkpoint and thus the state of the system maintained by the ledger.
 
 ### Bootstrap Protocol
 
@@ -353,7 +353,7 @@ var profile = ConfigurationProfile.fromEnvironment();  // Returns TEST
 ```java
 // Start with profile defaults, then customize
 Parameters.Builder builder = Parameters.Builder.from(ConfigurationProfile.PRODUCTION)
-    .setCheckpointBlockDelta(1000);   // Override specific parameters
+    .setCheckpointBlockDelta(100);    // Override specific parameters. This one counts views, not blocks
 
 // Build with runtime parameters
 Parameters params = builder.build(runtimeParams);
