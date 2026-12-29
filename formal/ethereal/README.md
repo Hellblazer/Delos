@@ -283,21 +283,21 @@ Not in the models: that members have different clocks, and the slowest pace as s
 
 While gossip finds nothing its rounds get longer, up to a second ([ADR-0025](../../docs/adr/0025-gossip-slows-down-while-nothing-is-lost.md)). What is lost then waits longer. In [SlowerGossip.tla](SlowerGossip.tla) a member gives its unit to one other only and stops, and all that is sent at once is lost: the unit and the votes that the others make one after the other. Only gossip brings them, and all rounds have their full length at the start.
 
-A tick is a third of the longest round. The shortest round and `passOnAfter` are rounded up to one tick each, and a turn may come at any time in its round, where the code has fixed times. So the times here are longer than those of the code, and serve to compare the rules.
+A tick is 250 ms, which is the shortest round and `passOnAfter`. The longest round has four. A turn may come at any time in its round, where the code has fixed times. So the times here are longer than those of the code.
 
-**Result.** One thing that is lost is at all others within 5 ticks. That is less than `passOnAfter` and two of the longest rounds, 7 ticks, which the ADR gives. A row of six, each made only when the one before has come, takes 10 ticks. If a find did not make the rounds short, the row would take 20, and 12 if a unit that waits too long for its output did not count as a find.
+**Result.** One thing that is lost is at all others within 7 ticks. A row of six, each made only when the one before has come, takes 9 ticks. That is `passOnAfter` and two of the longest rounds, 2.25 seconds, which the ADR gives. If a find did not make the rounds short, the row would take 15. That a unit counts as a find if it waits too long for its output makes no difference to these times.
 
 | Configuration | Changed | Result |
 |---|---|---|
-| SlowOne | three members, one item, 5 ticks | InTime holds |
-| SlowOneSooner | the same with 4 ticks | InTime is violated |
-| SlowRow | two members, six items, 10 ticks | InTime holds |
-| SlowRowSooner | the same with 9 ticks | InTime is violated |
+| SlowOne | three members, one item, 7 ticks | InTime holds |
+| SlowOneSooner | the same with 6 ticks | InTime is violated |
+| SlowRow | two members, six items, 9 ticks | InTime holds |
+| SlowRowSooner | the same with 8 ticks | InTime is violated |
 | SlowNoFind | as SlowRow, but the rounds stay long | InTime is violated |
-| SlowNoOverdue | as SlowRow, but a unit that is not output is no find | InTime is violated |
+| SlowNoOverdue | as SlowRow, but a unit that is not output is no find | InTime holds |
 
-Three members with three items were checked once by hand: 9 ticks (3,600,909 states), and 11 if the rounds stay long. That is not in the build, as it takes too long.
+Three members with two items were checked by hand: 8 ticks (3,222,420 states). It is also 8 if votes are passed on without holding them for `passOnAfter`. That is not in the build, as it takes too long.
 
-Java at `d6698c14`: Exchange is a turn of `ChRbcGossip.gossip` with `handle`, where the member that calls counts a find and the one that is called does not. NextRound and Rest are the length of its rounds. Hide and Half are `Adder.isOnItsWay`, and Overdue is `Adder.isOverdue`.
+Java at `020b0571`: Exchange is a turn of `ChRbcGossip.gossip` with `handle`, where the member that calls counts a find and the one that is called does not. NextRound and Rest are the length of its rounds. Hide is `Adder.mayBePassedOn`, and Overdue is `Adder.isOverdue`.
 
 Assumed: calls take no time and do not fail, and a filter hides nothing. Not in the model: the messages for an epoch that is not open yet, members that are behind, and how many votes make a unit output. It counts as output where all items are.
