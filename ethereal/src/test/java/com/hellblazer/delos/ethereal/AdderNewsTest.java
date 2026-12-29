@@ -117,6 +117,18 @@ public class AdderNewsTest {
         assertTrue(System.nanoTime() - before >= 200_000_000L);
     }
 
+    /** One further than the three units of a creator that are taken at a time has more for this member at once */
+    @Test
+    public void isPassedByOneThatHasOutputThreeMoreOfACreator() throws Exception {
+        var adder = adder(config(TestMembers.of(4), Duration.ofSeconds(10)), true);
+        var own = adder.have().getOutputList();
+        assertEquals(4, own.size());
+        assertFalse(adder.isPassedBy(own));
+        assertFalse(adder.isPassedBy(own.stream().map(i -> i + 2).toList()));
+        assertTrue(adder.isPassedBy(List.of(own.get(0), own.get(1), own.get(2) + 3, own.get(3))));
+        assertFalse(adder.isPassedBy(List.of()), "one that does not say");
+    }
+
     private static Config config(List<SigningMember> members, Duration passOnAfter) {
         return Config.newBuilder()
                      .setnProc((short) 4)
