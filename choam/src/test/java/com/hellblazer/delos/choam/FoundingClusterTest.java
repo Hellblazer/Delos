@@ -40,6 +40,7 @@ import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -57,6 +58,8 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
@@ -251,7 +254,9 @@ public class FoundingClusterTest {
                                                                    .count() == 1), this::states);
         assertEquals(1, nodes.values().stream().map(Node::genesis).distinct().count());
 
-        var height = left.getFirst().choam.currentHeight();
+        // The two that were stopped may have signed another block, which the others then still make
+        var height = settledHeight();
+        assertEquals(height, left.getFirst().choam.currentHeight());
         var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("too few")).build();
         for (var n : nodes.values()) {
             var failure = assertThrows(ExecutionException.class, () -> n.choam.getSession()
@@ -536,6 +541,20 @@ public class FoundingClusterTest {
         submit(group, System.currentTimeMillis() + PATIENCE);
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().noneMatch(n -> n.executed.isEmpty())),
                    this::states);
+    }
+
+    /** @return the height that all have had for two seconds */
+    private ULong settledHeight() {
+        var last = new AtomicReference<List<ULong>>();
+        var since = new AtomicLong();
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> {
+            var heights = nodes.values().stream().map(n -> n.choam.currentHeight()).distinct().toList();
+            if (!heights.equals(last.getAndSet(heights))) {
+                since.set(System.nanoTime());
+            }
+            return heights.size() == 1 && System.nanoTime() - since.get() >= TimeUnit.SECONDS.toNanos(2);
+        }), this::states);
+        return last.get().getFirst();
     }
 
     private void submit(Collection<Node> group, long deadline) throws Exception {
