@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.ethereal.proto.EpochProof;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Have;
@@ -152,6 +153,41 @@ public class EpochDealingsTest {
 
         assertEquals(List.of(0, 1), node.opened);
         assertTrue(node.holds(1, units));
+    }
+
+    /** What is kept is not checked before the epoch opens. A message that nobody can read harms only its sender */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void aMalformedFirstMessageKeepsNoOtherUnitOut(int size) throws Exception {
+        var node = new Node(size, 0);
+        var unit = dealings(node.members, 1, 1).getFirst().toPreUnit_s();
+        var malformed = Update.newBuilder()
+                              .addMissings(Missing.newBuilder()
+                                                  .setEpoch(1)
+                                                  .setHaves(have(node.config, 1))
+                                                  .addUnits(unit.toBuilder()
+                                                                .setCrown(unit.getCrown()
+                                                                             .toBuilder()
+                                                                             .setControlHash(
+                                                                             Digeste.newBuilder().setType((byte) 1)))))
+                              .build();
+        // the last f of them send that, and the one before a good unit
+        for (var i = size - node.f(); i < size; i++) {
+            node.processor().updateFrom(malformed, node.members.get(i).getId());
+        }
+        var good = dealings(node.members, 1, 1);
+        if (node.f() > 1) {
+            node.processor().updateFrom(carrying(node.config, 1, good), node.members.get(1).getId());
+        }
+
+        node.finishEpoch(0);
+
+        assertEquals(List.of(0, 1), node.opened);
+        assertTrue(TestMembers.adder(node.ethereal, 1).getDag().get(PreUnit.id(0, (short) 0, 1)) != null,
+                   "its own first unit is lost");
+        if (node.f() > 1) {
+            assertTrue(node.holds(1, good));
+        }
     }
 
     /** Gossip goes fast again when something was lost, and only then */

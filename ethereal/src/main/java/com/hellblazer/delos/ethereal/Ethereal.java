@@ -1086,7 +1086,15 @@ public class Ethereal {
         if (newEpochAction != null) {
             newEpochAction.accept(epoch);
         }
-        first.forEach((member, missing) -> e.adder().updateFrom(missing, member));
+        first.forEach((member, missing) -> {
+            try {
+                e.adder().updateFrom(missing, member);
+            } catch (RuntimeException malformed) {
+                // The epoch may be opened by this member's own first unit, and no other member may keep that from being made
+                log.warn("Cannot take the first message of: {} for epoch: {} on: {}", member, epoch, config.logLabel(),
+                         malformed);
+            }
+        });
         return e;
     }
 

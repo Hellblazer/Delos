@@ -16,13 +16,13 @@ Most of what these comparisons brought was not lost but on its way, so it came t
 2. These count as found:
    - an exchange that this member began brought it a unit or vote it did not have, or sent the other one,
    - a unit is held for more than twice `Config.passOnAfter` without being output,
-   - a message was of an epoch that is not open here yet and could not be kept (see 5), or this member has halted, or restores itself,
+   - a message was of an epoch that is not open here yet and could not be kept (see 5), or this member has halted, restores itself, or has seen that others are in a later epoch,
    - another member takes messages again after some to it have failed or were dropped.
 
    A call that fails, or a member that has not answered the last call yet, does not count. Otherwise one member that is down would keep all others at the full rate. When it comes back its own gossip starts with short rounds.
 3. What is on its way is not offered. A member leaves out its own units and votes for half of `passOnAfter` after it sent them to all. A unit that came from its creator it leaves out for all of it, as it does with votes, where the connections prove who is at the other end (ADR-0024). This does not hold for what it made while it restored itself, as it did not send that.
 4. `ChRbcGossip` listens for new units from when it is made, and not from when it starts, so the first units of a committee are sent as all others are.
-5. An epoch opens once f+1 members are known to have made a unit of it. The messages before that were dropped, and the first units of up to f members waited for gossip at each new epoch. Now the first message with units from each member for the next epoch is kept until that opens, if it is no larger than 64 KB and the connection proves who sent it (`Ethereal.early`). It is then taken as if it came at that time.
+5. An epoch opens once f+1 members are known to have made a unit of it. The messages before that were dropped, and the first units of up to f members waited for gossip at each new epoch. Now the first message with units from each member for the next epoch is kept until that opens, if it is no larger than 64 KB and the connection proves who sent it (`Ethereal.early`). It is then taken as if it came at that time. One that cannot be read is dropped then, and keeps neither the others nor this member's own first unit out.
 
 There is no change to the messages. Members with and without this can be in one committee.
 
@@ -36,23 +36,34 @@ A member that is behind notices by the first message of an epoch that it cannot 
 
 ## Measurements
 
-One run each of 30 seconds with 25 ms added to each call, all members in one process on 15 cores, nothing lost. "Writing" is one client at each member.
+One run each of 30 seconds, with 25 ms added to each call and all members in one process on a machine of 12 cores, before and after this change. "Writing" is one client at each member, and the times are those of half and of nine in ten of the writes.
 
-| Members | Cores idle, before | after | Cores writing, before | after | ms per write (half, nine of ten), before | after |
+Nothing lost:
+
+| Members | Cores idle, before | after | Cores writing, before | after | ms per write, before | after |
 |---|---|---|---|---|---|---|
-| 4 | 0.2 | 0.2 | 0.4 | 0.4 | 696, 1066 | 690, 1210 |
-| 7 | 0.3 | 0.3 | 0.7 | 0.6 | 748, 1410 | 743, 1208 |
-| 13 | 1.0 | 0.6 | 2.2 | 1.9 | 922, 1882 | 888, 1398 |
-| 31 | 7.2 | 4.0 | 12.0 | 11.3 | 1433, 2399 | 1414, 2071 |
+| 4 | 0.2 | 0.2 | 0.4 | 0.4 | 677, 1205 | 687, 1283 |
+| 7 | 0.2 | 0.2 | 0.7 | 0.6 | 786, 1426 | 810, 1410 |
+| 13 | 0.8 | 0.5 | 2.2 | 1.9 | 932, 1351 | 966, 1552 |
+| 31 | 6.5 | 3.4 | 12.4 | 11.6 | 1431, 2158 | 1282, 2014 |
 
-LOSS
+One of 50 direct messages lost without an error:
+
+| Members | Cores idle, before | after | Cores writing, before | after | ms per write, before | after |
+|---|---|---|---|---|---|---|
+| 4 | 0.2 | 0.2 | 0.4 | 0.4 | 679, 1039 | 658, 1046 |
+| 7 | 0.3 | 0.2 | 0.7 | 0.7 | 820, 1290 | 910, 1320 |
+| 13 | 0.8 | 0.9 | 2.2 | 2.3 | 852, 1423 | 875, 1485 |
+| 31 | 7.2 | 7.3 | 12.5 | 13.2 | 1358, 2195 | 1622, 2093 |
+
+So it saves up to half of the work of an idle committee, and little of one that writes. Where messages are lost all the time it saves nothing, as gossip then goes at the full rate. Differences of a tenth in the times of writes are within what two runs of the same code differ by.
 
 ## Invariants
 
 1. In every round a member begins an exchange with each of the others, except one that has not answered the last.
 2. No round is longer than `slowestGossip`, or than `gossipDuration` if that is longer.
 3. After something was found, the turns up to the end of the next round come at the rate of `gossipDuration`, from the one after the next at the latest.
-4. A unit or vote is left out of an answer as on its way for no longer than `passOnAfter` after it came from the member that made it.
+4. A unit or vote is left out of an answer as on its way for no longer than `passOnAfter` after this member made it or took it from the one that did.
 
 ## Tests
 
