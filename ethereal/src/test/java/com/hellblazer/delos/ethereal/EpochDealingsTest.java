@@ -155,29 +155,26 @@ public class EpochDealingsTest {
         assertTrue(node.holds(1, units));
     }
 
-    /** What is kept is not checked before the epoch opens. A message that nobody can read harms only its sender */
+    /** The unit kept need not be the one that was checked. One that nobody can read harms only its maker */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
-    public void aMalformedFirstMessageKeepsNoOtherUnitOut(int size) throws Exception {
+    public void aMalformedFirstUnitKeepsNoOtherOut(int size) throws Exception {
         var node = new Node(size, 0);
-        var unit = dealings(node.members, 1, 1).getFirst().toPreUnit_s();
-        var malformed = Update.newBuilder()
+        var faulty = size - 1;
+        var unit = dealings(node.members, 1, faulty).getFirst().toPreUnit_s();
+        var malformed = unit.toBuilder()
+                            .setCrown(unit.getCrown().toBuilder().setControlHash(Digeste.newBuilder().setType((byte) 1)));
+        node.processor()
+            .updateFrom(Update.newBuilder()
                               .addMissings(Missing.newBuilder()
                                                   .setEpoch(1)
                                                   .setHaves(have(node.config, 1))
-                                                  .addUnits(unit.toBuilder()
-                                                                .setCrown(unit.getCrown()
-                                                                             .toBuilder()
-                                                                             .setControlHash(
-                                                                             Digeste.newBuilder().setType((byte) 1)))))
-                              .build();
-        // the last f of them send that, and the one before a good unit
-        for (var i = size - node.f(); i < size; i++) {
-            node.processor().updateFrom(malformed, node.members.get(i).getId());
-        }
-        var good = dealings(node.members, 1, 1);
-        if (node.f() > 1) {
-            node.processor().updateFrom(carrying(node.config, 1, good), node.members.get(1).getId());
+                                                  .addUnits(malformed)
+                                                  .addUnits(unit))
+                              .build(), node.members.get(faulty).getId());
+        var good = dealings(node.members, 1, IntStream.range(1, node.f()).toArray());
+        for (var u : good) {
+            node.processor().updateFrom(carrying(node.config, 1, List.of(u)), node.members.get(u.creator()).getId());
         }
 
         node.finishEpoch(0);
@@ -185,9 +182,28 @@ public class EpochDealingsTest {
         assertEquals(List.of(0, 1), node.opened);
         assertTrue(TestMembers.adder(node.ethereal, 1).getDag().get(PreUnit.id(0, (short) 0, 1)) != null,
                    "its own first unit is lost");
-        if (node.f() > 1) {
-            assertTrue(node.holds(1, good));
+        assertTrue(node.holds(1, good));
+    }
+
+    /** The thread that makes this member's units may open the epoch, and is not kept with what others are said to have made */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void ofAFirstMessageOnlyItsSendersUnitIsKept(int size) throws Exception {
+        var node = new Node(size, 0);
+        var own = dealings(node.members, 1, 1).getFirst();
+        var sent = new ArrayList<>(List.of(own));
+        for (var i = 0; i < 10; i++) {
+            sent.add(dealing(size, 2, 1, proofOfEndOf(0), node.members.get(1))); // not signed by 2
         }
+        node.processor().updateFrom(carrying(node.config, 1, sent), node.members.get(1).getId());
+        assertEquals(List.of(0), node.opened);
+        var checked = node.verified(2);
+
+        node.finishEpoch(0);
+
+        assertEquals(List.of(0, 1), node.opened);
+        assertEquals(checked, node.verified(2));
+        assertTrue(node.holds(1, List.of(own)));
     }
 
     /** Gossip goes fast again when something was lost, and only then */

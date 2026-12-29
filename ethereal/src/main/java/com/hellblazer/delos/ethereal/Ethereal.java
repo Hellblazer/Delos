@@ -62,7 +62,6 @@ public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
     private static final int                             MOST_FAR     = 3; // the epochs out of reach asked of a peer
-    private static final int                             MOST_EARLY   = 64 * 1024; // bytes of a message kept in early
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -70,7 +69,8 @@ public class Ethereal {
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
-    // by member, its first message of the epoch after the current one, which is not open yet; guarded by epochs
+    // by member, its first unit of the epoch after the current one, which is not open yet, and its vote for that; guarded by
+    // epochs
     private final        Map<Short, Missing>             early        = new HashMap<>();
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
@@ -1091,7 +1091,7 @@ public class Ethereal {
                 e.adder().updateFrom(missing, member);
             } catch (RuntimeException malformed) {
                 // The epoch may be opened by this member's own first unit, and no other member may keep that from being made
-                log.warn("Cannot take the first message of: {} for epoch: {} on: {}", member, epoch, config.logLabel(),
+                log.warn("Cannot take the first unit of: {} for epoch: {} on: {}", member, epoch, config.logLabel(),
                          malformed);
             }
         });
@@ -1121,7 +1121,7 @@ public class Ethereal {
     /**
      * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
      * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
-     * Until then nothing of it is kept but who dealt, and the first small message with units from each member:
+     * Until then nothing of it is kept but who dealt, and what each member says of its own first unit:
      * that is taken once the epoch opens. Nothing is marked failed, and gossip brings the rest again. If
      * that drops an epoch not wholly ordered here, an honest member among them has dropped it too, and
      * {@link #countFarDealers} has said that this member has halted.
@@ -1162,8 +1162,8 @@ public class Ethereal {
             }
             dealers.or(counted);
             if (dealers.cardinality() <= config.toleranceLevel()) {
-                if (partner < 0 || missing.getUnitsCount() == 0 || missing.getSerializedSize() > MOST_EARLY
-                || early.putIfAbsent(partner, missing) != null) {
+                final var dealing = partner >= 0 && dealers.get(partner) ? dealingOf(missing, partner) : null;
+                if (dealing == null || early.putIfAbsent(partner, dealing) != null) {
                     lacking.run();
                 }
                 return null;
@@ -1231,6 +1231,28 @@ public class Ethereal {
         if (newest >= config.epochsHeld()) {
             lost(newest - config.epochsHeld());
         }
+    }
+
+    /**
+     * What a member says of its own first unit: that and its vote for it, or null. It is no more than that, as it is checked
+     * by the thread that opens the epoch, which may be the one that makes this member's units
+     */
+    private Missing dealingOf(Missing missing, short partner) {
+        final var id = PreUnit.id(0, partner, missing.getEpoch());
+        return missing.getUnitsList()
+                      .stream()
+                      .filter(u -> u.getId() == id && u.getSerializedSize() <= maxSerializedSize)
+                      .findFirst()
+                      .map(u -> {
+                          final var dealing = Missing.newBuilder().setEpoch(missing.getEpoch()).addUnits(u);
+                          missing.getPrevotesList()
+                                 .stream()
+                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner)
+                                 .findFirst()
+                                 .ifPresent(dealing::addPrevotes);
+                          return dealing.build();
+                      })
+                      .orElse(null);
     }
 
     /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */
