@@ -261,7 +261,11 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, checkpointBlockBuilder::createCheckpoint,
                                                    store);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom, threads);
-        this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
+        final var remover = threads.platform("Old blocks[%s on: %s]".formatted(params.context().getId(), params.member().getId()));
+        final var oldBlocks = new OldBlocks(store, (CheckpointManagerImpl) checkpointManager,
+                                            action -> remover.newThread(action).start(), controlState::isStarted,
+                                            params.member().getId());
+        this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, oldBlocks, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
         this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.member().getId());
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
