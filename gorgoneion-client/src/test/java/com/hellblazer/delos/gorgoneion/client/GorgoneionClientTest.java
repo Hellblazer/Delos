@@ -8,9 +8,11 @@ package com.hellblazer.delos.gorgoneion.client;
 
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.gorgoneion.Gorgoneion;
@@ -19,6 +21,8 @@ import com.hellblazer.delos.gorgoneion.client.client.comm.Admissions;
 import com.hellblazer.delos.gorgoneion.client.client.comm.AdmissionsClient;
 import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsServer;
 import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsService;
+import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
+import com.hellblazer.delos.gorgoneion.proto.Nonce;
 import com.hellblazer.delos.gorgoneion.proto.SignedNonce;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -34,9 +38,11 @@ import org.mockito.stubbing.Answer;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
@@ -164,9 +170,9 @@ public class GorgoneionClientTest {
         var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
         var client = new ControlledIdentifierMember(stereotomy.newIdentifier());
 
-        // Mock Admissions to return a valid nonce (default instance is sufficient for this test)
+        // Mock Admissions to return a nonce for this client
         var admissions = mock(Admissions.class);
-        var mockNonce = SignedNonce.getDefaultInstance();
+        var mockNonce = nonceFor(client);
         Mockito.when(admissions.apply(Mockito.any(), Mockito.any())).thenReturn(mockNonce);
 
         // Mock attester to throw exception (simulates credentials() failure)
@@ -185,6 +191,66 @@ public class GorgoneionClientTest {
         var failure = (BootstrapResult.Failure) result;
         assertEquals(attesterException, failure.cause(),
                      "Failure should contain the original attester exception");
+    }
+
+    /** What is signed for a nonce has to be of no use for anything else */
+    @Test
+    public void onlyANonceForThisMemberIsSigned() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 9, 9, 9 });
+        final var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var client = new ControlledIdentifierMember(stereotomy.newIdentifier());
+        var other = new ControlledIdentifierMember(stereotomy.newIdentifier());
+        var clock = Parameters.newBuilder().setKerl(kerl).build().clock();
+        var some = DigestAlgorithm.DEFAULT.digest("some").toDigeste();
+
+        var header = Header.newBuilder()
+                           .setHeight(7)
+                           .setLastCheckpoint(1)
+                           .setLastReconfig(2)
+                           .setLastCheckpointHash(some)
+                           .setLastReconfigHash(some)
+                           .setPrevious(some)
+                           .setBodyHash(some)
+                           .build();
+        var block = SignedNonce.parseFrom(header.toByteString());
+        assertEquals(header.toByteString(), block.toByteString(), "whoever signs one signs the other");
+
+        var own = nonceFor(client);
+        var unknown = UnknownFieldSet.newBuilder()
+                                     .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                                     .build();
+        var refused = List.of(block, SignedNonce.getDefaultInstance(), nonceFor(other),
+                              own.toBuilder().setUnknownFields(unknown).build(),
+                              own.toBuilder()
+                                 .setNonce(own.getNonce().toBuilder().setUnknownFields(unknown))
+                                 .build(),
+                              own.toBuilder()
+                                 .addSignatures(MemberSignature.newBuilder().setUnknownFields(unknown))
+                                 .build());
+        for (var nonce : refused) {
+            var admissions = mock(Admissions.class);
+            Mockito.when(admissions.apply(Mockito.any(), Mockito.any())).thenReturn(nonce);
+            var attested = new AtomicInteger();
+            var result = new GorgoneionClient(client, _ -> {
+                attested.incrementAndGet();
+                return Any.getDefaultInstance();
+            }, clock, admissions).apply(Duration.ofSeconds(1));
+            assertInstanceOf(BootstrapResult.Failure.class, result, () -> "signed: " + nonce);
+            assertEquals(0, attested.get(), () -> "attested: " + nonce);
+            Mockito.verify(admissions, Mockito.never()).register(Mockito.any(), Mockito.any());
+        }
+    }
+
+    static SignedNonce nonceFor(ControlledIdentifierMember member) {
+        var some = DigestAlgorithm.DEFAULT.digest("some").toDigeste();
+        return SignedNonce.newBuilder()
+                          .setNonce(Nonce.newBuilder()
+                                         .setMember(member.getIdentifier().getIdentifier().toIdent())
+                                         .setIssuer(some)
+                                         .setNoise(some))
+                          .build();
     }
 
     @Test

@@ -7,6 +7,7 @@
 package com.hellblazer.delos.gorgoneion.client;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
 import com.hellblazer.delos.gorgoneion.client.client.comm.Admissions;
 import com.hellblazer.delos.gorgoneion.proto.*;
@@ -17,7 +18,9 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * @author hal.hildebrand
@@ -98,6 +101,10 @@ public class GorgoneionClient {
                     "or encountered an error processing the KERL."
                 ));
             }
+            if (!isForThisMember(nonce)) {
+                return new BootstrapResult.Failure(new IllegalStateException(
+                "Failed to apply for admission: what the server returned is not a nonce for " + member.getId()));
+            }
         } catch (Exception e) {
             log.error("Phase 1 failed: nonce acquisition failed", e);
             return new BootstrapResult.Failure(e);
@@ -155,6 +162,24 @@ public class GorgoneionClient {
                                 .setSignature(member.sign(attestation.toByteString()).toSig())
                                 .build();
 
+    }
+
+    /**
+     * The server chooses what is signed with the keys of the member. It has to be a nonce for this member, with nothing
+     * else in it: fields that are not known are kept and signed too, and could make it a message of another kind.
+     */
+    private boolean isForThisMember(SignedNonce nonce) {
+        return nonce.getNonce().getMember().equals(member.getIdentifier().getIdentifier().toIdent()) && isKnown(nonce);
+    }
+
+    private static boolean isKnown(Message message) {
+        return message.getUnknownFields().asMap().isEmpty() && message.getAllFields()
+                                                                      .values()
+                                                                      .stream()
+                                                                      .flatMap(v -> v instanceof List<?> l ? l.stream()
+                                                                                                           : Stream.of(v))
+                                                                      .allMatch(
+                                                                      v -> !(v instanceof Message m) || isKnown(m));
     }
 
     private Credentials credentials(SignedNonce nonce) {
