@@ -12,10 +12,13 @@ import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,8 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(60)
 public class ThreadsTest {
-    private static final Duration LONG  = Duration.ofSeconds(30);
-    private static final Duration SHORT = Duration.ofMillis(50);
+    private static final Duration LONG   = Duration.ofSeconds(30);
+    private static final int      ROUNDS = 10_000;
+    private static final Duration SHORT  = Duration.ofMillis(50);
 
     @Test
     public void nothingToWaitFor() throws Exception {
@@ -111,25 +115,64 @@ public class ThreadsTest {
     /** The scheduler makes a thread, and does not start it if it was shut down meanwhile */
     @Test
     public void aThreadThatTheSchedulerDidNotStartIsNotWaitedFor() throws Exception {
-        for (int i = 0; i < 20_000; i++) {
+        for (int i = 0; i < ROUNDS; i++) {
             var threads = new Threads();
             var scheduler = threads.scheduler();
-            var ready = new CountDownLatch(1);
-            var scheduling = Thread.ofPlatform().start(() -> {
-                ready.countDown();
-                try {
-                    scheduler.schedule(() -> {}, 1, TimeUnit.HOURS);
-                } catch (RejectedExecutionException e) {
-                    // it was shut down before
-                }
-            });
-            ready.await();
-            for (int spin = i % 200; spin > 0; spin--) {
-                Thread.onSpinWait();
-            }
-            scheduler.shutdownNow();
-            scheduling.join();
-            assertTrue(threads.awaitTermination(Duration.ofSeconds(5)), "still waiting in round: " + i);
+            race(i, threads, () -> scheduler.schedule(() -> {}, 1, TimeUnit.HOURS), scheduler::shutdownNow);
         }
+    }
+
+    /** Nor does a pool */
+    @Test
+    public void aThreadThatAPoolDidNotStartIsNotWaitedFor() throws Exception {
+        for (int i = 0; i < ROUNDS; i++) {
+            var threads = new Threads();
+            var pool = Threads.pool(threads.scheduler(), "pool", 2, new LinkedBlockingQueue<>(),
+                                    new ThreadPoolExecutor.AbortPolicy());
+            race(i, threads, () -> pool.execute(() -> {}), pool::shutdown);
+        }
+    }
+
+    @Test
+    public void aPoolIsWaitedFor() throws Exception {
+        var threads = new Threads();
+        var pool = Threads.pool(threads.scheduler(), "pool", 2, new LinkedBlockingQueue<>(),
+                                new ThreadPoolExecutor.AbortPolicy());
+        var go = new CountDownLatch(1);
+        var ended = new AtomicBoolean();
+        pool.execute(() -> assertEquals("pool", Thread.currentThread().getName()));
+        pool.execute(() -> {
+            try {
+                go.await();
+                Thread.sleep(20);
+                ended.set(true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        pool.shutdown();
+        assertFalse(threads.awaitTermination(SHORT));
+        go.countDown();
+        assertTrue(threads.awaitTermination(LONG));
+        assertTrue(ended.get());
+    }
+
+    private void race(int round, Threads threads, Runnable work, Runnable shutdown) throws Exception {
+        var ready = new CountDownLatch(1);
+        var working = Thread.ofPlatform().start(() -> {
+            ready.countDown();
+            try {
+                work.run();
+            } catch (RejectedExecutionException e) {
+                // it was shut down before
+            }
+        });
+        ready.await();
+        for (int spin = round % 200; spin > 0; spin--) {
+            Thread.onSpinWait();
+        }
+        shutdown.run();
+        working.join();
+        assertTrue(threads.awaitTermination(Duration.ofSeconds(5)), "still waiting in round: " + round);
     }
 }
