@@ -2568,7 +2568,7 @@ public class View {
 
     /**
      * <pre>
-     * The member is live again: it is not accused any more, or not given up on.
+     * The member is live again: neither accused nor given up on.
      * As such, it may invalidate other accusations.
      * Let m_j be m's first live successor on ring r.
      * All accusations for members q between m and m_j:
@@ -2583,6 +2583,9 @@ public class View {
         check.add(m);
         while (!check.isEmpty()) {
             Participant checked = check.pop();
+            if (!isLive(checked)) {
+                continue; // accused again or given up on meanwhile, and what those before it say counts
+            }
             context.rings().forEach(ring -> {
                 for (Participant q : ring.successors(checked, this::isLive)) {
                     if (q.isAccusedOn(ring.getIndex())) {
@@ -3231,8 +3234,8 @@ public class View {
 
     /**
      * Clear the accusation of q on the ring if m, which is not accused any more, is a closer predecessor than the accuser.
-     * What m itself has said of q stands, and so does what one between the two has said. One that was given up on stays
-     * accused: it would count as live, and those that follow it on the ring could not be accused.
+     * What m itself has said of q stands, and so does what one between the two has said. One that was given up on has
+     * had its time, and stays accused until it is back.
      */
     private void invalidate(Participant q, Participant m, DynamicContextImpl.Ring<Participant> ring,
                             Deque<Participant> check) {

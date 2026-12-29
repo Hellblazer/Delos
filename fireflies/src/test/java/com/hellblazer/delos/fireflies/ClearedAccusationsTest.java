@@ -34,6 +34,7 @@ import java.util.stream.IntStream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -122,7 +123,7 @@ public class ClearedAccusationsTest {
         assertTrue(checked > 0, "no row was exercised");
     }
 
-    /** It counts as live as long as nobody accuses it, and the accusations of those that follow it are refused */
+    /** It has had its time. Those that follow it on the ring are accused by the one before it */
     @Test
     public void whoWasGivenUpOnStaysAccused() {
         var row = rows().getFirst();
@@ -168,14 +169,34 @@ public class ClearedAccusationsTest {
     @Test
     public void whatWasSaidOverOneThatComesBackIsCleared() {
         for (var row : rows()) {
-            giveUpOn(row.next);
-            accuse(row.ring, row.back, row.last);
-            assertTrue(view.addToView(new NoteWrapper(later(row.next), DigestAlgorithm.DEFAULT)));
+            for (var asked : List.of(false, true)) { // it asks to be let in again, or its note comes by gossip
+                giveUpOn(row.next);
+                accuse(row.ring, row.back, row.last);
+                if (asked) {
+                    view.takeBack(row.next, row.next.getNote());
+                } else {
+                    assertTrue(view.addToView(new NoteWrapper(later(row.next), DigestAlgorithm.DEFAULT)));
+                }
 
-            assertFalse(view.getShunnedMembers().contains(row.next.getId()));
-            assertFalse(row.last.isAccused(), "by one that is not its nearest live predecessor: " + row);
+                assertFalse(view.getShunnedMembers().contains(row.next.getId()));
+                assertFalse(row.last.isAccused(), "by one that is not its nearest live predecessor: " + row);
+            }
             takeBackAll();
         }
+    }
+
+    /** It is not taken back by a note, so what was said over it stands */
+    @Test
+    public void whoWasShunnedForWhatItDidClearsNothing() throws Exception {
+        var row = rows().getFirst();
+        assertTrue(view.shun(row.next.getId()).get(10, TimeUnit.SECONDS));
+        row.next.clearAccusations();
+        accuse(row.ring, row.back, row.next);
+        accuse(row.ring, row.back, row.last);
+        view.addToView(new NoteWrapper(later(row.next), DigestAlgorithm.DEFAULT));
+
+        assertTrue(view.getShunnedMembers().contains(row.next.getId()));
+        assertTrue(row.last.isAccusedOn(row.ring), "by its nearest live predecessor: " + row);
     }
 
     /** Without an accusation held here */
