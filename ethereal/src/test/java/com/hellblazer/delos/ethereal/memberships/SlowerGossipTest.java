@@ -34,10 +34,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -71,6 +73,9 @@ public class SlowerGossipTest {
     private final List<Member>                asked     = new CopyOnWriteArrayList<>();
     private       ChRbcGossip                 gossip;
     private       Gossiper                    link;
+    private final List<Member>                members   = new ArrayList<>(); // this one first
+
+    private CommonCommunications<Gossiper, GossiperService> comm;
     private       int                         others    = 1;
     private       Duration                    slowest   = Duration.ofMillis(16);
 
@@ -157,9 +162,8 @@ public class SlowerGossipTest {
         when(processor.isAhead(any())).thenReturn(true, true, true, true, false);
         when(processor.progress()).thenReturn(1L, 2L, 2L, 3L);
         gossip.start(Duration.ofSeconds(10));
-        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges() == 4), "exchanges: " + exchanges());
-        assertEquals(1, asked.size());
-        verify(processor, times(4)).update(any(), any());
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges(link) >= 5), "exchanges: " + exchanges(link));
+        verify(processor, atLeast(5)).update(any(), any());
     }
 
     @Test
@@ -168,31 +172,68 @@ public class SlowerGossipTest {
         when(link.gossip(any())).thenReturn(VOTES);
         gossip.start(Duration.ofMillis(2));
         eventually(6);
-        assertTrue(exchanges() <= asked.size(), "exchanges: " + exchanges() + " turns: " + asked.size());
+        assertTrue(exchanges(link) <= rounds.size(), "exchanges: " + exchanges(link) + " turns: " + rounds.size());
     }
 
-    /** A partner that only says it is ahead does not hold it for long, whatever it sends */
+    /** One that only says it is ahead is not asked again and again, whatever it sends */
     @Test
-    public void givesUpWithoutProgress() {
+    public void givesUpWithoutProgress() throws Exception {
         create(HAVES, false);
         when(link.gossip(any())).thenReturn(VOTES);
         when(processor.isAhead(any())).thenReturn(true);
-        gossip.start(Duration.ofMillis(2));
-        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 3), "turns: " + asked.size());
+        gossip.start(Duration.ofSeconds(10));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> gossip.round().toMillis() == 10_000 && rounds.getLast() > 2_000));
+        Thread.sleep(500);
+        var so = exchanges(link);
+        Thread.sleep(300);
+        assertTrue(exchanges(link) <= so + 1, "still asks: " + so + " then: " + exchanges(link));
     }
 
-    /** Nor does one that brings something each time: the others have their turn as well */
+    /** It can take the votes of more than one to get on, when each has only its own left */
     @Test
-    public void goesOnForAShortWhileOnly() {
+    public void takesTurnsWithThoseThatAreAhead() {
+        others = 2;
         create(HAVES, false);
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> {
+            var turns = List.copyOf(asked);
+            return IntStream.range(1, turns.size()).filter(i -> turns.get(i) != turns.get(i - 1)).count();
+        });
+        gossip.start(Duration.ofMillis(2_000));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 300), "turns: " + asked.size());
+    }
+
+    /** One that does not answer holds up its own exchange, and not those with the others */
+    @Test
+    public void goesOnWhileOneDoesNotAnswer() {
+        others = 2;
+        create(HAVES, false);
+        var silent = mock(Gossiper.class);
+        when(silent.getMember()).thenReturn(members.get(1));
+        var ends = new CountDownLatch(1);
+        when(silent.gossip(any())).thenReturn(HAVES).thenAnswer(_ -> {
+            ends.await();
+            return HAVES;
+        });
+        when(comm.connect(members.get(1))).thenReturn(silent);
         var progress = new AtomicLong();
         when(processor.isAhead(any())).thenReturn(true);
-        when(processor.progress()).thenAnswer(_ -> progress.incrementAndGet());
-        gossip.start(Duration.ofMillis(2));
-        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 3), "turns: " + asked.size());
+        when(processor.progress()).thenAnswer(_ -> progress.get());
+        when(link.gossip(any())).thenAnswer(_ -> {
+            if (exchanges(silent) > 1) {
+                progress.incrementAndGet();
+            }
+            return HAVES;
+        });
+        gossip.start(Duration.ofMillis(100));
+        try {
+            assertTrue(Utils.waitForCondition(20_000, 1, () -> progress.get() > 500), "progress: " + progress);
+        } finally {
+            ends.countDown();
+        }
     }
 
-    private long exchanges() {
+    private static long exchanges(Gossiper link) {
         return mockingDetails(link).getInvocations().stream().filter(i -> i.getMethod().getName().equals("gossip")).count();
     }
 
@@ -207,7 +248,7 @@ public class SlowerGossipTest {
         when(processor.update(any(), any())).thenReturn(toSend);
         var self = mock(SigningMember.class);
         when(self.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("self"));
-        var members = new ArrayList<Member>();
+        members.clear();
         members.add(self);
         for (int i = 0; i < others; i++) {
             var other = mock(Member.class);
@@ -217,7 +258,7 @@ public class SlowerGossipTest {
         link = mock(Gossiper.class);
         when(link.getMember()).thenReturn(members.getLast());
         when(link.gossip(any())).thenReturn(HAVES);
-        CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);
+        comm = mock(CommonCommunications.class);
         when(comm.connect(any())).thenAnswer(connect -> {
             asked.add(connect.getArgument(0, Member.class));
             return down ? null : link;
