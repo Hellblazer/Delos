@@ -880,7 +880,7 @@ public class View {
             if (rebuttals > 0) {
                 rebut(member, rebuttals, accusers);
             }
-            if (accused) {
+            if (accused || kept) {
                 checkInvalidations(member);
             }
             if (held != null && !held.getEstablishment().equals(note.getEstablishment())) {
@@ -2051,6 +2051,11 @@ public class View {
         return add(accusation, accuser, accused);
     }
 
+    /** @return whether the member is one that accuses those that follow it on a ring: neither accused nor given up on */
+    private boolean isLive(Participant member) {
+        return !member.isAccused() && !shunned.contains(member.getId());
+    }
+
     /**
      * @return whether {@link #add(AccusationWrapper, Participant, Participant)} would discard the accusation, whoever
      * has signed it
@@ -2066,7 +2071,7 @@ public class View {
             return current != null && (current.equals(accuser) || !context.isBetween(ring, current, accuser, accused));
         }
         return !shunned.contains(accused.getId()) && !accuser.equals(
-        context.predecessor(ring, accused, m -> !m.isAccused() || m.equals(accuser)));
+        context.predecessor(ring, accused, m -> isLive(m) || m.equals(accuser)));
     }
 
     /**
@@ -2125,7 +2130,7 @@ public class View {
                 return false;
             }
             var predecessor = context.predecessor(accusation.getRingNumber(), accused,
-                                                  m -> (!m.isAccused()) || (m.equals(accuser)));
+                                                  m -> isLive(m) || m.equals(accuser));
             if (accuser.equals(predecessor)) {
                 if (!hold(accusation, accused)) {
                     return false;
@@ -2563,8 +2568,8 @@ public class View {
 
     /**
      * <pre>
-     * The member goes from an accused to not accused state. As such,
-     * it may invalidate other accusations.
+     * The member is live again: it is not accused any more, or not given up on.
+     * As such, it may invalidate other accusations.
      * Let m_j be m's first live successor on ring r.
      * All accusations for members q between m and m_j:
      *   If m between accuser and q: invalidate accusation.
@@ -2579,7 +2584,7 @@ public class View {
         while (!check.isEmpty()) {
             Participant checked = check.pop();
             context.rings().forEach(ring -> {
-                for (Participant q : ring.successors(checked, member -> !member.isAccused())) {
+                for (Participant q : ring.successors(checked, this::isLive)) {
                     if (q.isAccusedOn(ring.getIndex())) {
                         invalidate(q, checked, ring, check);
                     }
@@ -3074,6 +3079,7 @@ public class View {
             return;
         }
         final boolean accused;
+        final boolean kept;
         synchronized (member) {
             if (banned.contains(member.getId())) {
                 return;
@@ -3083,14 +3089,14 @@ public class View {
                 hasToComeBack(member, note);
             }
             stopRebuttalTimer(member); // and the accusations, or nobody could accuse it again
-            takeOff(member.getId());
+            kept = takeOff(member.getId());
             // Another run may count its epochs from the start. It makes a later note once it hears of the one from before
             if (usable && member.getNote() != null && !note.getRun().equals(member.getNote().getRun())) {
                 member.setNote(note);
             }
         }
         recover(member);
-        if (accused) {
+        if (accused || kept) {
             checkInvalidations(member);
         }
     }

@@ -137,6 +137,67 @@ public class ClearedAccusationsTest {
         assertTrue(view.add(accusation(row.back, row.last, row.ring)), "refused, though it is the nearest one live");
     }
 
+    /** Such as one shunned for what it did. It is not live, and those that follow it are accused by the one before it */
+    @Test
+    public void whoWasGivenUpOnWithoutAnAccusationIsPassedOver() {
+        for (var row : rows()) {
+            giveUpOn(row.back);
+            assertTrue(view.add(accusation(row.before, row.next, row.ring)), "by its nearest predecessor live: " + row);
+            assertTrue(row.next.isAccusedOn(row.ring));
+            clear();
+            assertFalse(view.add(accusation(row.before, row.last, row.ring)), "the third is live: " + row);
+            takeBackAll();
+        }
+    }
+
+    /** What those before it have said of members behind the one given up on is void as well */
+    @Test
+    public void whatIsBehindOneGivenUpOnIsClearedToo() {
+        for (var row : rows()) {
+            giveUpOn(row.next);
+            accuse(row.ring, row.before, row.back);
+            accuse(row.ring, row.before, row.last);
+            assertTrue(view.addToView(new NoteWrapper(later(row.back), DigestAlgorithm.DEFAULT)));
+
+            assertFalse(row.last.isAccused(), "by one that is not its nearest live predecessor: " + row);
+            takeBackAll();
+        }
+    }
+
+    /** It is live again, though it was not accused */
+    @Test
+    public void whatWasSaidOverOneThatComesBackIsCleared() {
+        for (var row : rows()) {
+            giveUpOn(row.next);
+            accuse(row.ring, row.back, row.last);
+            assertTrue(view.addToView(new NoteWrapper(later(row.next), DigestAlgorithm.DEFAULT)));
+
+            assertFalse(view.getShunnedMembers().contains(row.next.getId()));
+            assertFalse(row.last.isAccused(), "by one that is not its nearest live predecessor: " + row);
+            takeBackAll();
+        }
+    }
+
+    /** Without an accusation held here */
+    private void giveUpOn(Participant member) {
+        view.gc(member);
+        member.clearAccusations();
+        assertTrue(view.getShunnedMembers().contains(member.getId()));
+    }
+
+    private SignedNote later(Participant member) {
+        return note(signer(member), member.getEpoch() + 1);
+    }
+
+    private void takeBackAll() {
+        clear();
+        view.getShunnedMembers()
+            .forEach(id -> assertTrue(
+            view.addToView(new NoteWrapper(later(context.getMember(id)), DigestAlgorithm.DEFAULT))));
+        assertTrue(view.getShunnedMembers().isEmpty());
+        clear();
+    }
+
     private void accuse(int ring, Participant accuser, Participant accused) {
         accused.addAccusation(accusation(accuser, accused, ring));
         assertTrue(accused.isAccusedOn(ring));
