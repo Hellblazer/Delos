@@ -278,3 +278,26 @@ In WakeEarly the least time ends between the two looks. The first finds the unit
 Java at `25c1715f`, in `Creator`: Unit is `mayRest`, with `ahead > toleranceLevel`. Looks and AsksEarly are `consume`, which returns whether the unit was too early, and `Ethereal`, which then releases `wake`.
 
 Not in the models: that members have different clocks, and the slowest pace as such, which Resting has.
+
+# How soon does the slower gossip repair a loss?
+
+While gossip finds nothing its rounds get longer, up to a second ([ADR-0025](../../docs/adr/0025-gossip-slows-down-while-nothing-is-lost.md)). What is lost then waits longer. In [SlowerGossip.tla](SlowerGossip.tla) a member gives its unit to one other only and stops, and all that is sent at once is lost: the unit and the votes that the others make one after the other. Only gossip brings them, and all rounds have their full length at the start.
+
+A tick is a third of the longest round. The shortest round and `passOnAfter` are rounded up to one tick each, and a turn may come at any time in its round, where the code has fixed times. So the times here are longer than those of the code, and serve to compare the rules.
+
+**Result.** One thing that is lost is at all others within 5 ticks. That is less than `passOnAfter` and two of the longest rounds, 7 ticks, which the ADR gives. A row of six, each made only when the one before has come, takes 10 ticks. If a find did not make the rounds short, the row would take 20, and 12 if a unit that waits too long for its output did not count as a find.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| SlowOne | three members, one item, 5 ticks | InTime holds |
+| SlowOneSooner | the same with 4 ticks | InTime is violated |
+| SlowRow | two members, six items, 10 ticks | InTime holds |
+| SlowRowSooner | the same with 9 ticks | InTime is violated |
+| SlowNoFind | as SlowRow, but the rounds stay long | InTime is violated |
+| SlowNoOverdue | as SlowRow, but a unit that is not output is no find | InTime is violated |
+
+Three members with three items were checked once by hand: 9 ticks (3,600,909 states), and 11 if the rounds stay long. That is not in the build, as it takes too long.
+
+Java at `d6698c14`: Exchange is a turn of `ChRbcGossip.gossip` with `handle`, where the member that calls counts a find and the one that is called does not. NextRound and Rest are the length of its rounds. Hide and Half are `Adder.isOnItsWay`, and Overdue is `Adder.isOverdue`.
+
+Assumed: calls take no time and do not fail, and a filter hides nothing. Not in the model: the messages for an epoch that is not open yet, members that are behind, and how many votes make a unit output. It counts as output where all items are.

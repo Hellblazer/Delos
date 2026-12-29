@@ -357,6 +357,12 @@ ethereal/LeastTime  TimeLiarTwo  holds
 ethereal/LeastTime  TimeLiar     NotFaster
 ethereal/PaceWake  WakeRested  holds
 ethereal/PaceWake  WakeEarly   NotForgotten
+ethereal/SlowerGossip  SlowOne        holds
+ethereal/SlowerGossip  SlowOneSooner  InTime
+ethereal/SlowerGossip  SlowRow        holds
+ethereal/SlowerGossip  SlowRowSooner  InTime
+ethereal/SlowerGossip  SlowNoFind     InTime
+ethereal/SlowerGossip  SlowNoOverdue  InTime
 choam/DirectSignatures  SigsLive       holds
 choam/DirectSignatures  SigsNotAsked   AllHaveIt
 choam/DirectSignatures  SigsNoChain    AllHaveIt
