@@ -1074,7 +1074,7 @@ public class ViewManagement {
      * @return false if it was refused at once
      */
     private boolean await(Digest from, Digest thisView, StreamObserver<JoinResponse> responseObserver, long startNanos) {
-        if (pendingJoins.size() >= params.maxPending()) {
+        if (pendingJoins.size() >= params.maxPending() && !pendingJoins.containsKey(from)) { // it has a place already
             log.warn("ViewManagement.join() QUEUE FULL - pendingJoins: {} max: {} from: {} on: {}",
                      pendingJoins.size(), params.maxPending(), from, node.getId());
             responseObserver.onError(

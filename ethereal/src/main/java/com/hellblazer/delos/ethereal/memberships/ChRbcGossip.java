@@ -82,6 +82,9 @@ public class ChRbcGossip {
     private final    Duration                                        minGossipInterval;
     private final    Duration                                        maxGossipInterval;
     private          Sleeper                                         sleeper  = Thread::sleep;
+    private final    long                                            slowest; // round, in nanoseconds
+    private final    AtomicBoolean                                   lacking  = new AtomicBoolean(true); // something, in this round
+    private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
 
@@ -101,7 +104,8 @@ public class ChRbcGossip {
                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler, Config config) {
         this(id, member, membership, processor, communications, m, scheduler, config.gossipRetryLimit(),
              config.gossipBaseBackoffMs(), config.gossipMaxBackoffMs(), () -> 0, Duration.ofMillis(10),
-             Duration.ofMillis(1000), Duration.ofMillis(config.gossipCallTimeoutMs()));
+             Duration.ofMillis(1000), Duration.ofMillis(config.gossipCallTimeoutMs()),
+             Duration.ofMillis(config.slowestGossipMs()));
     }
 
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
@@ -116,13 +120,15 @@ public class ChRbcGossip {
                        int retryLimit, long baseBackoffMs, long maxBackoffMs, IntSupplier pendingUnitsSupplier,
                        Duration minGossipInterval, Duration maxGossipInterval) {
         this(id, member, membership, processor, communications, m, scheduler, retryLimit, baseBackoffMs, maxBackoffMs,
-             pendingUnitsSupplier, minGossipInterval, maxGossipInterval, GossiperClient.DEFAULT_TIMEOUT);
+             pendingUnitsSupplier, minGossipInterval, maxGossipInterval, GossiperClient.DEFAULT_TIMEOUT, Duration.ZERO);
     }
 
     private ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
                         Router communications, EtherealMetrics m, ScheduledExecutorService scheduler, int retryLimit,
                         long baseBackoffMs, long maxBackoffMs, IntSupplier pendingUnitsSupplier,
-                        Duration minGossipInterval, Duration maxGossipInterval, Duration callTimeout) {
+                        Duration minGossipInterval, Duration maxGossipInterval, Duration callTimeout,
+                        Duration slowest) {
+        this.slowest = slowest.toNanos();
         this.processor = processor;
         this.member = member;
         this.metrics = m;
@@ -140,13 +146,18 @@ public class ChRbcGossip {
         // A turn with itself brings nothing
         others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
         committee = others.stream().map(Member::getId).collect(Collectors.toUnmodifiableSet());
-        push = new Push(id, member.getId(), others, this::send, processor::sync, scheduler);
+        push = new Push(id, member.getId(), others, this::send, processor::sync, this::lacking,
+                        scheduler);
+        // Before consensus starts, as the first unit is made then
+        processor.whenNews(push::tell);
+        processor.whenLacking(this::lacking);
     }
 
     /**
-     * Start the receiver's gossip
+     * Start the receiver's gossip. While it finds nothing that is lacking here or there, each round takes twice as long as the
+     * one before, up to {@link Config#slowestGossipMs}. Once it does, the rest of that round and the next go as fast as the first.
      *
-     * @param duration of a round, in which this member gossips once with each of the others
+     * @param duration of the first round, in which this member gossips once with each of the others
      */
     public void start(Duration duration) {
         start(duration, null);
@@ -162,7 +173,6 @@ public class ChRbcGossip {
         Duration initialDelay = duration.plusMillis(Entropy.nextBitsStreamLong(duration.toMillis()));
         log.trace("Starting GossipService[{}] on: {}", id, member.getId());
         comm.register(id, terminal, validator);
-        processor.whenNews(push::tell);
         try {
             scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
                 try {
@@ -262,7 +272,12 @@ public class ChRbcGossip {
         if (others.isEmpty()) {
             return;
         }
+        final var shortest = calculateAdaptiveInterval(interval).toNanos();
+        if (asked != 0 && lacking.get()) {
+            round = shortest; // the rest of it. Each of the others still has its turn, and the next round is short too
+        }
         if (asked == 0) {
+            round = lacking.getAndSet(false) ? shortest : Math.max(shortest, Math.min(slowest, 2 * round));
             Entropy.secureShuffle(others);
         }
         final var next = others.get(asked);
@@ -271,11 +286,21 @@ public class ChRbcGossip {
             // before the turn, so that no failure of it ends the gossip
             scheduled = scheduler.schedule(
             () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(interval, scheduler), log)),
-            calculateAdaptiveInterval(interval).toNanos() / others.size(), TimeUnit.NANOSECONDS);
+            round / others.size(), TimeUnit.NANOSECONDS);
             takeTurn(next);
         } catch (RejectedExecutionException e) {
             log.trace("Reject scheduling on: {}", member.getId());
         }
+    }
+
+    /** Something was lost, so gossip goes faster again. One that merely does not answer is not a reason */
+    private void lacking() {
+        lacking.set(true);
+    }
+
+    /** How long a round of gossip takes now */
+    public Duration round() {
+        return Duration.ofNanos(round);
     }
 
     /** @return false if the partner cannot be reached */
@@ -436,6 +461,11 @@ public class ChRbcGossip {
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
                 link.update(ContextUpdate.newBuilder().setUpdate(u).build());
+                if (u.getMissingsList()
+                     .stream()
+                     .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0)) {
+                    lacking(); // there, and so perhaps at others
+                }
             }
         } catch (StatusRuntimeException e) {
             log.debug("gossiping[{}] failed: {} with: {} with {} on: {}", id, e.getMessage(), member.getId(),

@@ -35,6 +35,7 @@ class Push {
     private static final Logger log        = LoggerFactory.getLogger(Push.class);
 
     private final    Digest                   id;
+    private final    Runnable                 lacking;
     private final    Digest                   member;
     private final    List<Outbox>             outboxes;
     private final    ScheduledExecutorService scheduler;
@@ -43,10 +44,12 @@ class Push {
     private final    Runnable                 sync;
 
     /**
-     * @param sync - returns when all this member has made so far outlasts it
+     * @param sync    - returns when all this member has made so far outlasts it
+     * @param lacking - told when another takes messages again after some were lost, so that it lacks what these had
      */
-    Push(Digest id, Digest member, Collection<Member> others, Sender sender, Runnable sync,
+    Push(Digest id, Digest member, Collection<Member> others, Sender sender, Runnable sync, Runnable lacking,
          ScheduledExecutorService scheduler) {
+        this.lacking = lacking;
         this.id = id;
         this.member = member;
         this.sender = sender;
@@ -77,6 +80,7 @@ class Push {
         private final ArrayDeque<Missing> waiting = new ArrayDeque<>(); // guarded by this
         private       int                 bytes; // of those waiting
         private       int                 calls;
+        private       boolean             lost; // some of it, since the last message that was taken
 
         private Outbox(Member to) {
             this.to = to;
@@ -88,6 +92,7 @@ class Push {
                 bytes += made.getSerializedSize();
                 while (bytes > MOST_BYTES) {
                     bytes -= waiting.poll().getSerializedSize();
+                    lost = true;
                 }
                 if (waiting.isEmpty() || calls >= MOST_CALLS) {
                     return; // one of those calls takes it when it returns
@@ -104,6 +109,8 @@ class Push {
                     sync.run();
                     if (!sender.send(to, next)) {
                         drop();
+                    } else if (hadLost()) {
+                        lacking.run();
                     }
                 }
                 ended = true;
@@ -140,6 +147,13 @@ class Push {
         private synchronized void drop() {
             waiting.clear();
             bytes = 0;
+            lost = true;
+        }
+
+        private synchronized boolean hadLost() {
+            final var had = lost;
+            lost = false;
+            return had;
         }
     }
 }

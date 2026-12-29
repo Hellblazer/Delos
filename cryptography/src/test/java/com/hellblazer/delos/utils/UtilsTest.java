@@ -18,6 +18,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class UtilsTest {
 
+    /** The system gives those from 32768 on to others, and then the server cannot start */
+    @Test
+    public void aPortIsNotOneOfThoseThatTheSystemGivesOut() {
+        for (int i = 0; i < 100; i++) {
+            var port = Utils.allocatePort();
+            assertTrue(port >= 10_000 && port < 32_768, "port: " + port);
+        }
+    }
+
     /** Those who ask for some ports, and only then listen on them, need a different one each time */
     @Test
     public void noPortIsGivenTwice() {

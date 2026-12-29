@@ -395,10 +395,11 @@ public class Producer {
 
     /**
      * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
-     * there is data or not, and until the next committee is there no transaction is taken.
+     * there is data or not, and until the next committee is there no transaction is taken. They do rest once committee after
+     * committee has had too few members, as what they write down in each epoch is kept until the next view.
      */
     private boolean isChangingViews() {
-        return !assembled.get() || (finalBlock.isEnding() && !finalBlock.hasPassed());
+        return (!assembled.get() && !assembly.isWaitingLong()) || (finalBlock.isEnding() && !finalBlock.hasPassed());
     }
 
     private Digest getViewId() {
