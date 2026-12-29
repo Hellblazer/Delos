@@ -215,7 +215,7 @@ public class Creator {
         var built = ready();
         while (built != null) {
             log.trace("Ready, creating unit on: {}", conf.logLabel());
-            createUnit(built.parents, built.level, getData(built.level));
+            createUnit(built.parents, built.level, getData(built.level, isBehind(built.level)));
             built = ready();
         }
     }
@@ -234,13 +234,7 @@ public class Creator {
         if (slowestPace == 0 || ds == null) {
             return false;
         }
-        var ahead = 0;
-        for (int i = 0; i < conf.nProc(); i++) {
-            final var other = candidates.get(i);
-            if (i != conf.pid() && other != null && other.level() > level) {
-                ahead++;
-            }
-        }
+        final var ahead = past(level);
         if (ahead > conf.toleranceLevel()) {
             return false;
         }
@@ -250,6 +244,27 @@ public class Creator {
             return early;
         }
         return since < slowestPace;
+    }
+
+    /**
+     * Whether the others are past the level of the unit to be made. One that was away makes up for a unit on each level
+     * it missed, and with another member gone nothing is decided until it has. More than may be faulty have to be ahead,
+     * as in {@link #mayRest}.
+     */
+    private boolean isBehind(int level) {
+        return past(level) > conf.toleranceLevel();
+    }
+
+    /** How many of the others have a unit above the level */
+    private int past(int level) {
+        var past = 0;
+        for (int i = 0; i < conf.nProc(); i++) {
+            final var other = candidates.get(i);
+            if (i != conf.pid() && other != null && other.level() > level) {
+                past++;
+            }
+        }
+        return past;
     }
 
     public void start() {
@@ -431,11 +446,11 @@ public class Creator {
      * used. For finishing units it's either null or, if available, an encoded threshold signature share of hash and id
      * of the last timing unit (obtained from preblockMaker on lastTiming channel)
      **/
-    private ByteString getData(int level) {
+    private ByteString getData(int level, boolean behind) {
         if (level < conf.lastLevel()) {
             if (ds != null) {
                 log.trace("Requesting timing unit: {} on: {}", level, conf.logLabel());
-                return ds.getData();
+                return behind ? ds.getDataAtOnce() : ds.getData();
             }
             log.trace("No datasource for timing unit: {} on: {}", level, conf.logLabel());
             return ByteString.EMPTY;
