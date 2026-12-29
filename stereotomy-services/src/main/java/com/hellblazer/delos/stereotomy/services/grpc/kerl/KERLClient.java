@@ -13,21 +13,27 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.KERLServiceGrpc;
 
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
 /**
  * @author hal.hildebrand
  */
 public class KERLClient extends CommonKERLClient implements KERLService {
 
     private final ManagedServerChannel channel;
+    private final Duration             timeout;
 
-    public KERLClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    /** @param timeout - how long a call waits for its answer */
+    public KERLClient(ManagedServerChannel channel, Duration timeout, StereotomyMetrics metrics) {
         super(channel.wrap(KERLServiceGrpc.newBlockingStub(channel)), metrics);
         this.channel = channel;
+        this.timeout = timeout;
     }
 
-    public static CreateClientCommunications<KERLService> getCreate(StereotomyMetrics metrics) {
+    public static CreateClientCommunications<KERLService> getCreate(Duration timeout, StereotomyMetrics metrics) {
         return (c) -> {
-            return new KERLClient(c, metrics);
+            return new KERLClient(c, timeout, metrics);
         };
 
     }
@@ -40,5 +46,10 @@ public class KERLClient extends CommonKERLClient implements KERLService {
     @Override
     public Member getMember() {
         return channel.getMember();
+    }
+
+    @Override
+    protected KERLServiceGrpc.KERLServiceBlockingStub client() {
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 }

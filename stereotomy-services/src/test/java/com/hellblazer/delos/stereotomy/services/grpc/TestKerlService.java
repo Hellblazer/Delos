@@ -193,7 +193,7 @@ public class TestKerlService {
 
         var clientComms = clientRouter.create(clientMember, context, protoService,
                                               protoService.getClass().getCanonicalName(), r -> new KERLServer(r, null),
-                                              KERLClient.getCreate(null), null);
+                                              KERLClient.getCreate(Duration.ofSeconds(10), null), null);
 
         var client = clientComms.connect(serverMember);
         return client;
