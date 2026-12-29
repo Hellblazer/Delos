@@ -158,7 +158,7 @@ public class CHOAM implements ConsensusEngine {
         this.viewStateLock = viewStateHolder.viewStateLock;
 
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
-        blockProcessor.setThreadFactory(threads.named("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId())));
+        blockProcessor.setThreadFactory(threads.platform("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId())));
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue, this::idleAsLongAsAStall);
