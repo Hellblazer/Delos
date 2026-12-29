@@ -103,10 +103,15 @@ public interface Processor {
 
     /**
      * @param update - an answer of a partner, which {@link #update(Update)} has taken already
-     * @return whether the partner is so far ahead that another exchange with it brings more at once
+     * @return whether the partner says it has output so much more that it will not all come with the next exchange
      */
     default boolean isAhead(Update update) {
         return false;
+    }
+
+    /** Another number each time this member has output more */
+    default long progress() {
+        return 0;
     }
 
     /**

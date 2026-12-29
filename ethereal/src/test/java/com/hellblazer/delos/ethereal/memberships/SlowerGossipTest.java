@@ -37,6 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -149,12 +150,12 @@ public class SlowerGossipTest {
         verify(processor).whenNews(any());
     }
 
-    /** One that is behind does not wait for its next turn while an exchange brings something */
+    /** One that is behind does not wait for its next turn while it gets on, also if an exchange came too soon */
     @Test
     public void goesOnWithOneThatIsAhead() {
         create(HAVES, false);
-        when(link.gossip(any())).thenReturn(VOTES, VOTES, VOTES, HAVES);
-        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.isAhead(any())).thenReturn(true, true, true, true, false);
+        when(processor.progress()).thenReturn(1L, 2L, 2L, 3L);
         gossip.start(Duration.ofSeconds(10));
         assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges() == 4), "exchanges: " + exchanges());
         assertEquals(1, asked.size());
@@ -170,12 +171,23 @@ public class SlowerGossipTest {
         assertTrue(exchanges() <= asked.size(), "exchanges: " + exchanges() + " turns: " + asked.size());
     }
 
-    /** A faulty partner cannot keep it for longer than this, whatever it sends */
+    /** A partner that only says it is ahead does not hold it for long, whatever it sends */
     @Test
-    public void goesOnForAShortWhileOnly() {
+    public void givesUpWithoutProgress() {
         create(HAVES, false);
         when(link.gossip(any())).thenReturn(VOTES);
         when(processor.isAhead(any())).thenReturn(true);
+        gossip.start(Duration.ofMillis(2));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 3), "turns: " + asked.size());
+    }
+
+    /** Nor does one that brings something each time: the others have their turn as well */
+    @Test
+    public void goesOnForAShortWhileOnly() {
+        create(HAVES, false);
+        var progress = new AtomicLong();
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> progress.incrementAndGet());
         gossip.start(Duration.ofMillis(2));
         assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 3), "turns: " + asked.size());
     }

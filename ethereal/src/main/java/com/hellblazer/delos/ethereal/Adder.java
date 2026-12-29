@@ -468,8 +468,8 @@ public class Adder {
     }
 
     /**
-     * Whether one that has output this much of each creator's chain is further than the units go which are taken here now. It
-     * then has more for this member as soon as these are output
+     * Whether one that has output this much of each creator's chain is further, for one of them at least, than the units go
+     * which are taken here now. It then has more for this member as soon as these are output
      */
     boolean isPassedBy(List<Integer> output) {
         final var own = readLocked(this::output);
@@ -479,6 +479,11 @@ public class Adder {
             }
         }
         return false;
+    }
+
+    /** How many units are output */
+    long outputs() {
+        return readLocked(this::output).stream().mapToLong(Integer::longValue).sum();
     }
 
     // Loops, as the units which a higher round admits may be output and so raise it again

@@ -63,6 +63,9 @@ public class ChRbcGossip {
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
     // how long a member that is behind goes on with one partner
     private static final long     CATCHING_UP = TimeUnit.MILLISECONDS.toNanos(200);
+    // how long it does so without having output more, and how long it waits then between two exchanges, in milliseconds
+    private static final long     NO_PROGRESS = TimeUnit.MILLISECONDS.toNanos(50);
+    private static final long     PAUSE       = 5;
     // the first round, each after it takes twice as long until that is the interval
     private static final Duration FIRST_ROUND = Duration.ofMillis(20);
 
@@ -363,26 +366,47 @@ public class ChRbcGossip {
     }
 
     /**
-     * Go on with a partner that is ahead for as long as each exchange brings something. One brings only the next few units of
-     * each creator, so at one exchange in a turn it would take a member that was away many rounds to get there, and the
-     * others may wait for it. One partner at a time is enough, as they would all send the same.
+     * Go on with a partner that is ahead, for as long as that has this member output more. One exchange brings only the next
+     * few units of each creator, so with one in a turn it would take many rounds to get there, and the others may wait for it.
+     * That is so for a member that was away, and then for the others: it makes a unit on each level it missed, faster than they
+     * take them.
+     * <p>
+     * What an exchange brought is output once enough of the others have voted on it. They may be fetching it as well, so the
+     * next exchange can come too soon, and a few are made before this gives up. One partner at a time is enough, as they would
+     * all send the same.
      */
     void catchUp(Update update, Gossiper link) {
-        if (!hasContent(update) || !processor.isAhead(update) || !catchingUp.compareAndSet(false, true)) {
+        if (!processor.isAhead(update) || !catchingUp.compareAndSet(false, true)) {
             return;
         }
         try {
             final var start = System.nanoTime();
+            var progress = processor.progress();
+            var since = start;
             var last = update;
-            while (started.get() && hasContent(last) && processor.isAhead(last)
-            && System.nanoTime() - start < CATCHING_UP) {
+            while (started.get() && processor.isAhead(last)) {
                 final var next = gossipRound(link);
                 if (next == null) {
                     return;
                 }
                 handle(Optional.of(next), link);
                 last = next;
+                final var now = System.nanoTime();
+                final var reached = processor.progress();
+                if (reached != progress) {
+                    progress = reached;
+                    since = now;
+                } else if (now - since > NO_PROGRESS) {
+                    return;
+                } else {
+                    sleeper.sleep(PAUSE);
+                }
+                if (now - start > CATCHING_UP) {
+                    return;
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             catchingUp.set(false);
         }

@@ -440,6 +440,11 @@ public class Ethereal {
             }
 
             @Override
+            public long progress() {
+                return open.progress();
+            }
+
+            @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
             }
@@ -609,6 +614,11 @@ public class Ethereal {
                     final var epoch = retreiveEpoch(missing.getEpoch());
                     return epoch != null && epoch.adder().isPassedBy(missing.getHaves().getOutputList());
                 });
+            }
+
+            @Override
+            public long progress() {
+                return epochs.values().stream().mapToLong(e -> e.adder().outputs()).sum();
             }
 
             @Override
