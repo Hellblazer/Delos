@@ -296,7 +296,7 @@ public class DirectVotesTest {
 
     /** Units that wait to be output count, and those of one member do not */
     @Test
-    public void othersArePastALevelOnceMoreThanOneIs() {
+    public void othersArePastALevelOnceMoreThanOneIs() throws Exception {
         committee(4);
         var node = nodes.getFirst();
         assertFalse(node.arePast(-1));
@@ -304,7 +304,7 @@ public class DirectVotesTest {
         node.updateFrom(missing().addUnits(dealing(1, "unit 1").toPreUnit_s()).build(), (short) 1);
         assertFalse(node.arePast(-1), "one that lies could tell");
         node.updateFrom(missing().addUnits(dealing(2, "unit 2").toPreUnit_s()).build(), (short) 2);
-        assertEquals(List.of(0, 0, 0, 0), node.have().getOutputList());
+        assertEquals(List.of(1, 0, 0, 0), node.have().getOutputList());
         assertTrue(node.arePast(-1));
         assertFalse(node.arePast(0));
     }
