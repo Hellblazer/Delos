@@ -12,6 +12,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Dag.DagImpl;
 import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.ethereal.proto.Missing;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -71,6 +73,64 @@ public class AdderNewsTest {
         assertEquals(List.of(), told);
     }
 
+    /** Otherwise most of it would come twice. Once it has had the time to arrive, gossip offers what may have been lost */
+    @Test
+    public void whatIsSentToAllIsNotOfferedMeanwhile() throws Exception {
+        var members = TestMembers.of(4);
+        var own = TestMembers.dealing(4, 0, 0, ByteString.EMPTY, members.get(0));
+        var other = TestMembers.dealing(4, 1, 0, ByteString.EMPTY, members.get(1));
+        var others = Missing.newBuilder().setEpoch(0).addUnits(other.toPreUnit_s()).build();
+
+        for (var isSent : new boolean[] { true, false }) {
+            var adder = adder(config(members, Duration.ofSeconds(10)), isSent);
+            adder.produce(own);
+            var offered = adder.updateFor(TestMembers.have(config(members, Duration.ZERO), 0));
+            assertEquals(isSent ? 0 : 1, offered.getUnitsCount());
+            assertEquals(isSent ? 0 : 1, offered.getPrevotesCount());
+
+            // from its creator, which sends it to all, and from another
+            assertTrue(adder.updateFrom(others, (short) (isSent ? 1 : 2)));
+            offered = adder.updateFor(TestMembers.have(config(members, Duration.ZERO), 0));
+            assertEquals(isSent ? 0 : 2, offered.getUnitsCount());
+            assertFalse(adder.updateFrom(others, (short) 1), "it was here already");
+        }
+
+        var soon = adder(config(members, Duration.ofMillis(200)), true);
+        soon.produce(own);
+        soon.updateFrom(others, (short) 1);
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> {
+            var offered = soon.updateFor(TestMembers.have(config(members, Duration.ZERO), 0));
+            return offered.getUnitsCount() == 2 && offered.getPrevotesCount() == 2;
+        }));
+    }
+
+    /** No quorum votes for the unit */
+    @Test
+    public void aUnitThatIsNotOutputIsOverdue() throws Exception {
+        var members = TestMembers.of(4);
+        var adder = adder(config(members, Duration.ofMillis(100)), true);
+        assertFalse(adder.isOverdue());
+        var before = System.nanoTime();
+        var other = TestMembers.dealing(4, 1, 0, ByteString.EMPTY, members.get(1));
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).addUnits(other.toPreUnit_s()).build(), (short) 1);
+        assertTrue(Utils.waitForCondition(10_000, 1, adder::isOverdue));
+        assertTrue(System.nanoTime() - before >= 200_000_000L);
+    }
+
+    private static Config config(List<SigningMember> members, Duration passOnAfter) {
+        return Config.newBuilder()
+                     .setnProc((short) 4)
+                     .setPid((short) 0)
+                     .setSigner(members.get(0))
+                     .setPassOnAfter(passOnAfter)
+                     .build();
+    }
+
+    private static Adder adder(Config config, boolean isSent) {
+        return new Adder(0, new DagImpl(config, 0), 1024 * 1024, config, new HashSet<>(), null,
+                         new BlacklistStore.InMemoryBlacklistStore(), null, _ -> true, ConsensusLog.NONE, _ -> isSent);
+    }
+
     private Adder adder(Config config, List<Missing> told) {
         var adder = new Adder[1];
         adder[0] = new Adder(0, new DagImpl(config, 0), 1024 * 1024, config, new HashSet<>(), null,
@@ -78,6 +138,7 @@ public class AdderNewsTest {
             // whoever is told can ask, on another thread, which would wait for ever if the lock was held
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> adder[0].have());
             told.add(made);
+            return true;
         });
         return adder[0];
     }

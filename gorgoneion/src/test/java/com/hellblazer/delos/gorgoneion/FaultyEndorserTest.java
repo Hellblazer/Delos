@@ -8,14 +8,19 @@
 package com.hellblazer.delos.gorgoneion;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.InputStream;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
@@ -65,6 +70,32 @@ public class FaultyEndorserTest {
         }
     }
 
+    /** The applicant refuses a nonce with anything else in it, and one member could keep it out that way */
+    @Test
+    public void whatAnEndorserAddsIsLeftOut() throws Exception {
+        try (var harness = new GorgoneionHarness(4, 10)) {
+            var others = new ArrayList<Gorgoneion>();
+            var added = new AtomicInteger();
+            try {
+                for (var member : harness.members.subList(1, 4)) {
+                    others.add(new Gorgoneion(_ -> true, (_, _) -> Any.getDefaultInstance(), harness.parameters,
+                                              addingTo(member, added), harness.context, harness.observer,
+                                              harness.router(member), null));
+                }
+                var client = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+                var nonce = harness.admissionsFor(client).apply(client.kerl(), TIMEOUT);
+                assertTrue(added.get() > 0, "setup: nothing was added");
+                assertTrue(nonce.getSignaturesCount() >= harness.context.quorum());
+                for (var signature : nonce.getSignaturesList()) {
+                    assertEquals(0, signature.getUnknownFields().asMap().size());
+                    assertEquals(0, signature.getSignature().getUnknownFields().asMap().size());
+                }
+            } finally {
+                others.forEach(Gorgoneion::close);
+            }
+        }
+    }
+
     @Test
     public void aMemberAloneEnrolsTheApplicant() throws Exception {
         try (var harness = new GorgoneionHarness(1, 8)) {
@@ -87,6 +118,24 @@ public class FaultyEndorserTest {
             assertEquals(Status.Code.UNAUTHENTICATED, refused.getStatus().getCode());
             verify(harness.observer, never()).publish(any(), anyList());
         }
+    }
+
+    /** The member, with a field that nobody knows in each of its signatures */
+    private static ControlledIdentifierMember addingTo(ControlledIdentifierMember member, AtomicInteger added) {
+        var unknown = UnknownFieldSet.newBuilder()
+                                     .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                                     .build();
+        return new ControlledIdentifierMember(member.getIdentifier()) {
+            @Override
+            public JohnHancock sign(InputStream message) {
+                var signature = Mockito.spy(super.sign(message));
+                Mockito.doAnswer(called -> {
+                    added.incrementAndGet();
+                    return ((Sig) called.callRealMethod()).toBuilder().setUnknownFields(unknown).build();
+                }).when(signature).toSig();
+                return signature;
+            }
+        };
     }
 
     /** The member, with the keys of another */

@@ -143,7 +143,7 @@ public class Producer {
             pending = new ConcurrentSkipListMap<>();
             log.debug("Using legacy unbounded queues (queue eviction disabled) on: {}", params.member().getId());
         }
-        final Builder ep = producerParams.ethereal().clone();
+        final Builder ep = producerParams.etherealWithDefaults();
 
         // Number of rounds we can provide data for
         final var blocks = ep.getEpochLength() - 2;
@@ -208,7 +208,7 @@ public class Producer {
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
-        this.isBehind = ethereal::isWaiting;
+        this.isBehind = ethereal::isBehind;
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler,
                                      etherealConfig);
@@ -394,10 +394,11 @@ public class Producer {
 
     /**
      * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
-     * there is data or not, and until the next committee is there no transaction is taken.
+     * there is data or not, and until the next committee is there no transaction is taken. They do rest once committee after
+     * committee has had too few members, as what they write down in each epoch is kept until the next view.
      */
     private boolean isChangingViews() {
-        return !assembled.get() || (finalBlock.isEnding() && !finalBlock.hasPassed());
+        return (!assembled.get() && !assembly.isWaitingLong()) || (finalBlock.isEnding() && !finalBlock.hasPassed());
     }
 
     private Digest getViewId() {

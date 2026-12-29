@@ -100,16 +100,20 @@ public class CHOAM implements ConsensusEngine {
     private final    CommitteeStateHolder                                 committeeState        = new CommitteeStateHolder();
     private final    ControlStateHolder                                    controlState          = new ControlStateHolder();
     private final    ViewStateHolder                                      viewStateHolder;
+    private static final Duration LOOK_FOR_COMMITTEE = Duration.ofMillis(100); // at most between one look and the next
     private static final int    RESUME_ATTEMPTS = 10; // while members of the committee are still to be heard of
 
     private final    ConsensusRecords                                      consensusRecords;
     // this member's part in forming the genesis, or null
     private volatile GenesisExchange                                       exchange;
     private final    AtomicInteger                                         resumeAttempts = new AtomicInteger();
+    private final    Object                                                seating = new Object(); // held while a restarted member takes up its committee
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
     // the last block found to be certified that waits for others below it. Used by the thread that consumes blocks
     private volatile Digest                                                certifiedWaiting;
+    // blocks after the head that are in the store already. Used by the thread that consumes blocks
+    private volatile StoredAhead                                           storedAhead = StoredAhead.NONE;
     private final    Combine.Transitions                                   transitions;
     private final    TransSubmission                                       txnSubmission         = new TransSubmission(this);
     private final    Threads                                               threads = new Threads();
@@ -156,7 +160,7 @@ public class CHOAM implements ConsensusEngine {
         this.viewStateLock = viewStateHolder.viewStateLock;
 
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
-        blockProcessor.setThreadFactory(threads.named("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId())));
+        blockProcessor.setThreadFactory(threads.platform("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId())));
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue, this::idleAsLongAsAStall);
@@ -672,15 +676,20 @@ public class CHOAM implements ConsensusEngine {
         var diadem = viewChange.diadem();
         log.trace("Setting BEG Context to: {} on: {}", context, params.member().getId());
         ((DelegatedContext<Member>) combine.getContext()).setContext(context);
-        var c = committeeState.getCommittee();
-        if (c != null) {
-            c.nextView(viewChange.diadem(), context);
-        } else {
-            log.info("Acquiring new view of: {}, diadem: {} size: {} on: {}", context.getId(), diadem, context.size(),
-                     params.member().getId());
-            params.context().setContext(context);
-            viewStateHolder.setPendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+        final Committee c;
+        // As soon as the members are known here, a restarted member may take up its committee, on another thread. That must
+        // not come between these steps: the committee would not be told of the view
+        synchronized (seating) {
+            c = committeeState.getCommittee();
+            if (c == null) {
+                log.info("Acquiring new view of: {}, diadem: {} size: {} on: {}", context.getId(), diadem, context.size(),
+                         params.member().getId());
+                params.context().setContext(context);
+                viewStateHolder.setPendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+                return;
+            }
         }
+        c.nextView(viewChange.diadem(), context);
     }
 
     /**
@@ -719,6 +728,9 @@ public class CHOAM implements ConsensusEngine {
         transitions.start();
         if (exchange != null) {
             exchange.start();
+        }
+        if (storedChain.exists()) {
+            Threads.start(scheduler, Utils.wrapped(this::resumeOnceCommitteeIsKnown, log));
         }
     }
 
@@ -817,7 +829,10 @@ public class CHOAM implements ConsensusEngine {
      */
     private boolean extend(HashedCertifiedBlock next) {
         try {
-            store.put(next);
+            // a join that is given up removes what is stored after the head
+            if (!storedAhead.blocks.contains(next) || !next.hash.equals(store.hash(next.height()))) {
+                storeWithThoseFound(next);
+            }
         } catch (RuntimeException | Error e) {
             log.error("Cannot store block: {} hash: {} height: {} on: {}", next.block.getBodyCase(), next.hash,
                       next.height(), params.member().getId(), e);
@@ -826,6 +841,40 @@ public class CHOAM implements ConsensusEngine {
         }
         blockChainState.setHead(next);
         return true;
+    }
+
+    /**
+     * Store the block, and with it those that have been found after it, up to the next checkpoint or view. Each commit
+     * waits for the disk, so one for each block is most of the time that a member takes to catch up. Only blocks that the
+     * present committee certifies are stored: a member that stops here executes them from its store when it starts again.
+     */
+    private void storeWithThoseFound(HashedCertifiedBlock next) {
+        var by = committeeState.getCommittee();
+        var view = next.block.getHeader().getLastReconfig();
+        var blocks = new ArrayList<HashedCertifiedBlock>();
+        blocks.add(next);
+        if (by != null && isOfView(next, view)) {
+            for (var block : missedBlocks.after(next)) {
+                if (!isOfView(block, view) || !by.validate(block)) {
+                    break;
+                }
+                blocks.add(block);
+            }
+        }
+        if (blocks.size() == 1) {
+            store.put(next);
+            return;
+        }
+        store.putAll(blocks);
+        store.sync(); // what is written last can be lost, and the state must not be ahead of the blocks
+        storedAhead = new StoredAhead(by, only(blocks));
+        log.debug("Stored: {} blocks from: {} on: {}", blocks.size(), next.height(), params.member().getId());
+    }
+
+    /** Whether the block is of this view, and neither ends it nor is a checkpoint */
+    private static boolean isOfView(HashedCertifiedBlock block, long view) {
+        return block.block.getHeader().getLastReconfig() == view && (block.block.hasExecutions()
+        || block.block.hasAssemble());
     }
 
     private void cancelBootstrap() {
@@ -921,7 +970,7 @@ public class CHOAM implements ConsensusEngine {
                     transitions.fail();
                     return null;
                 }
-                if (c.validate(next)) {
+                if (storedAhead.isCertifiedBy(c, next) || c.validate(next)) {
                     // Update blockchain state under lock
                     if (!extend(next)) {
                         return null;
@@ -983,7 +1032,19 @@ public class CHOAM implements ConsensusEngine {
     private HashedCertifiedBlock nextStored() {
         var height = currentHeight();
         var next = store.getCertifiedBlock(height == null ? ULong.valueOf(0) : height.add(1));
-        return next == null ? null : new HashedCertifiedBlock(params.digestAlgorithm(), next);
+        if (next == null) {
+            return null;
+        }
+        var block = new HashedCertifiedBlock(params.digestAlgorithm(), next);
+        storedAhead = new StoredAhead(null, only(List.of(block))); // it has yet to be validated
+        return block;
+    }
+
+    /** These blocks, and not copies of them, which can have other certifications */
+    private static Set<HashedCertifiedBlock> only(List<HashedCertifiedBlock> blocks) {
+        Set<HashedCertifiedBlock> only = Collections.newSetFromMap(new IdentityHashMap<>());
+        only.addAll(blocks);
+        return only;
     }
 
     /**
@@ -1226,6 +1287,68 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
+    /** Whether this member has restored its chain and knows all members of the committee of the view that ends in */
+    public boolean isCommitteeKnown() {
+        var view = blockChainState.getView();
+        if (view.height() == null) {
+            return false;
+        }
+        var seats = seatsOf(view);
+        return known(seats) == seats.size();
+    }
+
+    /**
+     * A member that has restored its chain waits for nothing but the members of its committee. This looks for them until all
+     * are known. It doesn't count the rounds of gossip, as one round takes seconds while members don't answer. If some
+     * stay away, the member goes on without them after a number of rounds, see {@link #resume()}
+     */
+    private void resumeOnceCommitteeIsKnown() {
+        if (!controlState.isStarted() || committeeState.getCommittee() != null) {
+            return;
+        }
+        if (isCommitteeKnown() && resumeUnlessSeated()) {
+            return;
+        }
+        var pause = params.gossipDuration().compareTo(LOOK_FOR_COMMITTEE) < 0 ? params.gossipDuration() : LOOK_FOR_COMMITTEE;
+        try {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(this::resumeOnceCommitteeIsKnown, log)),
+                               pause.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped on: {}", params.member().getId());
+        }
+    }
+
+    /**
+     * {@link #resume() Resume}, unless that is done. Both the thread of the gossip and one that looks for the committee come
+     * here.
+     *
+     * @return false if this member has to go on waiting
+     */
+    public boolean resumeUnlessSeated() {
+        synchronized (seating) {
+            if (!controlState.isStarted() || committeeState.getCommittee() != null) {
+                return true;
+            }
+            var resumed = resume();
+            final var c = committeeState.getCommittee();
+            if (c != null && !controlState.isStarted()) {
+                c.complete(); // stop() may have come before there was one. It can't wait for this, as this may wait for it
+            }
+            return resumed;
+        }
+    }
+
+    private static List<Join> seatsOf(HashedCertifiedBlock view) {
+        return (view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                        : view.block.getReconfigure()).getJoinsList();
+    }
+
+    private long known(List<Join> seats) {
+        return seats.stream()
+                    .filter(j -> context().getMember(Digest.from(j.getMember().getVm().getId())) != null)
+                    .count();
+    }
+
     /**
      * Go on with the chain restored from the block store, in the view it ends in: as a member of its committee if this
      * member has the seat still, else as a client.
@@ -1237,11 +1360,8 @@ public class CHOAM implements ConsensusEngine {
         if (view.height() == null) {
             return false;
         }
-        var joins = (view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
-                                             : view.block.getReconfigure()).getJoinsList();
-        var present = joins.stream()
-                           .filter(j -> context().getMember(Digest.from(j.getMember().getVm().getId())) != null)
-                           .count();
+        var joins = seatsOf(view);
+        var present = known(joins);
         // A seat whose member is not known by now stays empty for all of the view
         if (present < joins.size() && (present < Committee.quorumOf(joins.size())
                                        || resumeAttempts.incrementAndGet() < RESUME_ATTEMPTS)) {
@@ -1853,5 +1973,14 @@ public class CHOAM implements ConsensusEngine {
 
     /** What a member has answered, or null, and when it was asked */
     private record Asked(Initial answer, long at) {
+    }
+
+    /** Blocks stored before they are applied, and the committee that certifies them, or null if they are to be validated */
+    record StoredAhead(Committee by, Set<HashedCertifiedBlock> blocks) {
+        static final StoredAhead NONE = new StoredAhead(null, Set.of());
+
+        private boolean isCertifiedBy(Committee committee, HashedCertifiedBlock block) {
+            return by == committee && blocks.contains(block);
+        }
     }
 }

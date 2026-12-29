@@ -15,7 +15,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The virtual threads that a component has started and that have not ended, so that one can wait for them after it has
+ * The threads that a component has started and that have not ended, so that one can wait for them after it has
  * stopped. The {@link #scheduler()} is among them. Whoever is given that scheduler starts its threads with
  * {@link #start(ScheduledExecutorService, Runnable)}, and they count as well.
  *
@@ -70,6 +70,14 @@ public final class Threads implements ThreadFactory, Executor {
     /** @return the factory of threads with this name, which count too */
     public ThreadFactory named(String name) {
         return action -> newThread(Thread.ofVirtual().name(name), action);
+    }
+
+    /**
+     * @return the factory of platform threads with this name, which count too. For work that has to go on when there are more
+     * virtual threads to run than processors: which of those is next is not fair, and one can wait for seconds
+     */
+    public ThreadFactory platform(String name) {
+        return action -> newThread(Thread.ofPlatform().daemon().name(name), action);
     }
 
     @Override

@@ -627,8 +627,14 @@ public class Gorgoneion implements Closeable {
                 log.info("Request signing nonce for: {} contacting: {} on: {}", identifier, link.getMember().getId(),
                          member.getId());
                 var endorsement = link.endorse(nonce, parameters.registrationTimeout());
-                return endorsedBy(link.getMember(), endorsement, signed) && endorsers.add(link.getMember().getId())
-                       ? endorsement : null;
+                if (!endorsedBy(link.getMember(), endorsement, signed) || !endorsers.add(link.getMember().getId())) {
+                    return null;
+                }
+                // Only what was checked: the applicant refuses a nonce with anything else in it
+                return MemberSignature.newBuilder()
+                                      .setId(link.getMember().getId().toDigeste())
+                                      .setSignature(JohnHancock.from(endorsement.getSignature()).toSig())
+                                      .build();
             },
             Objects::nonNull,
             majority,

@@ -128,9 +128,7 @@ public class BootstrapResultTest {
 
         // Create mock Admissions that succeeds on apply() but fails on register()
         var mockAdmissions = mock(Admissions.class);
-        var mockNonce = SignedNonce.newBuilder()
-                                    .setNonce(com.hellblazer.delos.gorgoneion.proto.Nonce.newBuilder().build())
-                                    .build();
+        var mockNonce = GorgoneionClientTest.nonceFor(client);
         when(mockAdmissions.apply(any(), any())).thenReturn(mockNonce);
         when(mockAdmissions.register(any(), any())).thenThrow(new RuntimeException("Registration timeout"));
 
@@ -195,9 +193,7 @@ public class BootstrapResultTest {
 
         // Create mock Admissions that succeeds on apply(), fails once on register(), then succeeds
         var mockAdmissions = mock(Admissions.class);
-        var mockNonce = SignedNonce.newBuilder()
-                                    .setNonce(com.hellblazer.delos.gorgoneion.proto.Nonce.newBuilder().build())
-                                    .build();
+        var mockNonce = GorgoneionClientTest.nonceFor(client);
         var mockEstablishment = Establishment.newBuilder()
                                              .setValidations(Validations.newBuilder().build())
                                              .build();

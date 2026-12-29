@@ -359,13 +359,20 @@ public class View {
      *
      * @param onJoin completed when the member has joined, or exceptionally if the View stops before that. The View stops
      *               itself when it cannot join.
-     * @throws IllegalStateException if the View has been stopped
+     * @throws IllegalStateException    if the View has been stopped
+     * @throws IllegalArgumentException if there are no seeds, so that this member is the first, and it has fewer places
+     *                                  ({@link Parameters#maxPending()}) than it waits for members
      */
     public void start(CompletableFuture<Void> onJoin, Duration d, List<Seed> seedpods) {
         Objects.requireNonNull(onJoin, "Join completion must not be null");
         synchronized (announcements) {
             if (stopped) {
                 throw new IllegalStateException("A stopped View cannot be started again: " + node.getId());
+            }
+            final var others = context.ringsOf(1) - 1; // in its first view, see ViewManagement.maybeViewChange
+            if (seedpods.isEmpty() && params.maxPending() < others && !started.get()) {
+                throw new IllegalArgumentException(
+                "The first member waits for %s others, and maxPending is %s".formatted(others, params.maxPending()));
             }
             if (!started.compareAndSet(false, true)) {
                 return;
@@ -393,7 +400,8 @@ public class View {
      * Start the View. This does nothing if the View is already started.
      *
      * @param onJoin run when the member has joined, and not at all if the View stops before that
-     * @throws IllegalStateException if the View has been stopped
+     * @throws IllegalStateException    if the View has been stopped
+     * @throws IllegalArgumentException as {@link #start(CompletableFuture, Duration, List)}
      */
     public void start(Runnable onJoin, Duration d, List<Seed> seedpods) {
         final var futureSailor = new CompletableFuture<Void>();
@@ -966,13 +974,13 @@ public class View {
 
     /**
      * Called as long as the view does not change. If there is something to change, and no vote on it has come, the
-     * observers may all be gone
+     * observers may all be gone. If there is nothing, as a member that some have voted out is back, nobody owes a vote
      */
     void awaitVoters(boolean change) {
         viewChange(() -> {
             if (change) {
                 lookForVoters();
-            } else if (votes.isEmpty()) {
+            } else {
                 awaitNobody();
             }
         });
@@ -1189,7 +1197,11 @@ public class View {
         // Capture InstallResult from inside lock for post-lock completion
         var installResult = new AtomicReference<ViewManagement.InstallResult>();
         viewChange(() -> recovering(() -> {
-            removeTimer(View.FINALIZE_VIEW_CHANGE);
+            // The votes may have counted before it was time. Left to itself it would look for votes on the next view
+            final var counting = timers.remove(FINALIZE_VIEW_CHANGE);
+            if (counting != null) {
+                counting.cancel();
+            }
             var won = votes.won();
             while (won == null && confirm()) {
                 won = votes.won();
@@ -1227,7 +1239,7 @@ public class View {
                 } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
                     hasten(1); // the others are ahead
                 }
-                lookForVoters();
+                awaitVoters(viewManagement.awaitsChange());
                 scheduleFinalizeViewChange(1);
                 return;
             }
@@ -1236,7 +1248,7 @@ public class View {
                          attempt, votes.observersAt(ViewVotes.levelOf(attempt, false)),
                          votes.observersAt(ViewVotes.levelOf(attempt, true)), viewMajority(), currentView(),
                          node.getId());
-                lookForVoters();
+                awaitVoters(viewManagement.awaitsChange());
                 scheduleFinalizeViewChange(1);
                 return;
             }

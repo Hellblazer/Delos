@@ -22,9 +22,11 @@ The key of the view is the first entry of that log, and is written and synced be
 
 ### Starting again
 
-On start a member verifies the chain in its block store and restores the head. It then waits until the members of its committee are known in the membership, or after a number of attempts until a quorum of them is, and takes up its seat.
+On start a member verifies the chain in its block store and restores the head. It takes up its seat as soon as all members of its committee are known in the membership, however long the rounds of gossip take. If some of them stay away, it goes on with a quorum of them after ten periods of `synchronizationCycles` rounds.
 
-The log is replayed epoch by epoch, and the member stays silent towards its peers until the replay is done. The replay yields the same preblocks in the same order, so block production and the assembly of the next committee go through the view again and reach the same point. After the replay the member sends its signatures of the blocks that are not certified yet to the others with a seat.
+To restore the head, the member executes the blocks since the last checkpoint again. An application whose state outlives the process avoids that by implementing `TransactionExecutor.lastExecuted()`, which tells how far that state goes. Only the blocks after that are executed. The SQL state does so.
+
+The log is replayed epoch by epoch, and the member stays silent towards its peers until the replay is done. The replay yields the same preblocks in the same order, so block production and the assembly of the next committee go through the view again and reach the same point. After the replay the member takes no transactions until it has heard from another member and is in the epoch that the others name (`Ethereal.isBehind`). Until then its units are of epochs that the others may have ended, and whoever gave it a transaction would wait for nothing. It sends its signatures of the blocks that are not certified yet to the others with a seat.
 
 Besides consensus itself the log holds notes (`ConsensusNotes`): the height and hash of each block the member signed, the checkpoint it made at the start of the view, and the keys of the members it knew. After a restart it signs no other block for a height it has signed. If the replay gives another block for such a height, it signs no more blocks in that view, and still votes. The keys are needed to verify transactions of a member that does not come back.
 
@@ -64,6 +66,7 @@ Beside the block store there is a directory named after it with the suffix `.con
 - Move, keep or delete the block store and its `.consensus` directory together.
 - Never restore one of them alone from a backup. An older log does not know the member's later votes.
 - A node with a block store in memory has no log and cannot be restarted into its chain.
+- H2 moves blocks within the file in the background to close its gaps, and nothing can be stored meanwhile. Each move waits for the disk several times, so `ShortMoves` limits one round to 128 KB. With the limit of H2, 38 MB, a member could apply no block for half a minute. The file is somewhat larger than without the limit.
 - Rebuilding the SQL state executes the stored blocks again. Side effects of event handlers happen again too.
 - When single nodes are replaced in a running cluster, do it one at a time and wait until each is seated.
 
