@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Figures of a run of LabNode: figures.py <directory with one directory of records for each member> [-v]"""
+import csv
+import pathlib
+import sys
+
+
+def rows(path):
+    with open(path) as f:
+        return list(csv.DictReader(f))
+
+
+def at(values, share):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(share * len(values)))] if values else float('nan')
+
+
+nodes = sorted(p for p in pathlib.Path(sys.argv[1]).iterdir() if (p / 'samples.csv').exists())
+hashes, everything, wrong = {}, [], False
+print('phase write: ms of a write, longest ms without a block, share of the machine; cores and KB/s for each phase')
+for node in nodes:
+    samples = rows(node / 'samples.csv')
+    phases = {}
+    for s in samples:
+        phases.setdefault(s['phase'], []).append(s)
+    begin, end = (int(phases['write'][i]['at']) for i in (0, -1))
+    writes = [w for w in rows(node / 'writes.csv') if begin <= int(w['submitted']) < end]
+    good = [int(w['ms']) for w in writes if w['ok'] == 'true']
+    everything += good
+    blocks = rows(node / 'blocks.csv')
+    for b in blocks:
+        if hashes.setdefault(b['height'], b['hash']) != b['hash']:
+            wrong = True
+    times = [begin] + [int(b['at']) for b in blocks if begin <= int(b['at']) < end] + [end]
+    gap = max(b - a for a, b in zip(times, times[1:]))
+    line = f"{node.name}: writes {len(good)} failed {len(writes) - len(good)} p50 {at(good, .5)} p95 {at(good, .95)} " \
+           f"p99 {at(good, .99)} max {max(good, default=0)} | gap {gap}"
+    for name, of in phases.items():
+        if name == 'warmup' or len(of) < 2:
+            continue
+        a, b = of[0], of[-1]
+        d = {k: int(b[k]) - int(a[k]) for k in ('at', 'process_cpu_ms', 'machine_busy', 'machine_steal', 'machine_total',
+                                                'tx_bytes', 'lo_bytes')}
+        line += f" | {name}: cores {d['process_cpu_ms'] / d['at']:.2f} machine {d['machine_busy'] / d['machine_total']:.0%} " \
+                f"steal {d['machine_steal'] / d['machine_total']:.1%} out {d['tx_bytes'] / d['at']:.0f} lo {d['lo_bytes'] / d['at']:.0f}"
+    last = samples[-1]
+    line += f" | view changes {last['view_changes']} members {min(int(s['view_members']) for s in samples)} to " \
+            f"{max(int(s['view_members']) for s in samples)} committee {','.join(sorted({s['committee'] for s in samples}))} " \
+            f"rss {int(last['rss_kb']) // 1024} MB height {last['height']}"
+    print(line)
+    # Of the write phase: when this node had no seat in the committee, and when it had no block for more than a second
+    seatless, since = [], None
+    for s in phases['write']:
+        if s['seat'] == 'false' and since is None:
+            since = int(s['at'])
+        elif s['seat'] == 'true' and since is not None:
+            seatless.append((since, int(s['at'])))
+            since = None
+    if since is not None:
+        seatless.append((since, end))
+    waits = [(a, b) for a, b in zip(times, times[1:]) if b - a > 1000]
+    for title, of in (('no seat', seatless), ('no block', waits)):
+        if '-v' in sys.argv and of:
+            print(f"    {title}, s after the start of the phase:",
+                  ', '.join(f"{(a - begin) / 1000:.1f} to {(b - begin) / 1000:.1f}" for a, b in of))
+print(f"all: writes {len(everything)} p50 {at(everything, .5)} p95 {at(everything, .95)} p99 {at(everything, .99)} "
+      f"max {max(everything, default=0)}")
+print('CHAINS DIFFER' if wrong else f'the chains agree at all {len(hashes)} heights')

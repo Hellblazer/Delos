@@ -247,20 +247,9 @@ public class DelosNode {
         return new Founding(founders, settings, DigestAlgorithm.DEFAULT.getOrigin());
     }
 
-    /**
-     * Initialize CHOAM consensus layer.
-     */
-    private void initializeCHOAM() throws NoSuchAlgorithmException {
-        // Create separate DynamicContext for CHOAM
-        // This context tracks consensus committee membership
-        choamContext = DynamicContext.<Member>newBuilder()
-            .setBias(config.bias())
-            .setpByz(config.pByz())
-            .setCardinality(config.cardinality())
-            .build();
-
-        // Configure CHOAM parameters
-        var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
+    /** The settings of CHOAM, the same on all nodes */
+    protected com.hellblazer.delos.choam.Parameters.Builder choamParameters() {
+        return com.hellblazer.delos.choam.Parameters.newBuilder()
             .setGossipDuration(config.gossipDuration())
             .setBootstrap(com.hellblazer.delos.choam.Parameters.BootstrapParameters.newBuilder()
                 .setGossipDuration(config.gossipDuration())
@@ -277,25 +266,42 @@ public class DelosNode {
             .setCheckpointBlockDelta(100)
             // Nodes of the demonstration keep nothing. A founder that restarts while the group forms could sign twice
             .setFoundWithoutStore(true);
+    }
+
+    /** What a node does with the transactions. This one acknowledges them */
+    protected TransactionExecutor processor() {
+        return (_, _, _, f) -> {
+            if (f != null) {
+                f.completeAsync(Object::new, executor);
+            }
+        };
+    }
+
+    /**
+     * Initialize CHOAM consensus layer.
+     */
+    private void initializeCHOAM() throws NoSuchAlgorithmException {
+        // Create separate DynamicContext for CHOAM
+        // This context tracks consensus committee membership
+        choamContext = DynamicContext.<Member>newBuilder()
+            .setBias(config.bias())
+            .setpByz(config.pByz())
+            .setCardinality(config.cardinality())
+            .build();
+
+        var choamParams = choamParameters();
         // Each node works this out, as all run one build and configuration. A group that is to last is given one founding
         choamParams.setFounding(foundingOf(config.founders(), choamParams.settings(_ -> List.of())));
 
         // Set the signer for Ethereal consensus
         choamParams.getProducer().ethereal().setSigner((SigningMember) member);
 
-        // Simple transaction executor - just acknowledges transactions
-        final TransactionExecutor processor = (index, hash, t, f) -> {
-            if (f != null) {
-                f.completeAsync(Object::new, executor);
-            }
-        };
-
         // Build CHOAM with runtime parameters
         choam = new CHOAM(choamParams.build(
             com.hellblazer.delos.choam.Parameters.RuntimeParameters.newBuilder()
                 .setMember((SigningMember) member)
                 .setCommunications(communications)
-                .setProcessor(processor)
+                .setProcessor(processor())
                 // the processor keeps no state, so a checkpoint has none to restore
                 .setRestorer(com.hellblazer.delos.choam.Parameters.RuntimeParameters.NOOP_RESTORER)
                 .setContext(choamContext)
