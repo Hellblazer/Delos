@@ -24,7 +24,7 @@ A member's own votes are signed, logged and synced as before. The signatures of 
 
 ## Consequences
 
-Two members without a connection between them get the votes of each other through the others, and later by the wait of rule 3.
+Two members without a connection between them get the votes of each other through the others, and later by the wait of rule 3. One between them passes on those that it has. A vote that did not reach it before it output the unit it no longer asks for, see ADR-0014.
 
 Faulty members can make one honest member output a unit with votes that no other member can be shown. The others get there with the votes of the honest members, which each of them can show: an honest member commits a unit once more than f have.
 

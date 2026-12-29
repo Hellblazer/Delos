@@ -278,7 +278,8 @@ public class CreatorAfterShareTest {
             public boolean verify(Unit unit) {
                 return true;
             }
-        }, members.toArray(Verifier[]::new), epoch -> epoch == 0 || may.get(), () -> -1, _ -> true, System::nanoTime);
+        }, members.toArray(Verifier[]::new), epoch -> epoch == 0 || may.get(), () -> -1, _ -> true,
+                                  (_, _) -> false, System::nanoTime);
         creator.start();
         assertFalse(creator.isWaiting());
 

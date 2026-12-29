@@ -209,7 +209,7 @@ public class Ethereal {
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
-                              this::mayEnter, order::reachable, carrying::containsValue, System::nanoTime);
+                              this::mayEnter, order::reachable, carrying::containsValue, this::arePast, System::nanoTime);
         if (config.slowestPaceMs() > 0 && ds != null) {
             ds.whenFilled(wake::release);
         }
@@ -994,6 +994,11 @@ public class Ethereal {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
         }
+    }
+
+    private boolean arePast(int epoch, int level) {
+        final var in = epochs.get(epoch);
+        return in != null && in.adder().arePast(level);
     }
 
     /** Have the creator look at the units of the epoch which have been output */
