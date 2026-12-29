@@ -1361,6 +1361,17 @@ public class ViewManagement {
     }
 
     /**
+     * The votes can come before the join they are for. Those that have installed the view do not gossip with this member
+     * any more, so it may never hear of the join, and goes by the votes
+     *
+     * @return whether this member knows of something that the next view would change, or that a majority has voted for one
+     */
+    boolean awaitsChange() {
+        return context.offlineCount() > 0 || !joins.isEmpty() || nextBallot.get() != null || listsAnew()
+        || view.hasMajorityObservations(false);
+    }
+
+    /**
      * start a view change if there are any offline members or joining members
      */
     void maybeViewChange() {
@@ -1393,10 +1404,7 @@ public class ViewManagement {
                 return;
             }
         }
-        // The votes can come before the join they are for. Those that have installed the view do not gossip with this member
-        // any more, so it may never hear of the join, and goes by the votes
-        var change = context.offlineCount() > 0 || !joins.isEmpty() || nextBallot.get() != null || listsAnew()
-        || view.hasMajorityObservations(false);
+        var change = awaitsChange();
         if (!change) {
             waiting.set(null);
         }

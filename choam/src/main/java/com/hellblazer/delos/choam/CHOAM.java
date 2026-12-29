@@ -100,12 +100,14 @@ public class CHOAM implements ConsensusEngine {
     private final    CommitteeStateHolder                                 committeeState        = new CommitteeStateHolder();
     private final    ControlStateHolder                                    controlState          = new ControlStateHolder();
     private final    ViewStateHolder                                      viewStateHolder;
+    private static final Duration LOOK_FOR_COMMITTEE = Duration.ofMillis(100); // at most between one look and the next
     private static final int    RESUME_ATTEMPTS = 10; // while members of the committee are still to be heard of
 
     private final    ConsensusRecords                                      consensusRecords;
     // this member's part in forming the genesis, or null
     private volatile GenesisExchange                                       exchange;
     private final    AtomicInteger                                         resumeAttempts = new AtomicInteger();
+    private final    Object                                                seating = new Object(); // held while a restarted member takes up its committee
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
     // the last block found to be certified that waits for others below it. Used by the thread that consumes blocks
@@ -672,15 +674,20 @@ public class CHOAM implements ConsensusEngine {
         var diadem = viewChange.diadem();
         log.trace("Setting BEG Context to: {} on: {}", context, params.member().getId());
         ((DelegatedContext<Member>) combine.getContext()).setContext(context);
-        var c = committeeState.getCommittee();
-        if (c != null) {
-            c.nextView(viewChange.diadem(), context);
-        } else {
-            log.info("Acquiring new view of: {}, diadem: {} size: {} on: {}", context.getId(), diadem, context.size(),
-                     params.member().getId());
-            params.context().setContext(context);
-            viewStateHolder.setPendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+        final Committee c;
+        // As soon as the members are known here, a restarted member may take up its committee, on another thread. That must
+        // not come between these steps: the committee would not be told of the view
+        synchronized (seating) {
+            c = committeeState.getCommittee();
+            if (c == null) {
+                log.info("Acquiring new view of: {}, diadem: {} size: {} on: {}", context.getId(), diadem, context.size(),
+                         params.member().getId());
+                params.context().setContext(context);
+                viewStateHolder.setPendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+                return;
+            }
         }
+        c.nextView(viewChange.diadem(), context);
     }
 
     /**
@@ -719,6 +726,9 @@ public class CHOAM implements ConsensusEngine {
         transitions.start();
         if (exchange != null) {
             exchange.start();
+        }
+        if (storedChain.exists()) {
+            Threads.start(scheduler, Utils.wrapped(this::resumeOnceCommitteeIsKnown, log));
         }
     }
 
@@ -1225,6 +1235,68 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
+    /** Whether this member has restored its chain and knows all members of the committee of the view that ends in */
+    public boolean isCommitteeKnown() {
+        var view = blockChainState.getView();
+        if (view.height() == null) {
+            return false;
+        }
+        var seats = seatsOf(view);
+        return known(seats) == seats.size();
+    }
+
+    /**
+     * A member that has restored its chain waits for nothing but the members of its committee. This looks for them until all
+     * are known. It doesn't count the rounds of gossip, as one round takes seconds while members don't answer. If some
+     * stay away, the member goes on without them after a number of rounds, see {@link #resume()}
+     */
+    private void resumeOnceCommitteeIsKnown() {
+        if (!controlState.isStarted() || committeeState.getCommittee() != null) {
+            return;
+        }
+        if (isCommitteeKnown() && resumeUnlessSeated()) {
+            return;
+        }
+        var pause = params.gossipDuration().compareTo(LOOK_FOR_COMMITTEE) < 0 ? params.gossipDuration() : LOOK_FOR_COMMITTEE;
+        try {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(this::resumeOnceCommitteeIsKnown, log)),
+                               pause.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped on: {}", params.member().getId());
+        }
+    }
+
+    /**
+     * {@link #resume() Resume}, unless that is done. Both the thread of the gossip and one that looks for the committee come
+     * here.
+     *
+     * @return false if this member has to go on waiting
+     */
+    public boolean resumeUnlessSeated() {
+        synchronized (seating) {
+            if (!controlState.isStarted() || committeeState.getCommittee() != null) {
+                return true;
+            }
+            var resumed = resume();
+            final var c = committeeState.getCommittee();
+            if (c != null && !controlState.isStarted()) {
+                c.complete(); // stop() may have come before there was one. It can't wait for this, as this may wait for it
+            }
+            return resumed;
+        }
+    }
+
+    private static List<Join> seatsOf(HashedCertifiedBlock view) {
+        return (view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                        : view.block.getReconfigure()).getJoinsList();
+    }
+
+    private long known(List<Join> seats) {
+        return seats.stream()
+                    .filter(j -> context().getMember(Digest.from(j.getMember().getVm().getId())) != null)
+                    .count();
+    }
+
     /**
      * Go on with the chain restored from the block store, in the view it ends in: as a member of its committee if this
      * member has the seat still, else as a client.
@@ -1236,11 +1308,8 @@ public class CHOAM implements ConsensusEngine {
         if (view.height() == null) {
             return false;
         }
-        var joins = (view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
-                                             : view.block.getReconfigure()).getJoinsList();
-        var present = joins.stream()
-                           .filter(j -> context().getMember(Digest.from(j.getMember().getVm().getId())) != null)
-                           .count();
+        var joins = seatsOf(view);
+        var present = known(joins);
         // A seat whose member is not known by now stays empty for all of the view
         if (present < joins.size() && (present < Committee.quorumOf(joins.size())
                                        || resumeAttempts.incrementAndGet() < RESUME_ATTEMPTS)) {

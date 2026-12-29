@@ -559,29 +559,56 @@ public class KnownKeys implements Verifiers {
             if (first.getSequenceNumber().longValue() != 0 && !first.getPriorEventDigest().equals(after)) {
                 return false; // it does not go on from what was asked for
             }
+            var refused = waiting.getEventsCount() > 0;
+            var rotated = rotates(identifier, answer);
             waiting.addAllEvents(answer.getEventsList());
             var events = waiting.build();
             if (stranger(identifier) == null && kerl.getKeyState(identifier) == null) {
                 return false;
             }
-            if (learnFrom(identifier, events)) {
+            // Only a rotation changes that those before were refused
+            if ((!refused || rotated) && learnFrom(identifier, events)) {
                 return true;
             }
             var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
             var digest = end.hash(kerl.getDigestAlgorithm());
-            var held = storeOf(identifier).getKeyEvent(end.getCoordinates());
             if (end.getSequenceNumber().longValue() <= reached) {
                 return false; // sent before, and there could be more of it without an end
             }
-            if (held != null && held.hash(kerl.getDigestAlgorithm()).equals(digest)) {
+            if (isFollowed(identifier, end)) {
                 waiting.clear();
-            } else if (!(end instanceof InteractionEvent) || events.getSerializedSize() > maxStrangers / 4) {
+            } else if (rotated || !(end instanceof InteractionEvent) || events.getSerializedSize() > maxStrangers / 4) {
                 return false;
             }
             reached = end.getSequenceNumber().longValue();
             after = digest;
         }
         return false;
+    }
+
+    /**
+     * Whether there is an establishment event that the log does not follow. One of a delegate can take the place of a
+     * later one, so its number does not tell.
+     */
+    private boolean rotates(Identifier identifier, KERL_ events) {
+        for (var e : events.getEventsList()) {
+            KeyEvent event;
+            try {
+                event = ProtobufEventFactory.from(e).event();
+            } catch (RuntimeException refused) {
+                continue; // it is left out when the others are appended
+            }
+            if (event instanceof EstablishmentEvent && !isFollowed(identifier, event)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the log leads to its current keys by this event. It also keeps those that others took the place of */
+    private boolean isFollowed(Identifier identifier, KeyEvent event) {
+        var state = storeOf(identifier).getKeyState(identifier, event.getSequenceNumber());
+        return state != null && state.getDigest().equals(event.hash(kerl.getDigestAlgorithm()));
     }
 
     @Override

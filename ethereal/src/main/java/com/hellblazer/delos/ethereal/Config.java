@@ -156,6 +156,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
     public static class Builder implements Cloneable {
         private static final Logger log = LoggerFactory.getLogger(Config.class);
+        private static final int DEFAULT_EPOCHS_HELD = 5;
 
         private int                    bias                         = 3;
         private ConsumerErrorHandler   consumerErrorHandler;
@@ -178,7 +179,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   gossipMaxBackoffMs           = 5000L;  // Default 5000ms
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
         private int                    replayCacheSize              = -1; // from the number of members
-        private int                    epochsHeld                   = 5;
+        private Integer                epochsHeld; // null for the default
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
         private long                   slowestPaceMs                = 1_000L;  // Default 1000ms
@@ -258,8 +259,9 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "replayCacheSize must be between 1 and 1,000,000: " + replayCacheSize);
             }
-            if (epochsHeld < 2 || epochsHeld > 100) {
-                throw new IllegalArgumentException("epochsHeld must be between 2 and 100: " + epochsHeld);
+            final int held = getEpochsHeld();
+            if (held < 2 || held > 100) {
+                throw new IllegalArgumentException("epochsHeld must be between 2 and 100: " + held);
             }
             if (gossipCallTimeoutMs < 100 || gossipCallTimeoutMs > 300_000) {
                 throw new IllegalArgumentException(
@@ -276,7 +278,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
-                              epochsHeld,
+                              held,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
                               gossipCallTimeoutMs, slowestPaceMs, fastestPaceMs, seats, passOnAfterMs);
         }
@@ -318,9 +320,15 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         }
 
         public int getEpochsHeld() {
-            return epochsHeld;
+            return epochsHeld == null ? DEFAULT_EPOCHS_HELD : epochsHeld;
         }
 
+        /** Whether {@link #setEpochsHeld} was called, so that this does not hold as many as by default */
+        public boolean isEpochsHeldSet() {
+            return epochsHeld != null;
+        }
+
+        /** How many epochs a member holds, 5 if this is not called. It is to be the same for all members */
         public Builder setEpochsHeld(int epochsHeld) {
             this.epochsHeld = epochsHeld;
             return this;

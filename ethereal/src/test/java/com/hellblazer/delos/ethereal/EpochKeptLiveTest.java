@@ -286,6 +286,63 @@ public class EpochKeptLiveTest {
         assertEquals(all.get(0).out.subList(0, common), again.out.subList(0, common));
     }
 
+    /** What it is given while it makes units of an epoch that the others have ended is not ordered with them */
+    @Test
+    public void aMemberThatRestartsIsBehindUntilItIsWhereTheOthersAre(@TempDir Path dir) throws Exception {
+        var log = dir.resolve("log");
+        var all = cutOffUntil(5, 2, log);
+        all.forEach(m -> assertFalse(m.ethereal.isBehind(), "it has not restarted"));
+        assertEquals(0, all.get(3).creatorEpoch(), "setup");
+        all.get(3).ethereal.stop();
+        var again = new Member(3, 5, new FileConsensusLog(log));
+        again.quiesce();
+        assertTrue(again.ethereal.isBehind(), "it has heard from nobody");
+
+        var group = List.of(all.get(0), all.get(1), all.get(2), again);
+        for (var i = 0; i < 300 && again.ethereal.isBehind(); i++) {
+            rounds(group, null, 1, new AtomicInteger());
+        }
+        assertFalse(again.ethereal.isBehind());
+        assertTrue(again.creatorEpoch() >= 2, "it is in: " + again.creatorEpoch());
+    }
+
+    /** Nobody is ahead of anybody then, and it takes no more than to hear so */
+    @Test
+    public void noMemberIsBehindAfterAllHaveRestarted(@TempDir Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        rounds(all, null, 3, new AtomicInteger());
+        var again = again(all, dir);
+        again.forEach(m -> assertTrue(m.ethereal.isBehind()));
+
+        rounds(again, null, 2, new AtomicInteger());
+        again.forEach(m -> assertFalse(m.ethereal.isBehind()));
+    }
+
+    /** One that names an epoch nobody is in keeps a member from taking transactions only until a unit of it is ordered */
+    @Test
+    public void aNameWithoutAnEpochIsForgotten(@TempDir Path dir) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, 3, new FileConsensusLog(dir.resolve("log-" + pid))));
+        }
+        rounds(all, null, 3, new AtomicInteger());
+        all.get(3).ethereal.stop();
+        var again = new Member(3, 3, new FileConsensusLog(dir.resolve("log-3")));
+        again.ethereal.processor().gossip(
+        Gossip.newBuilder().addHaves(Have.newBuilder().setEpoch(1_000_000)).build());
+
+        var group = List.of(all.get(0), all.get(1), all.get(2), again);
+        rounds(group, null, 1, new AtomicInteger());
+        assertTrue(again.ethereal.isBehind());
+        for (var i = 0; i < 300 && again.ethereal.isBehind(); i++) {
+            rounds(group, null, 1, new AtomicInteger());
+        }
+        assertFalse(again.ethereal.isBehind());
+    }
+
     /** @param log where the member that is behind, the last, writes its log, or null */
     private List<Member> gotTheSecondEpochBeforeTheRestOfTheFirst(Path log) throws Exception {
         var all = cutOffUntil(5, 2, log);

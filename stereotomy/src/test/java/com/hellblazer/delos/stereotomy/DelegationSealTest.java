@@ -33,6 +33,7 @@ import org.h2.jdbc.JdbcConnection;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.SecureRandom;
@@ -287,6 +288,61 @@ public class DelegationSealTest {
                                                                           .map(e -> e.hash(ALGORITHM))
                                                                           .toList());
         }
+    }
+
+    /** It can have the same number as that of the thief, or a lower one, and the interactions before it come first */
+    @ParameterizedTest
+    @CsvSource({ "2, 2, 100", "2, 2, 2", "1, 2, 100", "1, 2, 1", "3, 5, 2" })
+    public void theOwnRotationIsLearnedInParts(int own, int others, int limit) throws Exception {
+        var theft = new Theft("memory");
+        for (int i = 0; i < others; i++) {
+            theft.thief.seal(seals(theft.log.getKeyEvent(theft.delegator.getCoordinates())));
+        }
+        var stolen = theft.thief.delegateRotate(RotationSpecification.newBuilder());
+        theft.seal(stolen);
+        theft.copyDelegator();
+        theft.other.append(stolen);
+        for (int i = 0; i < own; i++) {
+            theft.delegate.seal(InteractionSpecification.newBuilder());
+        }
+        var rotation = theft.delegate.delegateRotate(RotationSpecification.newBuilder());
+        theft.seal(rotation);
+        theft.log.append(rotation);
+        theft.copyDelegator();
+        var id = theft.delegate.getIdentifier();
+        var source = new KnownKeys(theft.log);
+        assertTrue(new KnownKeys(theft.other).learn(id, after -> source.eventsAfter(id, after, limit)));
+        assertEquals(rotation.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
+    }
+
+    /** The log has had it before, and keeps it beside the false one that took its place */
+    @ParameterizedTest
+    @CsvSource({ "memory, 0, 1", "memory, 2, 1", "memory, 2, 2", "memory, 2, 3", "memory, 2, 100", "memory, 99, 100",
+                 "database, 2, 2", "database, 2, 100", "database, 99, 100" })
+    public void theOwnRotationComesBackInParts(String kind, int interactions, int limit) throws Exception {
+        var theft = new Theft(kind);
+        var stolen = theft.thief.delegateRotate(RotationSpecification.newBuilder());
+        for (int i = 0; i < interactions; i++) {
+            theft.delegate.seal(InteractionSpecification.newBuilder());
+        }
+        var own = theft.delegate.delegateRotate(RotationSpecification.newBuilder());
+        theft.seal(own);
+        theft.log.append(own);
+        theft.copyDelegator();
+        var id = theft.delegate.getIdentifier();
+        theft.other.append(events(theft.log, id).stream().skip(1).toList(), Collections.emptyList());
+
+        var forger = new StereotomyImpl(stolen(theft.keys, theft.log, theft.delegator.getIdentifier()), theft.other,
+                                        entropy(4)).controlOf(theft.delegator.getIdentifier());
+        forger.seal(seals(stolen));
+        theft.other.append(stolen);
+        assertEquals(stolen.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
+
+        theft.delegator.rotate();
+        theft.copyDelegator();
+        var source = new KnownKeys(theft.log);
+        assertTrue(new KnownKeys(theft.other).learn(id, after -> source.eventsAfter(id, after, limit)));
+        assertEquals(own.hash(ALGORITHM), theft.other.getKeyState(id).getDigest());
     }
 
     /** The first replica has only what the owners did. The second one has the events up to the delegate's inception */
