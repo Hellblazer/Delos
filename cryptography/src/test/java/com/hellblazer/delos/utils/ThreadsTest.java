@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -105,5 +106,30 @@ public class ThreadsTest {
         assertFalse(threads.awaitTermination(SHORT));
         thread.start();
         assertTrue(threads.awaitTermination(LONG));
+    }
+
+    /** The scheduler makes a thread, and does not start it if it was shut down meanwhile */
+    @Test
+    public void aThreadThatTheSchedulerDidNotStartIsNotWaitedFor() throws Exception {
+        for (int i = 0; i < 20_000; i++) {
+            var threads = new Threads();
+            var scheduler = threads.scheduler();
+            var ready = new CountDownLatch(1);
+            var scheduling = Thread.ofPlatform().start(() -> {
+                ready.countDown();
+                try {
+                    scheduler.schedule(() -> {}, 1, TimeUnit.HOURS);
+                } catch (RejectedExecutionException e) {
+                    // it was shut down before
+                }
+            });
+            ready.await();
+            for (int spin = i % 200; spin > 0; spin--) {
+                Thread.onSpinWait();
+            }
+            scheduler.shutdownNow();
+            scheduling.join();
+            assertTrue(threads.awaitTermination(Duration.ofSeconds(5)), "still waiting in round: " + i);
+        }
     }
 }

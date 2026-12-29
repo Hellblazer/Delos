@@ -27,6 +27,7 @@ public final class Threads implements ThreadFactory, Executor {
     private final Object    lock      = new Object();
     private final Scheduler scheduler = new Scheduler(this);
     private       int       alive; // guarded by lock
+    private       int       scheduling; // those of them that the scheduler has made. Guarded by lock
 
     /**
      * Start a thread that counts among those of the component whose scheduler this is. With any other scheduler, it is a
@@ -98,21 +99,61 @@ public final class Threads implements ThreadFactory, Executor {
             try {
                 action.run();
             } finally {
+                ended(1);
+            }
+        });
+    }
+
+    private Thread newSchedulerThread(Runnable action) {
+        synchronized (lock) {
+            alive++;
+            scheduling++;
+        }
+        return Thread.ofVirtual().unstarted(() -> {
+            CURRENT.set(this);
+            try {
+                action.run();
+            } finally {
                 synchronized (lock) {
-                    if (--alive <= 1) {
-                        lock.notifyAll();
+                    if (scheduling > 0) { // or all have been taken as ended
+                        scheduling--;
+                        ended(1);
                     }
                 }
             }
         });
     }
 
+    /** One that was made while the scheduler was shut down is never started, and would count for ever */
+    private void schedulerTerminated() {
+        synchronized (lock) {
+            ended(scheduling);
+            scheduling = 0;
+        }
+    }
+
+    private void ended(int count) {
+        synchronized (lock) {
+            alive -= count;
+            if (alive <= 1) {
+                lock.notifyAll();
+            }
+        }
+    }
+
     private static final class Scheduler extends ScheduledThreadPoolExecutor {
         private final Threads threads;
 
         private Scheduler(Threads threads) {
-            super(1, threads);
+            super(1, threads::newSchedulerThread);
             this.threads = threads;
+        }
+
+        /** Nothing that was scheduled runs any more, and no other thread is made */
+        @Override
+        protected void terminated() {
+            threads.schedulerTerminated();
+            super.terminated();
         }
     }
 }
