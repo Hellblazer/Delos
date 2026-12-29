@@ -49,6 +49,64 @@ public class BatchingQueueTest {
 
     }
 
+    /** The first letter says who an event is from */
+    private static BatchingQueue<String> shared(int batches, int batchSize, int maxByteSize) {
+        return new BatchingQueue<>(batches, batchSize, String::length, maxByteSize, s -> s.charAt(0));
+    }
+
+    private static int fill(BatchingQueue<String> q, String event) {
+        var accepted = 0;
+        while (q.offer(event)) {
+            accepted++;
+        }
+        return accepted;
+    }
+
+    @Test
+    public void oneSourceLeavesRoomForTheOthers() {
+        var q = shared(9, 100, 10_000);
+        assertEquals(800, fill(q, "a"), "all but the last batch");
+        assertTrue(q.offer("b"), "refused with nothing waiting");
+        assertFalse(q.offer("a"));
+        assertTrue(fill(q, "b") >= 75);
+        assertTrue(q.offer("c"), "refused with nothing waiting");
+    }
+
+    @Test
+    public void severalSourcesLeaveRoomTogether() {
+        var q = shared(2, 100, 10_000);
+        for (var from = 'a'; from < 'd'; from++) {
+            fill(q, String.valueOf(from));
+        }
+        assertTrue(q.size() < 200);
+        assertTrue(q.offer("z"), "refused with nothing waiting");
+    }
+
+    @Test
+    public void bytesCountToo() {
+        var q = shared(6, 100, 100);
+        assertEquals(10, fill(q, "a".repeat(50)), "all but the last batch");
+        assertTrue(q.offer("b".repeat(50)), "refused with nothing waiting");
+    }
+
+    @Test
+    public void aSourceHasItsShareAgainOnceItsEventsAreTaken() throws Exception {
+        var q = shared(5, 100, 10_000);
+        assertEquals(400, fill(q, "a"));
+        assertTrue(q.offer("b"));
+        for (int i = 0; i < 4; i++) {
+            assertEquals(100, q.take(Duration.ofMillis(100)).size());
+        }
+        assertEquals(List.of("b"), q.take(Duration.ofMillis(100)));
+        q.renew();
+        assertEquals(400, fill(q, "a"));
+    }
+
+    @Test
+    public void oneSourceAloneCanUseMostOfASingleBatch() {
+        assertEquals(80, fill(shared(1, 100, 10_000), "a"));
+    }
+
     private BatchingQueue<String> newQ() {
         return new BatchingQueue<>(2, 3, s -> s.length(), 200);
     }

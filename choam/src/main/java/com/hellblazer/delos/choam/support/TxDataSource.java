@@ -31,7 +31,7 @@ import java.util.function.Consumer;
  * What a committee member puts into its units. An epoch has a fixed number of units that carry transactions, each up to
  * the most bytes and transactions allowed. What comes when they have all been made waits for the next epoch. No more than
  * fills the units of one epoch may wait: beyond that transactions are refused, and those who submit them slow down. The
- * last epoch that carries any takes what its own units have room for.
+ * last epoch that carries any takes what its own units have room for. No submitter can take all the room from the others.
  *
  * @author hal.hildebrand
  */
@@ -76,7 +76,7 @@ public class TxDataSource implements DataSource {
         this.maxBatchByteSize = Math.min(maxBatchByteSize, MAX_BATCH_BYTES);
         this.batchInterval = batchInterval;
         processing = new BatchingQueue<Transaction>(maxElements, maxBatchCount, TxDataSource::sizeOf,
-                                                    this.maxBatchByteSize);
+                                                    this.maxBatchByteSize, Transaction::getSource);
         this.metrics = metrics;
     }
 
