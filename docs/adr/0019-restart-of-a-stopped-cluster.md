@@ -66,6 +66,7 @@ Beside the block store there is a directory named after it with the suffix `.con
 - Move, keep or delete the block store and its `.consensus` directory together.
 - Never restore one of them alone from a backup. An older log does not know the member's later votes.
 - A node with a block store in memory has no log and cannot be restarted into its chain.
+- H2 moves blocks within the file in the background to close its gaps, and nothing can be stored meanwhile. Each move waits for the disk several times, so `ShortMoves` limits one round to 128 KB. With the limit of H2, 38 MB, a member could apply no block for half a minute. The file is somewhat larger than without the limit.
 - Rebuilding the SQL state executes the stored blocks again. Side effects of event handlers happen again too.
 - When single nodes are replaced in a running cluster, do it one at a time and wait until each is seated.
 
