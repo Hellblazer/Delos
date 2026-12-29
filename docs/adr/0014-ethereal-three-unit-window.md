@@ -38,6 +38,10 @@ The partner sends, for each creator, only the three lowest heights the receiver 
 
 Votes about a unit the member does not hold are stored and counted. When the unit arrives, `Adder.prevoteThenCatchUp` acts on the commits recorded before it. More than f commits are enough to link and commit the unit, so a lagging member can be brought forward by commits it already has, without waiting for a fresh quorum of prevotes.
 
+Each member says how many units of each creator it has output (`Have.output`). It is sent votes only for the `WINDOW` heights that follow (`Adder.needsVotes`). One that restarts holds no votes of others, and would otherwise get and check all of the open epoch again. It needs none for a unit it has output, and none needs it to pass one on: whoever has output a unit has the commits of `n - f` members, so of more than `f` that are correct, and each of these offers its own commit to all while the epoch is open. What a member says of itself changes only what it is sent.
+
+With another member gone, nothing is decided until a lagging member has made a unit on each level it missed. While more than `f` of the others have a unit above the level, by what it holds, output or not (`Adder.arePast`), it neither rests nor waits for transactions to fill its unit (`DataSource.getDataAtOnce`).
+
 A member which hears a peer name a later epoch asks for the next epoch with nothing of it held (`Ethereal.isOvertaken`, `nothingOf`). The peer then sends the dealings that open it.
 
 ### Epochs kept live
@@ -139,7 +143,8 @@ A change must keep these true.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
 9. A member takes an order of an epoch from others only if f+1 of them name the same one, and a unit only if it has the hash named there.
-10. What a member was given is on disk before it hands it on, and a member passes over an epoch only if that epoch is lost and ordered here.
+10. A member that has output a unit offers its own commit of it as long as it holds the epoch, also after a restart. Others may lack that unit and be sent no more votes by anyone else.
+11. What a member was given is on disk before it hands it on, and a member passes over an epoch only if that epoch is lost and ordered here.
 
 ## Tests that would fail if an invariant broke
 
@@ -163,7 +168,9 @@ Invariant 8: `EpochKeptLiveTest.aMemberMakesNoUnitsWhereItWouldHaltNext` and `th
 
 Invariant 9: `LostEpochsTest` (`believesNoOneAlone`, `takesNoUnitThatIsNotTheOneNamed`, `takesNoUnitThatIsTooLarge`, `rubbishIsNoAnswer`).
 
-Invariant 10: `EpochKeptLiveTest.aMemberStopsBetweenTheLostEpochsAndItsNextUnit`, `aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain`.
+Invariant 10: `DirectVotesTest.oneThatWasAwayOutputsWhatOthersHadBeforeTheyRestarted`.
+
+Invariant 11: `EpochKeptLiveTest.aMemberStopsBetweenTheLostEpochsAndItsNextUnit`, `aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain`.
 
 Handing over: `EpochKeptLiveTest.aHaltedMemberGetsWhatItLostAndAGroupGoesOn` and `aHaltedMemberGetsWhatItLostAfterAllHaveStoppedOnce`. `withoutTheLostEpochsAGroupStaysStuck` shows the same group without it. In `sql-state`, `RestartFromStoreTest.aCommitteeGoesOnWhenAMemberFallsSilentWhileAnotherIsFarBehind`.
 

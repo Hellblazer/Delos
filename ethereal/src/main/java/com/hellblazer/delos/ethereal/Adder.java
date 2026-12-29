@@ -1199,8 +1199,8 @@ public class Adder {
 
     /**
      * Take up what this member wrote down of this epoch before it stopped. It then holds the units it had output, those
-     * it had voted for, and its own votes. The votes of others, and the units it had not voted for, come again by
-     * gossip. Nothing is written, except what a last entry shows to have been left unfinished.
+     * it had voted for, and its own votes. The units it had not voted for come again by gossip, and so do the votes of
+     * others for units that it had not output. Nothing is written, except what a last entry shows to have been left unfinished.
      *
      * @param entries - of this epoch, in the order they were written
      * @throws IllegalStateException if a unit of this member cannot be finished. It must then make no more, as the next

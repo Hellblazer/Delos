@@ -239,12 +239,16 @@ public class DirectVotesTest {
     }
 
     private Adder logged(List<LogEntry> log) {
+        return logged(0, log);
+    }
+
+    private Adder logged(int pid, List<LogEntry> log) {
         var journal = mock(ConsensusLog.class);
         doAnswer(call -> log.add(call.getArgument(0))).when(journal).append(any());
-        var config = config(0, Duration.ZERO);
+        var config = config(pid, Duration.ZERO);
         return new Adder(0, new Dag.DagImpl(config, 0), 1024 * 1024, config, new HashSet<>(),
                          members.toArray(Verifier[]::new), new BlacklistStore.InMemoryBlacklistStore(), null,
-                         _ -> !doubting.contains(0), journal, _ -> false);
+                         _ -> !doubting.contains(pid), journal, _ -> false);
     }
 
     private static List<EntryCase> kinds(List<LogEntry> log) {
@@ -400,6 +404,31 @@ public class DirectVotesTest {
 
         gossipAmong(0, 1, 2);
         assertEquals(List.of(1, 1, 1, 1), again.have().getOutputList());
+    }
+
+    /** Those that have output a unit are sent no votes for it again, and one that lacks it gets what it needs of them */
+    @Test
+    public void oneThatWasAwayOutputsWhatOthersHadBeforeTheyRestarted() throws Exception {
+        committee(4);
+        var logs = List.of(new ArrayList<LogEntry>(), new ArrayList<LogEntry>());
+        nodes.set(1, logged(1, logs.get(0)));
+        nodes.set(2, logged(2, logs.get(1)));
+        var units = IntStream.range(1, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(1, 2, 3);
+
+        for (int i = 1; i < 3; i++) {
+            var again = logged(i, new ArrayList<>());
+            again.restore(List.copyOf(logs.get(i - 1)));
+            assertEquals(List.of(0, 1, 1, 1), again.have().getOutputList());
+            nodes.set(i, again);
+        }
+        gossipAmong(1, 2);
+        assertEquals(Set.of((short) 1), nodes.get(1).getSignedCommits().values().stream().map(
+        c -> (short) c.getCommit().getSource()).collect(Collectors.toSet()));
+
+        gossipAmong(0, 1, 2); // the last one is gone
+        assertEquals(List.of(0, 1, 1, 1), nodes.get(0).have().getOutputList());
     }
 
     /** The units come a few at a time, and so do the votes for them */

@@ -7,7 +7,8 @@
 \*
 \* UnitVotes, with what each member has been told. A member sends its units and votes
 \* to all others as it makes them (Push). Such a message may be lost, and may come in
-\* any order. Gossip brings all that the partner has. What was told is gone after a crash.
+\* any order. Gossip brings all that the partner has, but no votes for a unit that the member has output
+\* (Adder.needsVotes). What was told is gone after a crash.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS Correct, Faulty, Units, NoUnit, F, MaxCrashes,
           PrevoteQuorum, \* prevotes needed to commit. n - f
@@ -118,7 +119,7 @@ Arrives(m, p) == p # m /\ \E v \in Own(p) : Told(m, {v})
 Asks(m) == CASE Gossips = "always" -> TRUE
              [] Gossips = "never" -> FALSE
              [] Gossips = "unfinished" -> (held[m] # NoUnit \/ got[m] # {}) /\ stage[m] # "output"
-Gossip(m, p) == Asks(m) /\ p # m /\ Told(m, {v \in Own(p) \cup got[p] : v[2] # m})
+Gossip(m, p) == Asks(m) /\ p # m /\ Told(m, {v \in Own(p) \cup got[p] : v[2] # m /\ ~(stage[m] = "output" /\ v[3] = held[m])})
 Deals(m, u) == Dealer \in Correct => m = Dealer \/ \E p \in Correct : Shown(p, <<"U", u>>)
 Next == \E m \in Correct :
     \/ Sync(m) \/ Crash(m) \/ \E u \in Units : Deals(m, u) /\ First(m, u)
