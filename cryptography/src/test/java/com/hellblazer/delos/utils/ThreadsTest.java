@@ -72,6 +72,25 @@ public class ThreadsTest {
         assertTrue(threads.awaitTermination(LONG));
     }
 
+    @Test
+    public void platformThreadsAreWaitedFor() throws Exception {
+        var threads = new Threads();
+        var go = new CountDownLatch(1);
+        var thread = threads.platform("platform").newThread(() -> {
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertFalse(thread.isVirtual());
+        assertTrue(thread.isDaemon(), "it does not keep the process running");
+        thread.start();
+        assertFalse(threads.awaitTermination(SHORT));
+        go.countDown();
+        assertTrue(threads.awaitTermination(LONG));
+    }
+
     /** As the listener that stops what has called it */
     @Test
     public void aThreadWaitsForTheOthersOnly() throws Exception {

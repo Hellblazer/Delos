@@ -130,6 +130,29 @@ public class BlockProcessorStallTest {
         assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
     }
 
+    /** Virtual threads that don't pause can take all the processors there are for them */
+    @Test
+    public void appliesBlocksWhileVirtualThreadsAreBusy() throws Exception {
+        var busy = new AtomicBoolean(true);
+        try {
+            for (int i = 0; i < Runtime.getRuntime().availableProcessors() * 2; i++) {
+                Thread.ofVirtual().start(() -> {
+                    while (busy.get()) {
+                        Thread.onSpinWait();
+                    }
+                });
+            }
+            state.addPending(block(2));
+            state.addPending(block(3));
+
+            processor.start();
+
+            assertTrue(Utils.waitForCondition(10_000, 1, () -> state.getHead().height().equals(ULong.valueOf(3))));
+        } finally {
+            busy.set(false);
+        }
+    }
+
     /** A block that waits for the one below it shows that there is one */
     @Test
     public void reportsGapThoughNoBlockIsDue() throws Exception {
