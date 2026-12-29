@@ -254,7 +254,7 @@ public class CombinerFSM implements Combine {
     private void synchronizationFailed() {
         choam.cancelSynchronization();
         if (choam.storedChain().exists()) {
-            if (choam.resume()) {
+            if (choam.resumeUnlessSeated()) {
                 return;
             }
             if (refusedGenesis.compareAndSet(false, true)) {
