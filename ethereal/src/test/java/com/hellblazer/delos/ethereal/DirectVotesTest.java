@@ -314,14 +314,15 @@ public class DirectVotesTest {
         for (int i = 1; i < 3; i++) {
             nodes.get(i).updateFrom(missing().addUnits(late.toPreUnit_s()).build(), (short) 3);
         }
-        // names a creator there is none of
+        final var nobodys = 0xffffL << 16; // its creator is -1
+        assertEquals(new PreUnit.DecodedId(0, (short) -1, 0), PreUnit.decode(nobodys));
         nodes.get(1).updateFrom(missing().addPrevotes(
-        Adder.prevote(PreUnit.id(0, (short) -1, 0), ALGO.digest("none"), (short) 3, members.get(3), ALGO).signed()).build(),
+        Adder.prevote(nobodys, ALGO.digest("none"), (short) 3, members.get(3), ALGO).signed()).build(),
                                 (short) 3);
         nodes.set(0, again);
         checks.set(0);
         var sent = nodes.get(1).updateFor(again.have());
-        assertEquals(Set.of(late.id(), PreUnit.id(0, (short) -1, 0)),
+        assertEquals(Set.of(late.id(), nobodys),
                      sent.getPrevotesList().stream().map(p -> p.getVote().getUnit()).collect(Collectors.toSet()));
         assertEquals(List.of(), sent.getCommitsList());
         assertEquals(1, checks.get(), "checked votes that nobody lacks");

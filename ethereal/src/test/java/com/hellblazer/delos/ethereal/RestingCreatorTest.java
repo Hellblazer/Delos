@@ -119,8 +119,8 @@ public class RestingCreatorTest {
         creator.consume(unit(1, second, 2));
         assertEquals(List.of(0), levels());
         creator.consume(unit(2, second, 2));
-        assertEquals(List.of(0, 1, 2), levels());
-        assertEquals(List.of("at once", "waits"), asked);
+        assertEquals(List.of(0, 1, 2, 3), levels());
+        assertEquals(List.of("at once", "waits", "waits"), asked);
     }
 
     /** One that lies could have the others make units without data */
