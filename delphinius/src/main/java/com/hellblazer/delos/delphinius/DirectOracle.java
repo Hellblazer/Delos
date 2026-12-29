@@ -409,6 +409,7 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var timestamp = clock.get();
+        var events = new java.util.ArrayList<WatchEvent>();
         var results = dslCtx.transactionResult(ctx -> {
             var context = DSL.using(ctx);
             var assertedResults = new java.util.ArrayList<Asserted>(assertions.size());
@@ -423,12 +424,13 @@ public class DirectOracle extends AbstractOracle {
                 assertedResults.add(new Asserted(timestamp, added));
 
                 if (added) {
-                    fireEvent(WatchEvent.assertionAdd(timestamp, assertion));
+                    events.add(WatchEvent.assertionAdd(timestamp, assertion));
                 }
             }
 
             return assertedResults;
         });
+        events.forEach(this::fireEvent); // once they are committed
 
         return CompletableFuture.completedFuture(results);
     }
@@ -512,6 +514,7 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var timestamp = clock.get();
+        var events = new java.util.ArrayList<WatchEvent>();
         dslCtx.transaction(ctx -> {
             var context = DSL.using(ctx);
             for (var assertion : assertions) {
@@ -520,9 +523,10 @@ public class DirectOracle extends AbstractOracle {
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete assertion: " + assertion, e);
                 }
-                fireEvent(WatchEvent.assertionDelete(timestamp, assertion));
+                events.add(WatchEvent.assertionDelete(timestamp, assertion));
             }
         });
+        events.forEach(this::fireEvent); // once they are committed
 
         return CompletableFuture.completedFuture(timestamp);
     }
@@ -537,6 +541,7 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var timestamp = clock.get();
+        var events = new java.util.ArrayList<WatchEvent>();
         dslCtx.transaction(ctx -> {
             var context = DSL.using(ctx);
             for (var subject : subjects) {
@@ -545,9 +550,10 @@ public class DirectOracle extends AbstractOracle {
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete subject: " + subject, e);
                 }
-                fireEvent(WatchEvent.subjectDelete(timestamp, subject));
+                events.add(WatchEvent.subjectDelete(timestamp, subject));
             }
         });
+        events.forEach(this::fireEvent); // once they are committed
 
         return CompletableFuture.completedFuture(timestamp);
     }
@@ -562,6 +568,7 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var timestamp = clock.get();
+        var events = new java.util.ArrayList<WatchEvent>();
         dslCtx.transaction(ctx -> {
             var context = DSL.using(ctx);
             for (var object : objects) {
@@ -570,9 +577,10 @@ public class DirectOracle extends AbstractOracle {
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete object: " + object, e);
                 }
-                fireEvent(WatchEvent.objectDelete(timestamp, object));
+                events.add(WatchEvent.objectDelete(timestamp, object));
             }
         });
+        events.forEach(this::fireEvent); // once they are committed
 
         return CompletableFuture.completedFuture(timestamp);
     }
@@ -587,6 +595,7 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var timestamp = clock.get();
+        var events = new java.util.ArrayList<WatchEvent>();
         dslCtx.transaction(ctx -> {
             var context = DSL.using(ctx);
             for (var relation : relations) {
@@ -595,9 +604,10 @@ public class DirectOracle extends AbstractOracle {
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete relation: " + relation, e);
                 }
-                fireEvent(WatchEvent.relationDelete(timestamp, relation));
+                events.add(WatchEvent.relationDelete(timestamp, relation));
             }
         });
+        events.forEach(this::fireEvent); // once they are committed
 
         return CompletableFuture.completedFuture(timestamp);
     }

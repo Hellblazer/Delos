@@ -514,11 +514,20 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (events.isEmpty()) {
             return Empty.getDefaultInstance();
         }
-        final var event = events.getFirst();
-        Digest identifier = digestAlgorithm().digest(event.getCoordinates().getIdentifier().toByteString());
-        if (identifier == null) {
-            throw new IllegalArgumentException("appendAttachments requires events with valid identifier");
+        // Each identifier has replicas of its own
+        var byIdentifier = new LinkedHashMap<Digest, List<AttachmentEvent>>();
+        for (var event : events) {
+            var identifier = digestAlgorithm().digest(event.getCoordinates().getIdentifier().toByteString());
+            if (identifier == null) {
+                throw new IllegalArgumentException("appendAttachments requires events with valid identifier");
+            }
+            byIdentifier.computeIfAbsent(identifier, _ -> new ArrayList<>()).add(event);
         }
+        byIdentifier.forEach(this::appendAttachments);
+        return Empty.getDefaultInstance();
+    }
+
+    private void appendAttachments(Digest identifier, List<AttachmentEvent> events) {
         Instant timedOut = Instant.now().plus(operationTimeout);
         Supplier<Boolean> isTimedOut = () -> Instant.now().isAfter(timedOut);
         var result = new CompletableFuture<Empty>();
@@ -531,7 +540,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendAttachments")),
                              () -> completeIt(result, gathered, "appendAttachments"), operationsFrequency);
-            return await(result, gathered, "appendAttachments");
+            await(result, gathered, "appendAttachments");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new DhtResourceException("appendAttachments interrupted", e);

@@ -505,4 +505,34 @@ public class BatchOperationsTest {
             assertTrue(result);
         }
     }
+
+    /** A batch that fails changes nothing, so nobody hears of a change */
+    @Test
+    void watchersHearOfWhatIsCommitted() throws Exception {
+        var viewer = ns.relation("viewer");
+        var doc = ns.object("doc", viewer);
+        var alice = ns.subject("alice").assertion(doc);
+        var bob = ns.subject("bob").assertion(doc);
+        var heard = new ArrayList<WatchEventType>();
+        oracle.watch(event -> heard.add(event.type()));
+
+        assertThrows(RuntimeException.class, () -> oracle.batchAdd(Arrays.asList(alice, null)));
+        assertFalse(oracle.check(alice));
+        assertEquals(List.of(), heard);
+
+        oracle.batchAdd(List.of(alice, bob)).get();
+        assertEquals(List.of(WatchEventType.ASSERTION_ADD, WatchEventType.ASSERTION_ADD), heard);
+        heard.clear();
+
+        assertThrows(RuntimeException.class, () -> oracle.batchDelete(Arrays.asList(alice, null)));
+        assertThrows(RuntimeException.class,
+                     () -> oracle.batchDeleteSubjects(Arrays.asList(alice.subject(), null)));
+        assertThrows(RuntimeException.class, () -> oracle.batchDeleteObjects(Arrays.asList(doc, null)));
+        assertThrows(RuntimeException.class, () -> oracle.batchDeleteRelations(Arrays.asList(viewer, null)));
+        assertTrue(oracle.check(alice));
+        assertEquals(List.of(), heard);
+
+        oracle.batchDelete(List.of(alice, bob)).get();
+        assertEquals(List.of(WatchEventType.ASSERTION_DELETE, WatchEventType.ASSERTION_DELETE), heard);
+    }
 }

@@ -244,6 +244,31 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(views));
     }
 
+    /** The timer for the votes on a view ends with them, or it would look for votes on the next one, that nobody casts */
+    @Test
+    public void nobodyIsMissedAfterTheVotesHaveCounted() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        views.forEach(this::vote);
+        views.forEach(v -> assertTrue(v.hasOngoingViewChange()));
+        pass(o, o);
+        o.forEach(View::tick);
+        pass(o, views);
+        views.forEach(View::tick);
+        assertEquals(9, onlyView(views));
+
+        for (int i = 0; i < 2 * views.getFirst().viewManagement.mostRoundsToWait() + 100; i++) {
+            views.forEach(v -> {
+                v.tick();
+                assertFalse(v.hasOngoingViewChange(), "counts votes that nobody casts");
+            });
+        }
+        views.forEach(v -> assertEquals(Set.of(), v.getMissingVoters()));
+        assertEquals(9, onlyView(views));
+    }
+
     /** The vote that is missing may decide it, and has as long to come as before */
     @Test
     public void votesThatDifferWaitForTheTimer() {
@@ -3861,6 +3886,56 @@ public class ViewAgreementTest {
         reconcile(node, observer);
         ticks(observer, 1_000);
         assertEquals(Set.of(), observer.getShunnedMembers());
+    }
+
+    /** One observer has voted to leave a member out, and this member waits for the others. Then the member is back */
+    @Test
+    public void nobodyIsMissedOnceTheChangeIsGone() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var node = other(views);
+        var waits = views.stream().filter(v -> v != node && !o.contains(v)).findFirst().orElseThrow();
+        giveUp(o.getFirst(), node.getNode());
+        giveUp(waits, node.getNode());
+        observe(waits, o.getFirst());
+        waits.viewManagement.maybeViewChange();
+        assertTrue(waits.hasOngoingViewChange());
+        var rounds = (int) (2 * waits.viewManagement.mostRoundsToWait() + 100);
+        ticks(waits, rounds);
+        assertEquals(4, o.size());
+        assertEquals(3, waits.getMissingVoters().size());
+
+        reconcile(waits, node);
+        assertTrue(takesPart(waits, node));
+        ticks(waits, 2 * waits.getContext().timeToLive()); // until it counts the votes the next time
+        for (int i = 0; i < rounds; i++) {
+            waits.tick();
+            assertEquals(Set.of(), waits.getShunnedMembers());
+            assertEquals(Set.of(), waits.getMissingVoters());
+        }
+    }
+
+    /** Its vote stands, but nobody owes it another */
+    @Test
+    public void aVoterMissesNobodyOnceTheChangeIsGone() {
+        var views = formed(8, 0.1);
+        var voter = observers(views).getFirst();
+        var node = other(views);
+        giveUp(voter, node.getNode());
+        vote(voter);
+        voter.viewManagement.maybeViewChange();
+        var rounds = (int) (2 * voter.viewManagement.mostRoundsToWait() + 100);
+        ticks(voter, rounds);
+        assertEquals(3, voter.getMissingVoters().size());
+
+        node.getNode().nextNote();
+        voter.addToView(node.getNode().getNote());
+        assertTrue(takesPart(voter, node));
+        ticks(voter, 2 * voter.getContext().timeToLive());
+        for (int i = 0; i < rounds; i++) {
+            voter.tick();
+            assertEquals(Set.of(), voter.getMissingVoters());
+        }
     }
 
     @Test
