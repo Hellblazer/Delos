@@ -13,6 +13,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.CallCredentials;
+import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import org.joou.ULong;
@@ -164,6 +165,45 @@ public class ServerConnectionCacheTest {
         cache.borrow(contextDigest, to).release();
         verify(mockFactory, times(2)).connectTo(to);
         verify(mockMetrics, times(1)).recordCloseConnection();
+    }
+
+    /** It would wait for up to two minutes, and the member can be back before. But not each call is to connect */
+    @Test
+    public void aMemberThatWasNotReachedIsTriedAgainEachSecond() {
+        var to = testMembers.getFirst();
+        var clock = mock(Clock.class);
+        var start = Instant.parse("2026-02-15T10:00:00Z");
+        when(clock.instant()).thenReturn(start);
+        var channel = mock(ManagedChannel.class);
+        when(channel.getState(false)).thenReturn(ConnectivityState.READY);
+        doReturn(channel).when(mockFactory).connectTo(to);
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(clock)
+                                     .setMetrics(mockMetrics)
+                                     .build();
+        for (int i = 0; i < 3; i++) {
+            cache.borrow(contextDigest, to).release();
+        }
+        verify(channel, never()).resetConnectBackoff();
+
+        when(channel.getState(false)).thenReturn(ConnectivityState.TRANSIENT_FAILURE);
+        for (int ms = 0; ms < 3_000; ms += 10) {
+            when(clock.instant()).thenReturn(start.plusMillis(ms));
+            cache.borrow(contextDigest, to).release();
+        }
+        verify(channel, times(3)).resetConnectBackoff();
+
+        when(clock.instant()).thenReturn(start.minusSeconds(60)); // set back
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(channel, times(4)).resetConnectBackoff();
+
+        when(channel.getState(false)).thenThrow(new UnsupportedOperationException());
+        cache.borrow(contextDigest, to).release();
+        verify(channel, times(4)).resetConnectBackoff();
+        verify(mockFactory, times(1)).connectTo(to);
     }
 
     /** The members know this one by what it showed when it connected */
