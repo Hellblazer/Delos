@@ -64,7 +64,9 @@ public class HexBloom {
     }
 
     public HexBloom(int cardinality, List<Digest> crowns, BloomFilter<Digest> membership) {
-        assert !crowns.isEmpty();
+        if (crowns.isEmpty()) { // others send these
+            throw new IllegalArgumentException("No crowns");
+        }
         this.crowns = new Digest[crowns.size()];
         for (int i = 0; i < crowns.size(); i++) {
             this.crowns[i] = crowns.get(i);

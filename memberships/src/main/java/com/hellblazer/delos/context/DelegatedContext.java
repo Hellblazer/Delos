@@ -16,7 +16,7 @@ import java.util.stream.Stream;
  **/
 public class DelegatedContext<T extends Member> implements Context<T> {
 
-    private Context<T> delegate;
+    private volatile Context<T> delegate; // set by another thread than those that read it
 
     public DelegatedContext(Context<T> delegate) {
         this.delegate = delegate;

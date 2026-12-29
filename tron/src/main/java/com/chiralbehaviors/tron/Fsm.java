@@ -596,7 +596,6 @@ public final class Fsm<Context, Transitions> {
         }
         Fsm<?, ?> previousFsm = thisFsm.get();
         thisFsm.set(this);
-        previous = current;
         if (!transitionsType.isAssignableFrom(t.getReturnType())) {
             try {
                 return t.invoke(current, arguments);
@@ -614,6 +613,7 @@ public final class Fsm<Context, Transitions> {
                           prettyPrint(current)));
         }
 
+        previous = current;
         var transitionStartTime = System.nanoTime();
         try {
             transition = prettyPrint(t);

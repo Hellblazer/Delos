@@ -187,4 +187,16 @@ public class HexBloomTest {
         assertEquals(compact1, compact2,
                      "Same context should always produce same compact");
     }
+
+    /** With an exception that whoever reads what another member sent handles, and not with a failed assertion */
+    @Test
+    public void oneWithoutCrownsIsRefused() {
+        var algorithm = DigestAlgorithm.DEFAULT;
+        var without = HexBloom.construct(1, IntStream.range(0, 1).mapToObj(_ -> algorithm.random()), algorithm.random(), 3)
+                              .toHexBloome()
+                              .toBuilder()
+                              .clearCrowns()
+                              .build();
+        assertThrows(IllegalArgumentException.class, () -> HexBloom.from(without));
+    }
 }
