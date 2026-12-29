@@ -86,7 +86,10 @@ abstract class Administration implements Committee {
     public void assemble(Assemble assemble) {
         var mid = choam.params().member().getId();
         var view = assemble.getView();
-        if (view.getCommitteeList().stream().map(Digest::from).noneMatch(mid::equals)) {
+        var next = view.getCommitteeList().stream().map(Digest::from).toList();
+        var isChosen = next.contains(mid);
+        choam.keepConnections(isMember() ? validators.keySet() : List.of(), isChosen ? next : List.of());
+        if (!isChosen) {
             log.info("Assemble view: {}; Not associate: {} in diadem: {} on: {}", viewId,
                      getClass().getSimpleName(), Digest.from(view.getDiadem()), mid);
             return;

@@ -9,11 +9,15 @@ package com.hellblazer.delos.archipelago;
 
 import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
+import io.grpc.inprocess.InProcessChannelBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Random;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -208,6 +212,37 @@ public class CachedChannelPoolTest {
 
         // All channels created
         assertThat(factory.createCount.get()).isEqualTo(threadCount);
+    }
+
+    /** Room for a new route is made while other routes are asked for, and none may be handed a channel closed for that */
+    @Test
+    public void whatIsBorrowedIsNotClosedToMakeRoom() throws Exception {
+        pool = new CachedChannelPool(route -> InProcessChannelBuilder.forName(route).build(),
+                                     new ChannelCacheConfig(Duration.ofMinutes(5), 4, Duration.ofMinutes(5)));
+        var closed = new AtomicInteger();
+        var failures = new ConcurrentLinkedQueue<Throwable>();
+        var threads = new ArrayList<Thread>();
+        for (int t = 0; t < 8; t++) {
+            var random = new Random(t);
+            threads.add(Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    for (int i = 0; i < 5_000; i++) {
+                        var channel = pool.borrowChannel("route-" + random.nextInt(12));
+                        if (channel.isShutdown()) {
+                            closed.incrementAndGet();
+                        }
+                        channel.shutdown();
+                    }
+                } catch (Throwable e) {
+                    failures.add(e);
+                }
+            }));
+        }
+        for (var thread : threads) {
+            assertThat(thread.join(Duration.ofSeconds(5))).as("goes on").isTrue();
+        }
+        assertThat(failures).isEmpty();
+        assertThat(closed.get()).as("closed channels handed out").isZero();
     }
 
     @Test

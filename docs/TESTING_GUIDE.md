@@ -1570,7 +1570,6 @@ public void testByzantineHeaderSpoofing_contextId() {
 public void testByzantineConnectionFlooding() throws Exception {
     var cache = ServerConnectionCache.newBuilder()
                                      .setTarget(5) // Small target
-                                     .setConnectionTimeout(Duration.ofSeconds(2))
                                      .build();
 
     int floodCount = 50; // Attempt to open 50 connections rapidly
@@ -1870,7 +1869,7 @@ void testConcurrent() {
 
 **File**: `memberships/src/test/java/com/hellblazer/delos/archipelago/ServerConnectionCacheAsyncTest.java`
 
-**Coverage**: 10 tests validating async connection establishment
+**Coverage**: connections that are made while others are borrowed, fail, or arrive after the cache is closed
 
 **Key Patterns**:
 - SlowFactory for I/O simulation

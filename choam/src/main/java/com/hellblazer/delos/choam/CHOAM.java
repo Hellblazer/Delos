@@ -280,6 +280,7 @@ public class CHOAM implements ConsensusEngine {
 
                 @Override
                 public Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId) {
+                    keepConnections(List.of(), List.of());
                     return new Client(CHOAM.this, validators, seats, viewId);
                 }
 
@@ -737,6 +738,7 @@ public class CHOAM implements ConsensusEngine {
         }
         session.cancelAll();
         controlState.endJoin();
+        params.communications().keep(params.context().getId(), List.of());
         final var c = committeeState.getCommittee();
         if (c != null) {
             try {
@@ -1300,6 +1302,7 @@ public class CHOAM implements ConsensusEngine {
         if (seat.isEmpty()) {
             log.warn("No consensus key of view: {}, or no record of its use: taking no part in its committee on: {}",
                      view.hash, params.member().getId());
+            keepConnections(List.of(), List.of());
             return new Client(this, validators, Associate.viewOf(view).getJoinsCount(), view.hash);
         }
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
@@ -1310,6 +1313,7 @@ public class CHOAM implements ConsensusEngine {
                                      var next = stored(view.height().add(1));
                                      return next != null && next.block.hasCheckpoint() ? next : null;
                                  });
+            keepConnections(validators.keySet(), List.of());
             log.info("Seated in the committee of view: {} height: {} on: {}", view.hash, view.height(),
                      params.member().getId());
             return associate;
@@ -1753,6 +1757,22 @@ public class CHOAM implements ConsensusEngine {
      */
     private Member sourceOf(Digest id) {
         return memberships().map(context -> context.getMember(id)).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /**
+     * All members of a committee talk to each other all the time. Have the connections open for as long as this member is in
+     * it, and those to the next one before that begins.
+     *
+     * @param committee - the one this member is in, or none
+     * @param next      - the one it is chosen for, or none
+     */
+    void keepConnections(Collection<Member> committee, Collection<Digest> next) {
+        var members = new HashSet<>(committee);
+        next.stream().map(this::sourceOf).filter(Objects::nonNull).forEach(members::add);
+        params.communications().keep(params.context().getId(), members);
+        if (!controlState.isStarted()) {
+            params.communications().keep(params.context().getId(), List.of()); // stopped meanwhile
+        }
     }
 
     /** The members that transactions can come from */
