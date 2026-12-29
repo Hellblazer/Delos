@@ -143,8 +143,8 @@ class ProfileIntegrationTest {
             .isEqualTo(Duration.ofSeconds(10));
 
         // The ordering has its own gossip duration
-        assertThat(prodBuilder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(100));
-        assertThat(testBuilder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(100));
+        assertThat(prodBuilder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(250));
+        assertThat(testBuilder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(250));
     }
 
     @Test
@@ -217,7 +217,7 @@ class ProfileIntegrationTest {
                 .isEqualTo(builder.getGossipDuration());
 
             // The ordering has its own gossip duration
-            assertThat(builder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(100));
+            assertThat(builder.getProducer().gossipDuration()).isEqualTo(Duration.ofMillis(250));
 
             // Memory ratio should be valid
             assertThat(builder.getMinFreeMemoryRatio())
