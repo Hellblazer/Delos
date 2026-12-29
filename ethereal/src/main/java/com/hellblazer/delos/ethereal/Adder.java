@@ -444,6 +444,23 @@ public class Adder {
         return round;
     }
 
+    /**
+     * Whether more of the others than may be faulty have made a unit above this level, by the units held here, output or
+     * not
+     */
+    boolean arePast(int level) {
+        return readLocked(() -> {
+            final var past = new BitSet();
+            final var heights = dag.maxView().heights();
+            for (int i = 0; i < heights.length; i++) {
+                past.set(i, heights[i] > level);
+            }
+            waiting.values().stream().filter(wpu -> wpu.height() > level).forEach(wpu -> past.set(wpu.creator()));
+            past.clear(conf.pid());
+            return past.cardinality() > conf.toleranceLevel();
+        });
+    }
+
     // Loops, as the units which a higher round admits may be output and so raise it again
     private void follow() {
         while (noMoreOwnUnits) {

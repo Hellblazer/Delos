@@ -79,6 +79,8 @@ public class Creator {
     private final        IntSupplier                          reachable;
     // whether the epoch has a unit with data which has been output, and not ordered
     private final        IntPredicate                         unordered;
+    // whether others are past a level of an epoch, by what has come of them and may not be output yet
+    private final        Others                               others;
     private final        LongSupplier                         nanoTime;
     // most nanoseconds from one unit to the next while there is nothing to order, 0 if this does not rest
     private final        long                                 slowestPace;
@@ -89,7 +91,8 @@ public class Creator {
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
                    Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers) {
-        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true, () -> -1, _ -> true, System::nanoTime);
+        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true, () -> -1, _ -> true, (_, _) -> false,
+             System::nanoTime);
     }
 
     /**
@@ -99,13 +102,15 @@ public class Creator {
      *                  -1. If this is in an earlier one it goes straight there: nobody needs its units of those between,
      *                  as they have ended, and it could not make any
      * @param unordered - whether the epoch has a unit with data which has been output here and is not ordered yet
+     * @param others    - see {@link Adder#arePast}
      */
     Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
             Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers, IntPredicate mayEnter,
-            IntSupplier reachable, IntPredicate unordered, LongSupplier nanoTime) {
+            IntSupplier reachable, IntPredicate unordered, Others others, LongSupplier nanoTime) {
         this.mayEnter = mayEnter;
         this.reachable = reachable;
         this.unordered = unordered;
+        this.others = others;
         this.nanoTime = nanoTime;
         this.slowestPace = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
         this.fastestPace = Math.min(slowestPace, TimeUnit.MILLISECONDS.toNanos(config.fastestPaceMs()));
@@ -234,12 +239,11 @@ public class Creator {
         if (slowestPace == 0 || ds == null) {
             return false;
         }
-        final var ahead = past(level);
-        if (ahead > conf.toleranceLevel()) {
+        if (isBehind(level)) {
             return false;
         }
         final var since = nanoTime.getAsLong() - lastMade;
-        if (ahead > 0 || ds.hasData() || unordered.test(epoch.get())) {
+        if (past(level) > 0 || ds.hasData() || unordered.test(epoch.get())) {
             early = since < fastestPace;
             return early;
         }
@@ -249,10 +253,11 @@ public class Creator {
     /**
      * Whether the others are past the level of the unit to be made. One that was away makes up for a unit on each level
      * it missed, and with another member gone nothing is decided until it has. More than may be faulty have to be ahead,
-     * as in {@link #mayRest}.
+     * as in {@link #mayRest}. The units consumed do not tell it alone: with the first quorum of them on a level the next
+     * unit can be made, and those above come after.
      */
     private boolean isBehind(int level) {
-        return past(level) > conf.toleranceLevel();
+        return past(level) > conf.toleranceLevel() || others.arePast(epoch.get(), level);
     }
 
     /** How many of the others have a unit above the level */
@@ -680,4 +685,10 @@ public class Creator {
     private record built(Unit[] parents, int level) {
     }
 
+    /** What has come of the other members */
+    @FunctionalInterface
+    interface Others {
+        /** Whether more of the others than may be faulty have a unit above this level */
+        boolean arePast(int epoch, int level);
+    }
 }

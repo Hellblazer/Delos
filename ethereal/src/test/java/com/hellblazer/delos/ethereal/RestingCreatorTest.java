@@ -39,6 +39,7 @@ public class RestingCreatorTest {
     private       boolean    unordered;
     private       long       now;
     private       long       step; // the time that passes with each look at the clock
+    private       int        come = -1; // the level that units of the others have come up to
     private       Creator    creator;
     private       Unit[]     first;
 
@@ -102,7 +103,7 @@ public class RestingCreatorTest {
         creator = new Creator(config, source, new ArrayDeque<>(), sent::add,
                               e -> new EpochProofBuilder.epochProofImpl(config, e, new EpochProofBuilder.sharesDB(config,
                                                                                                                   new ConcurrentHashMap<>())),
-                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, () -> {
+                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, (_, level) -> level < come, () -> {
             var at = now;
             now += step;
             return at;
@@ -121,6 +122,25 @@ public class RestingCreatorTest {
         creator.consume(unit(2, second, 2));
         assertEquals(List.of(0, 1, 2, 3), levels());
         assertEquals(List.of("at once", "waits", "waits"), asked);
+    }
+
+    /** What has come of the others is output after the units that let this one go on */
+    @Test
+    public void waitsForNoDataWhileUnitsAboveWaitToBeOutput() {
+        start(Duration.ZERO, Duration.ZERO);
+        come = 2;
+        creator.consume(first[1]);
+        creator.consume(first[2]);
+        assertEquals(List.of(0, 1), levels());
+        assertEquals(List.of("at once"), asked);
+    }
+
+    /** It has no time to lose, whatever the pace */
+    @Test
+    public void doesNotRestWhileUnitsAboveWaitToBeOutput() {
+        come = 2;
+        creator.wake();
+        assertEquals(List.of(0, 1), levels());
     }
 
     /** One that lies could have the others make units without data */
