@@ -31,7 +31,8 @@ message Have {
   repeated fixed64 prevoteSums = 5;
   repeated fixed64 commitSums = 6;
   repeated fixed64 unitSums = 7;
-  // By creator, how many units of its chain this member has output, from the first on. It has no use for votes for those
+  // By creator, how many units of its chain this member has output, from the first on. It has use for votes
+  // for the few units that follow them, no others
   repeated int32 output = 8;
 }
 

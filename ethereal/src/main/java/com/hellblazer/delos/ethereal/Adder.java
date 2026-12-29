@@ -1763,19 +1763,28 @@ public class Adder {
     }
 
     /**
-     * Whether a member has use for votes for the unit. One that has output it has not. Nor do the others need it to pass
-     * these on: it committed the unit before it output it, and a commit is offered by its own member for as long as the
-     * epoch is open. So the members that have output a unit bring the rest there with their own commits.
+     * Whether a member has use for votes for the unit now. It has if it takes the unit: that is one of the WINDOW which
+     * follow those of the creator that it has output.
      * <p>
-     * A member that comes back has the units it had output, and none of the votes of others for them. Without this it is
-     * sent all of the epoch, and signatures are checked for each, before it gets to what it lacks.
+     * It has none for one that it has output. Nor do the others need it to pass these on: it committed the unit before it
+     * output it, and a commit is offered by its own member for as long as the epoch is open. So the members that have
+     * output a unit bring the rest there with their own commits. The votes for those further on would come long before the
+     * units.
+     * <p>
+     * A member that comes back has the units it had output, and none of the votes of others. Without this it is sent the
+     * votes of all of the epoch, and signatures are checked for each, before it gets to the first unit it lacks.
      *
-     * @param output - of each creator, how many units the member has output, or what a faulty one says it has
+     * @param output - of each creator, how many units the member has output, or what a faulty one says it has. None if it
+     *               does not say
      */
     private boolean needsVotes(List<Integer> output, long unit) {
         final var id = PreUnit.decode(unit);
-        // a vote of a faulty member may name any creator
-        return id.creator() < 0 || id.creator() >= output.size() || id.height() >= output.get(id.creator());
+        final var creator = id.creator();
+        if (creator < 0 || creator >= conf.nProc()) { // a vote of a faulty member may name any
+            return false;
+        }
+        final var next = creator < output.size() ? output.get(creator) : 0;
+        return id.height() >= next && id.height() - WINDOW < next;
     }
 
     /**

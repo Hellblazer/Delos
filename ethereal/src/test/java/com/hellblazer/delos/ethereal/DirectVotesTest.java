@@ -322,13 +322,44 @@ public class DirectVotesTest {
         nodes.set(0, again);
         checks.set(0);
         var sent = nodes.get(1).updateFor(again.have());
-        assertEquals(Set.of(late.id(), nobodys),
+        assertEquals(Set.of(late.id()),
                      sent.getPrevotesList().stream().map(p -> p.getVote().getUnit()).collect(Collectors.toSet()));
         assertEquals(List.of(), sent.getCommitsList());
-        assertEquals(1, checks.get(), "checked votes that nobody lacks");
+        assertEquals(0, checks.get(), "checked votes that nobody lacks");
 
         gossipAmong(0, 1, 2);
         assertEquals(List.of(1, 1, 1, 1), again.have().getOutputList());
+    }
+
+    /** The units come a few at a time, and so do the votes for them */
+    @Test
+    public void votesAreSentForTheUnitsTakenNext() throws Exception {
+        committee(4);
+        var a = nodes.getFirst();
+        for (int height = 0; height < 6; height++) {
+            var id = PreUnit.id(height, (short) 1, 0);
+            var hash = ALGO.digest("unit " + height);
+            a.updateFrom(missing().addPrevotes(Adder.prevote(id, hash, (short) 2, members.get(2), ALGO).signed())
+                                  .addCommits(Adder.commit(id, hash, (short) 2, members.get(2), ALGO).signed())
+                                  .build(), (short) 2);
+        }
+        var have = TestMembers.have(config(1, Duration.ZERO), 0);
+        assertEquals(Set.of(0, 1, 2), heights(a.updateFor(have)));
+        assertEquals(Set.of(0, 1, 2), heights(a.updateFor(have.toBuilder().clearOutput().build())));
+        assertEquals(Set.of(2, 3, 4), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, 2, 0, 0)).build())));
+        assertEquals(Set.of(5), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, 5, 0, 0)).build())));
+        for (int told : new int[] { Integer.MIN_VALUE, -9, 6, Integer.MAX_VALUE }) {
+            assertEquals(Set.of(), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, told)).build())));
+        }
+    }
+
+    private static Set<Integer> heights(Missing sent) {
+        var prevoted = sent.getPrevotesList().stream().map(p -> PreUnit.decode(p.getVote().getUnit()).height()).collect(
+        Collectors.toSet());
+        var committed = sent.getCommitsList().stream().map(c -> PreUnit.decode(c.getCommit().getUnit()).height()).collect(
+        Collectors.toSet());
+        assertEquals(prevoted, committed);
+        return prevoted;
     }
 
     /** One that has prevoted another unit at the height commits what an honest one has, and prevotes no second time */
