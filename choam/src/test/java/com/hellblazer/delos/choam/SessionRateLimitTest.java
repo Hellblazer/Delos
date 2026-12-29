@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -50,28 +51,6 @@ public class SessionRateLimitTest {
 
     @Test
     public void rateLimitedSubmissionIsRetried() throws Exception {
-        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
-        var entropy = SecureRandom.getInstance("SHA1PRNG");
-        entropy.setSeed(new byte[] { 6, 6, 6 });
-        var member = new ControlledIdentifierMember(
-        new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
-        var limiter = new Parameters.LimiterBuilder().setInitialLimit(1)
-                                                     .setMinLimit(1)
-                                                     .setMaxLimit(1)
-                                                     .setBacklogDuration(Duration.ofMillis(10));
-        var params = Parameters.newBuilder()
-                               .setTxnLimiterBuilder(limiter)
-                               .setSubmitPolicy(ExponentialBackoffPolicy.newBuilder()
-                                                                        .setInitialBackoff(Duration.ofMillis(20))
-                                                                        .setMaxBackoff(Duration.ofMillis(100)))
-                               .build(Parameters.RuntimeParameters.newBuilder()
-                                                                  .setContext(context)
-                                                                  .setMember(member)
-                                                                  .setProcessor(
-                                                                  Parameters.RuntimeParameters.NOOP_PROCESSOR)
-                                                                  .setRestorer(
-                                                                  Parameters.RuntimeParameters.NOOP_RESTORER)
-                                                                  .build());
         var first = new AtomicBoolean(true);
         var holding = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -94,14 +73,7 @@ public class SessionRateLimitTest {
             return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
         };
         var scheduler = Executors.newScheduledThreadPool(2, Thread.ofVirtual().factory());
-        var session = new Session(params, service, scheduler);
-        session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
-                                                                                        .setBlock(Block.newBuilder()
-                                                                                                       .setHeader(
-                                                                                                       Header.newBuilder()
-                                                                                                             .setHeight(
-                                                                                                             100)))
-                                                                                        .build()));
+        var session = session(service, scheduler);
         try (var submitter = Executors.newVirtualThreadPerTaskExecutor()) {
             var held = submitter.submit(() -> session.<String>submit(message("held"), Duration.ofSeconds(20)));
             assertTrue(holding.await(10, TimeUnit.SECONDS));
@@ -118,6 +90,70 @@ public class SessionRateLimitTest {
             release.countDown();
             scheduler.shutdownNow();
         }
+    }
+
+    /** A call that fails with something that nobody expects has ended as well. There is one permit */
+    @Test
+    public void aCallThatThrowsGivesItsPermitBack() throws Exception {
+        var failing = new AtomicBoolean(true);
+        Function<SubmittedTransaction, SubmitResult> service = stx -> {
+            if (failing.getAndSet(false)) {
+                throw new IllegalStateException("test");
+            }
+            try {
+                stx.onCompletion()
+                   .complete(ByteMessage.parseFrom(stx.transaction().getContent()).getContents().toStringUtf8());
+            } catch (InvalidProtocolBufferException e) {
+                throw new IllegalStateException(e);
+            }
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        };
+        var scheduler = Executors.newScheduledThreadPool(2, Thread.ofVirtual().factory());
+        try {
+            var session = session(service, scheduler);
+            assertThrows(IllegalStateException.class,
+                         () -> session.<String>submit(message("failing"), Duration.ofSeconds(1)));
+
+            assertEquals("next", session.<String>submit(message("next"), Duration.ofSeconds(10)).get(10, TimeUnit.SECONDS));
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    /** With one permit, in a view */
+    private static Session session(Function<SubmittedTransaction, SubmitResult> service,
+                                   ScheduledExecutorService scheduler) throws Exception {
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var member = new ControlledIdentifierMember(
+        new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
+        var limiter = new Parameters.LimiterBuilder().setInitialLimit(1)
+                                                     .setMinLimit(1)
+                                                     .setMaxLimit(1)
+                                                     .setBacklogDuration(Duration.ofMillis(10));
+        var params = Parameters.newBuilder()
+                               .setTxnLimiterBuilder(limiter)
+                               .setSubmitPolicy(ExponentialBackoffPolicy.newBuilder()
+                                                                        .setInitialBackoff(Duration.ofMillis(20))
+                                                                        .setMaxBackoff(Duration.ofMillis(100)))
+                               .build(Parameters.RuntimeParameters.newBuilder()
+                                                                  .setContext(context)
+                                                                  .setMember(member)
+                                                                  .setProcessor(
+                                                                  Parameters.RuntimeParameters.NOOP_PROCESSOR)
+                                                                  .setRestorer(
+                                                                  Parameters.RuntimeParameters.NOOP_RESTORER)
+                                                                  .build());
+        var session = new Session(params, service, scheduler);
+        session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
+                                                                                        .setBlock(Block.newBuilder()
+                                                                                                       .setHeader(
+                                                                                                       Header.newBuilder()
+                                                                                                             .setHeight(
+                                                                                                             100)))
+                                                                                        .build()));
+        return session;
     }
 
     private static ByteMessage message(String contents) {
