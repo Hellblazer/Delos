@@ -61,11 +61,11 @@ public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
     // how long a member goes on asking for what it lost before it lets the partner gossip again
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
-    // how long a member that is behind goes on with one partner
-    private static final long     CATCHING_UP = TimeUnit.MILLISECONDS.toNanos(200);
-    // how long it does so without having output more, and how long it waits then between two exchanges, in milliseconds
+    // how long a member that is behind goes on asking without having output more, how long it waits then before it asks all
+    // again, in milliseconds, and how long it waits for one before it may go on with others
     private static final long     NO_PROGRESS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final long     PAUSE       = 5;
+    private static final long     NO_ANSWER   = TimeUnit.MILLISECONDS.toNanos(200);
     // the first round, each after it takes twice as long until that is the interval
     private static final Duration FIRST_ROUND = Duration.ofMillis(20);
 
@@ -91,7 +91,10 @@ public class ChRbcGossip {
     private          Sleeper                                         sleeper  = Thread::sleep;
     private final    long                                            slowest; // round, in nanoseconds
     private final    AtomicBoolean                                   lacking  = new AtomicBoolean(true); // something, in this round
-    private final    AtomicBoolean                                   catchingUp = new AtomicBoolean(); // with one of the others
+    private final    Set<Digest>                                     ahead    = ConcurrentHashMap.newKeySet(); // by their last answer
+    private final    List<Member>                                    members; // the others, in no other order
+    private          Object                                          catchingUp; // whoever does now; guarded by this
+    private          long                                            lastStep; // of that; guarded by this
     private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
@@ -154,6 +157,7 @@ public class ChRbcGossip {
                                      getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
         // A turn with itself brings nothing
         others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
+        members = List.copyOf(others);
         committee = others.stream().map(Member::getId).collect(Collectors.toUnmodifiableSet());
         push = new Push(id, member.getId(), others, this::send, processor::sync, this::lacking,
                         scheduler);
@@ -346,13 +350,8 @@ public class ChRbcGossip {
         final long start = System.nanoTime();
         Threads.start(scheduler, Utils.wrapped(() -> {
             try (var link = comm.connect(partner)) {
-                if (link != null) {
-                    var update = Optional.ofNullable(gossipRound(link));
-                    handle(update, link);
-                    if (update.isPresent()) { // it answers
-                        catchUp(update.get(), link);
-                        askForLost(partner.getId(), link);
-                    }
+                if (exchange(partner, link)) {
+                    askForLost(partner.getId(), link);
                 }
             } catch (IOException e) {
                 log.debug("Error closing", e);
@@ -362,54 +361,118 @@ public class ChRbcGossip {
                     metrics.recordGossipRoundDuration(System.nanoTime() - start);
                 }
             }
+            catchUp();
         }, log));
     }
 
     /**
-     * Go on with a partner that is ahead, for as long as that has this member output more. One exchange brings only the next
-     * few units of each creator, so with one in a turn it would take many rounds to get there, and the others may wait for it.
+     * Go on with those that are ahead for as long as that has this member output more. One exchange brings only the next few
+     * units of each creator, so with one in a turn it would take many rounds to get there, and the others may wait for it.
      * That is so for a member that was away, and then for the others: it makes a unit on each level it missed, faster than they
      * take them.
      * <p>
-     * What an exchange brought is output once enough of the others have voted on it. They may be fetching it as well, so the
-     * next exchange can come too soon, and a few are made before this gives up. One partner at a time is enough, as they would
-     * all send the same.
+     * It goes on with the same one while that helps, and then with the next: for units of long ago each has only its own votes
+     * left, and it takes those of a quorum. What an exchange brought can also wait for votes of members that are fetching it as
+     * well, so all are asked at least twice before this gives up. One exchange at a time, as they would all send the same units.
      */
-    void catchUp(Update update, Gossiper link) {
-        if (!processor.isAhead(update) || !catchingUp.compareAndSet(false, true)) {
+    void catchUp() {
+        final var turns = new Object();
+        if (!begin(turns)) {
             return;
         }
         try {
-            final var start = System.nanoTime();
+            final var partners = new ArrayList<>(members);
+            Entropy.secureShuffle(partners);
             var progress = processor.progress();
-            var since = start;
-            var last = update;
-            while (started.get() && processor.isAhead(last)) {
-                final var next = gossipRound(link);
-                if (next == null) {
-                    return;
-                }
-                handle(Optional.of(next), link);
-                last = next;
-                final var now = System.nanoTime();
-                final var reached = processor.progress();
-                if (reached != progress) {
-                    progress = reached;
-                    since = now;
-                } else if (now - since > NO_PROGRESS) {
-                    return;
-                } else {
+            var since = System.nanoTime();
+            for (int idle = 0; idle < 2 || System.nanoTime() - since < NO_PROGRESS; idle++) {
+                if (idle > 0) {
                     sleeper.sleep(PAUSE);
                 }
-                if (now - start > CATCHING_UP) {
+                var asked = false;
+                for (var partner : partners) {
+                    while (ahead.contains(partner.getId())) {
+                        if (!goesOn(turns)) {
+                            return;
+                        }
+                        if (!exchange(partner)) {
+                            break;
+                        }
+                        asked = true;
+                        final var reached = processor.progress();
+                        if (reached == progress) {
+                            break;
+                        }
+                        progress = reached;
+                        since = System.nanoTime();
+                        idle = 0;
+                    }
+                }
+                if (!asked) {
                     return;
                 }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            catchingUp.set(false);
+            end(turns);
         }
+    }
+
+    /** One that waits for a member which does not answer is not in the way of the next */
+    private synchronized boolean begin(Object turns) {
+        final var now = System.nanoTime();
+        if (!started.get() || ahead.isEmpty() || catchingUp != null && now - lastStep < NO_ANSWER) {
+            return false;
+        }
+        catchingUp = turns;
+        lastStep = now;
+        return true;
+    }
+
+    private synchronized boolean goesOn(Object turns) {
+        if (!started.get() || catchingUp != turns) {
+            return false;
+        }
+        lastStep = System.nanoTime();
+        return true;
+    }
+
+    private synchronized void end(Object turns) {
+        if (catchingUp == turns) {
+            catchingUp = null;
+        }
+    }
+
+    /** One exchange, out of turn. @return false if there was none */
+    private boolean exchange(Member partner) {
+        if (!busy.add(partner.getId())) {
+            return false;
+        }
+        try (var link = comm.connect(partner)) {
+            return exchange(partner, link);
+        } catch (IOException e) {
+            log.debug("Error closing", e);
+            return false;
+        } finally {
+            busy.remove(partner.getId());
+        }
+    }
+
+    /** @return whether the partner answers */
+    private boolean exchange(Member partner, Gossiper link) {
+        final var update = link == null ? null : gossipRound(link);
+        if (update == null) {
+            ahead.remove(partner.getId());
+            return false;
+        }
+        handle(Optional.of(update), link);
+        if (processor.isAhead(update)) {
+            ahead.add(partner.getId());
+        } else {
+            ahead.remove(partner.getId());
+        }
+        return true;
     }
 
     private static boolean hasContent(Update update) {
