@@ -2964,14 +2964,8 @@ public class View {
                     return false;
                 }
             }
-            if (asking != null || !letIn || shunned.contains(id) || member.isAccused()) {
-                if (asking == null || asking.late) {
-                    asking = new Rejoin(currentView(), currentRound());
-                    rejoining.put(id, asking);
-                    await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
-                }
-                asking.run = note.getRun();
-                asking.epoch = note.getEpoch();
+            if (asking != null || !letIn) { // takeBack looks at whether it is accused or given up on
+                hasToComeBack(member, note);
             }
         }
         takeBack(member, note);
@@ -2994,6 +2988,18 @@ public class View {
             final var asking = rejoining.get(member.getId());
             return asking != null && asking.isOver(note);
         }
+    }
+
+    /** Under the monitor of the member. Its time begins, unless it is running already */
+    private void hasToComeBack(Participant member, NoteWrapper note) {
+        var asking = rejoining.get(member.getId());
+        if (asking == null || asking.late) {
+            asking = new Rejoin(currentView(), currentRound());
+            rejoining.put(member.getId(), asking);
+            await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
+        }
+        asking.run = note.getRun();
+        asking.epoch = note.getEpoch();
     }
 
     /** Under the monitor of the member */
@@ -3053,7 +3059,7 @@ public class View {
     }
 
     /** It is the member itself that asks, so it need not have a note that comes after the one held */
-    private void takeBack(Participant member, NoteWrapper note) {
+    void takeBack(Participant member, NoteWrapper note) {
         hasView(member.getId());
         final var usable = currentView().equals(note.currentView()) && isValidMask(note.getMask(), context);
         if (usable && addToView(note)) {
@@ -3065,6 +3071,9 @@ public class View {
                 return;
             }
             accused = member.isAccused();
+            if (accused || shunned.contains(member.getId())) {
+                hasToComeBack(member, note);
+            }
             stopRebuttalTimer(member); // and the accusations, or nobody could accuse it again
             takeOff(member.getId());
             // Another run may count its epochs from the start. It makes a later note once it hears of the one from before
