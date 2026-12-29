@@ -32,6 +32,12 @@ runs:
       shell: bash
       run: ./mvnw -batch-mode surefire:test -pl tron
 
+    # The same holds for the plugins that make the jar of the demonstration, which test-identity starts
+    - name: Package the demonstration once, for its plugins
+      if: inputs.compile == 'true' && steps.repository.outputs.cache-hit != 'true'
+      shell: bash
+      run: ./mvnw -batch-mode package -Pdocker -Ddocker.skip -DskipTests -pl examples/local-demo
+
     - name: Save Maven repository after compile
       if: inputs.compile == 'true' && steps.repository.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
