@@ -467,16 +467,12 @@ public class Ethereal {
 
     /**
      * What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later
-     *
-     * @return whether it is sent to them
      */
-    private boolean tell(Missing made) {
+    private void tell(Missing made) {
         final var listener = news;
-        if (listener == null || isSilent()) {
-            return false;
+        if (listener != null && !isSilent()) {
+            listener.accept(made);
         }
-        listener.accept(made);
-        return true;
     }
 
     private Processor openProcessor() {

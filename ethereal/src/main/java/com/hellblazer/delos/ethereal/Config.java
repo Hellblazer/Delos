@@ -442,11 +442,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         }
 
         /**
-         * How long a unit or vote that came from its own member is held before it is passed on to others that lack it. The
+         * How long a vote that came from its own member is held before it is passed on to others that lack it. The
          * default is 250 milliseconds. Its member sends it to all, so most have it by then, and the signature of a vote is
          * never checked. A few times what a message takes between the members is enough. Two members without a connection
-         * between them get each other's units and votes this much later. The member itself offers what it has sent to all after
-         * half of this.
+         * between them get each other's votes this much later.
          */
         public Builder setPassOnAfter(Duration passOnAfter) {
             if (passOnAfter.isNegative() || passOnAfter.toMillis() > 10_000) {
