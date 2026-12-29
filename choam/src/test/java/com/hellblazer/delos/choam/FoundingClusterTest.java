@@ -88,6 +88,7 @@ public class FoundingClusterTest {
     private       List<Member>       members;
     private       int                views  = 180; // from one checkpoint to the next, and one more
     private       int                epochsHeld = 30; // by a member
+    private       int                cycles = 10; // of the wait for the members, or for a block
 
     @BeforeEach
     public void before() throws Exception {
@@ -403,6 +404,72 @@ public class FoundingClusterTest {
         }
     }
 
+    /** It waits for the members of its committee and for nothing else, however long the wait without them is set to */
+    @Test
+    public void aMemberGoesOnFromItsStoreAsSoonAsItKnowsItsCommittee() throws Exception {
+        cycles = 1_000_000;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        nodes.get(0).stop();
+
+        var early = nodes.get(0).restarted(FOUNDERS - 1); // it does not know the last one yet
+        early.start();
+        Thread.sleep(2_000);
+        assertFalse(early.choam.active(), this::states);
+        early.see(FOUNDERS);
+        assertOneChain(nodes.values());
+        assertNotNull(producer(early), "it has its seat");
+
+        // what is submitted to it at once is executed
+        early.stop();
+        var back = early.restarted();
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> back.choam.active()), this::states);
+        var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("at once")).build();
+        back.choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
+    }
+
+    /** The others take its calls and don't answer, so that a round of gossip lasts until a call is given up */
+    @Test
+    public void aMemberGoesOnFromItsStoreWhileTheOthersDoNotAnswer() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        nodes.get(0).stop();
+        var answer = new CountDownLatch(1);
+        try {
+            nodes.values().forEach(n -> n.silent = answer);
+            var back = nodes.get(0).restarted();
+            back.start();
+            // less than one call may take, and the wait without the members is many rounds
+            assertTrue(Utils.waitForCondition(5_000, 1, () -> back.choam.active()), this::states);
+        } finally {
+            answer.countDown();
+        }
+        assertOneChain(nodes.values());
+    }
+
+    /** One of the committee is away for good. It is waited for, and then the member goes on without it */
+    @Test
+    public void aMemberGoesOnFromItsStoreWithoutOneOfItsCommittee() throws Exception {
+        cycles = 1;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        nodes.get(0).stop();
+        nodes.get(FOUNDERS - 1).stop();
+
+        var back = nodes.get(0).restarted(FOUNDERS - 1);
+        back.start();
+        Thread.sleep(500);
+        assertFalse(back.choam.active(), "it has not waited for the last one");
+        assertOneChain(List.of(back, nodes.get(1), nodes.get(2)));
+    }
+
     /** With the same files, which the one that is closed has given up */
     @Test
     public void aMemberThatIsClosedCanComeBackInTheSameProcess() throws Exception {
@@ -571,6 +638,7 @@ public class FoundingClusterTest {
         private final int           index;
         private final Router        router;
         private volatile CountDownLatch held; // keeps the next transaction from being executed
+        private volatile CountDownLatch silent; // keeps calls to this member from being answered
         private volatile boolean    stopped;
 
         private Node(int index, int seen) {
@@ -582,9 +650,16 @@ public class FoundingClusterTest {
             this.home = home;
             home.toFile().mkdirs();
             var member = (SigningMember) members.get(index);
-            router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(MOST), executor);
+            router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(MOST), Executors.newThreadPerTaskExecutor(call -> Thread.ofVirtual().unstarted(() -> {
+                var latch = silent;
+                if (latch != null) {
+                    awaitUninterruptibly(latch);
+                }
+                call.run();
+            })));
             var params = Parameters.newBuilder()
                                    .setCheckpointBlockDelta(views)
+                                   .setSynchronizationCycles(cycles)
                                    .setMvBuilder(
                                    new MvStoreBuilder().setFileName(home.resolve("blocks").toFile()))
                                    .setBootstrap(
@@ -654,15 +729,19 @@ public class FoundingClusterTest {
             return genesis == null ? null : genesis.hash;
         }
 
-        /** With the files as they are now. A member that was stopped has them open still, as it would end with its process */
         private Node restarted() throws IOException {
+            return restarted(FOUNDERS);
+        }
+
+        /** With the files as they are now. A member that was stopped has them open still, as it would end with its process */
+        private Node restarted(int seen) throws IOException {
             var copy = home.resolveSibling(home.getFileName() + "-restarted");
             try (var files = Files.walk(home)) {
                 for (var file : files.toList()) {
                     Files.copy(file, copy.resolve(home.relativize(file)));
                 }
             }
-            return new Node(index, FOUNDERS, copy);
+            return new Node(index, seen, copy);
         }
 
         private void see(int size) {

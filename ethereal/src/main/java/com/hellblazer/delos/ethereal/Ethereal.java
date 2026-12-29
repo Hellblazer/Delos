@@ -41,6 +41,7 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
@@ -105,6 +106,10 @@ public class Ethereal {
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
+    // whether this member has restarted within these epochs and may not have caught up. See isBehind()
+    private volatile     boolean                         catchingUp;
+    private final        AtomicInteger                   named        = new AtomicInteger(-1); // newest epoch heard of since
+    private volatile     Unit                            lastRestored; // of this member's units, null if it had none
     private volatile     Consumer<Missing>               news; // null if nobody wants to know
     private volatile     Runnable                        lacking      = () -> {
     };
@@ -175,9 +180,13 @@ public class Ethereal {
         Arrays.fill(farthest, -1);
         this.records = new OrderedEpochs(journal, conf.digestAlgorithm());
         this.restoring = !journal.entries().isEmpty();
+        this.catchingUp = restoring && conf.nProc() > 1;
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
                                     round -> {
                                         round.forEach(u -> unordered.remove(u.hash()));
+                                        if (catchingUp && round.stream().anyMatch(this::isMadeSinceRestart)) {
+                                            catchingUp = false;
+                                        }
                                         final var timing = round.getLast();
                                         if (timing.level() >= conf.lastLevel()) {
                                             resume(timing);
@@ -522,6 +531,7 @@ public class Ethereal {
                 if (isSilent()) {
                     return builder.build();
                 }
+                hear(gossip.getHavesList().stream().mapToInt(Have::getEpoch));
                 final var haves = new HashSet<Integer>();
                 final var answered = new HashMap<Adder, Have>();
                 gossip.getHavesList().forEach(have -> {
@@ -564,6 +574,7 @@ public class Ethereal {
                 if (isSilent()) {
                     return builder.build();
                 }
+                hear(update.getMissingsList().stream().mapToInt(Missing::getEpoch));
                 final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing, seatOf(partner));
@@ -719,6 +730,7 @@ public class Ethereal {
             creator.start();
         } else {
             noMoreOwnUnitsBefore(own.stream().mapToInt(Unit::epoch).max().getAsInt());
+            lastRestored = own.getLast();
             creator.restore(own);
         }
         final var from = own.isEmpty() ? 0 : own.getLast().epoch();
@@ -727,11 +739,33 @@ public class Ethereal {
     }
 
     /**
-     * Whether this member is behind the others and makes no units until it has caught up, so that nothing it is given now
-     * is ordered before then
+     * Whether what this member puts into its units now is not ordered soon, or not at all: it waits, or it has restarted and
+     * is not in the epoch yet that others are in. Those have ended the epochs before without its units. It does not know
+     * that until it has heard from one of them.
+     * <p>
+     * What they name is not proven, and one can name an epoch that nobody is in. That has no effect any more once a unit is
+     * ordered that this member has made since the restart.
      */
-    public boolean isWaiting() {
-        return creator.isWaiting();
+    public boolean isBehind() {
+        return creator.isWaiting() || catchingUp;
+    }
+
+    /** The epochs that a peer names in a message which names the newest it is in */
+    private void hear(IntStream epochs) {
+        if (!catchingUp) {
+            return;
+        }
+        final var newest = epochs.max();
+        if (newest.isPresent() && !creator.isBefore(named.accumulateAndGet(newest.getAsInt(), Math::max))) {
+            log.info("Caught up in epoch: {} on: {}", named, config.logLabel());
+            catchingUp = false;
+        }
+    }
+
+    private boolean isMadeSinceRestart(Unit u) {
+        final var last = lastRestored;
+        return !restoring && u.creator() == config.pid() && (last == null || u.epoch() > last.epoch()
+        || u.epoch() == last.epoch() && u.height() > last.height());
     }
 
     /**
