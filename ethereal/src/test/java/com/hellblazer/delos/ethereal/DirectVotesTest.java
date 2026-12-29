@@ -369,6 +369,47 @@ public class DirectVotesTest {
         }
     }
 
+    /** All stopped after they had voted and before any had committed */
+    @Test
+    public void prevotesFromBeforeARestartAreSent() throws Exception {
+        committee(4);
+        var logs = List.of(new ArrayList<LogEntry>(), new ArrayList<LogEntry>(), new ArrayList<LogEntry>());
+        for (int i = 1; i < 4; i++) {
+            nodes.set(i, logged(i, logs.get(i - 1)));
+        }
+        var units = IntStream.range(1, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        for (int i = 1; i < 4; i++) { // each gets the units, and none the votes: all have prevoted, none committed
+            for (var u : units) {
+                if (u.creator() != i) {
+                    nodes.get(i).updateFrom(missing().addUnits(u.toPreUnit_s()).build(), (short) u.creator());
+                }
+            }
+        }
+        for (int i = 1; i < 4; i++) {
+            var again = logged(i, new ArrayList<>());
+            again.restore(List.copyOf(logs.get(i - 1)));
+            nodes.set(i, again);
+        }
+        gossipAmong(1, 2, 3);
+        for (int i = 1; i < 4; i++) {
+            assertEquals(List.of(0, 1, 1, 1), nodes.get(i).have().getOutputList());
+        }
+    }
+
+    /** With sums over more than that, those of two members can differ until the epoch ends */
+    @Test
+    public void sumsAreOfWhatFollowsTheOutput() throws Exception {
+        committee(4);
+        var units = IntStream.range(0, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(0, 1, 2, 3);
+        var have = nodes.get(0).have();
+        assertEquals(List.of(1, 1, 1, 1), have.getOutputList());
+        assertEquals(List.of(), have.getCommitSumsList(), "commits of what is output");
+        assertEquals(List.of(), have.getPrevoteSumsList(), "prevotes of what is output");
+    }
+
     /** It would have to check each of them, and the one that sends them each it had not checked yet */
     @Test
     public void oneThatIsBackIsSentNoVotesForWhatItHasOutput() throws Exception {

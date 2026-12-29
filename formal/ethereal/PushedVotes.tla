@@ -8,7 +8,7 @@
 \* UnitVotes, with what each member has been told. A member sends its units and votes
 \* to all others as it makes them (Push). Such a message may be lost, and may come in
 \* any order. Gossip brings all that the partner has, but no votes for a unit that the member has output
-\* (Adder.needsVotes). What was told is gone after a crash.
+\* (Votes). What was told is gone after a crash.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS Correct, Faulty, Units, NoUnit, F, MaxCrashes,
           PrevoteQuorum, \* prevotes needed to commit. n - f
