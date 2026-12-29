@@ -786,13 +786,17 @@ public class FoundingClusterTest {
         }
 
         private boolean lacksEarlyBlocks() {
-            // the first is a checkpoint, and that and the one after it stay
+            // the first is a checkpoint and stays. So do those that begin a view: that is the third if nothing was written in
+            // the first view
             var all = BlockReplication.newBuilder()
                                       .setFrom(3)
-                                      .setTo(3)
+                                      .setTo(2)
                                       .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
                                       .build();
-            return choam.fetchBlocks(all).getBlocksCount() == 0 && checkpoint() > 3;
+            return checkpoint() > 3 && choam.fetchBlocks(all)
+                                            .getBlocksList()
+                                            .stream()
+                                            .allMatch(b -> b.getBlock().hasReconfigure());
         }
 
         private Digest genesis() {
