@@ -467,6 +467,20 @@ public class Adder {
         });
     }
 
+    /**
+     * Whether one that has output this much of each creator's chain is further than the units go which are taken here now. It
+     * then has more for this member as soon as these are output
+     */
+    boolean isPassedBy(List<Integer> output) {
+        final var own = readLocked(this::output);
+        for (int i = 0; i < Math.min(own.size(), output.size()); i++) {
+            if (output.get(i) - own.get(i) >= WINDOW) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Loops, as the units which a higher round admits may be output and so raise it again
     private void follow() {
         while (noMoreOwnUnits) {

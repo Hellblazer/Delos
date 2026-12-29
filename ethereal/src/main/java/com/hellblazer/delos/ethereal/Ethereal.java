@@ -435,6 +435,11 @@ public class Ethereal {
             }
 
             @Override
+            public boolean isAhead(Update update) {
+                return open.isAhead(update);
+            }
+
+            @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
             }
@@ -596,6 +601,14 @@ public class Ethereal {
             @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
+            }
+
+            @Override
+            public boolean isAhead(Update update) {
+                return !isSilent() && update.getMissingsList().stream().anyMatch(missing -> {
+                    final var epoch = retreiveEpoch(missing.getEpoch());
+                    return epoch != null && epoch.adder().isPassedBy(missing.getHaves().getOutputList());
+                });
             }
 
             @Override

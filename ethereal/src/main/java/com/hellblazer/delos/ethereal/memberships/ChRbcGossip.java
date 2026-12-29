@@ -61,6 +61,8 @@ public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
     // how long a member goes on asking for what it lost before it lets the partner gossip again
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
+    // how long a member that is behind goes on with one partner
+    private static final long     CATCHING_UP = TimeUnit.MILLISECONDS.toNanos(200);
     // the first round, each after it takes twice as long until that is the interval
     private static final Duration FIRST_ROUND = Duration.ofMillis(20);
 
@@ -86,6 +88,7 @@ public class ChRbcGossip {
     private          Sleeper                                         sleeper  = Thread::sleep;
     private final    long                                            slowest; // round, in nanoseconds
     private final    AtomicBoolean                                   lacking  = new AtomicBoolean(true); // something, in this round
+    private final    AtomicBoolean                                   catchingUp = new AtomicBoolean(); // with one of the others
     private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
@@ -344,6 +347,7 @@ public class ChRbcGossip {
                     var update = Optional.ofNullable(gossipRound(link));
                     handle(update, link);
                     if (update.isPresent()) { // it answers
+                        catchUp(update.get(), link);
                         askForLost(partner.getId(), link);
                     }
                 }
@@ -356,6 +360,38 @@ public class ChRbcGossip {
                 }
             }
         }, log));
+    }
+
+    /**
+     * Go on with a partner that is ahead for as long as each exchange brings something. One brings only the next few units of
+     * each creator, so at one exchange in a turn it would take a member that was away many rounds to get there, and the
+     * others may wait for it. One partner at a time is enough, as they would all send the same.
+     */
+    void catchUp(Update update, Gossiper link) {
+        if (!hasContent(update) || !processor.isAhead(update) || !catchingUp.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            final var start = System.nanoTime();
+            var last = update;
+            while (started.get() && hasContent(last) && processor.isAhead(last)
+            && System.nanoTime() - start < CATCHING_UP) {
+                final var next = gossipRound(link);
+                if (next == null) {
+                    return;
+                }
+                handle(Optional.of(next), link);
+                last = next;
+            }
+        } finally {
+            catchingUp.set(false);
+        }
+    }
+
+    private static boolean hasContent(Update update) {
+        return update.getMissingsList()
+                     .stream()
+                     .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0);
     }
 
     /**
@@ -476,9 +512,7 @@ public class ChRbcGossip {
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
                 link.update(ContextUpdate.newBuilder().setUpdate(u).build());
-                if (u.getMissingsList()
-                     .stream()
-                     .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0)) {
+                if (hasContent(u)) {
                     lacking(); // there, and so perhaps at others
                 }
             }

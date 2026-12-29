@@ -69,6 +69,7 @@ public class SlowerGossipTest {
     };
     private final List<Member>                asked     = new CopyOnWriteArrayList<>();
     private       ChRbcGossip                 gossip;
+    private       Gossiper                    link;
     private       int                         others    = 1;
     private       Duration                    slowest   = Duration.ofMillis(16);
 
@@ -148,6 +149,41 @@ public class SlowerGossipTest {
         verify(processor).whenNews(any());
     }
 
+    /** One that is behind does not wait for its next turn while an exchange brings something */
+    @Test
+    public void goesOnWithOneThatIsAhead() {
+        create(HAVES, false);
+        when(link.gossip(any())).thenReturn(VOTES, VOTES, VOTES, HAVES);
+        when(processor.isAhead(any())).thenReturn(true);
+        gossip.start(Duration.ofSeconds(10));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges() == 4), "exchanges: " + exchanges());
+        assertEquals(1, asked.size());
+        verify(processor, times(4)).update(any(), any());
+    }
+
+    @Test
+    public void doesNotGoOnWithOneThatIsNotAhead() {
+        create(HAVES, false);
+        when(link.gossip(any())).thenReturn(VOTES);
+        gossip.start(Duration.ofMillis(2));
+        eventually(6);
+        assertTrue(exchanges() <= asked.size(), "exchanges: " + exchanges() + " turns: " + asked.size());
+    }
+
+    /** A faulty partner cannot keep it for longer than this, whatever it sends */
+    @Test
+    public void goesOnForAShortWhileOnly() {
+        create(HAVES, false);
+        when(link.gossip(any())).thenReturn(VOTES);
+        when(processor.isAhead(any())).thenReturn(true);
+        gossip.start(Duration.ofMillis(2));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 3), "turns: " + asked.size());
+    }
+
+    private long exchanges() {
+        return mockingDetails(link).getInvocations().stream().filter(i -> i.getMethod().getName().equals("gossip")).count();
+    }
+
     private void start(Update toSend, boolean down) {
         create(toSend, down);
         gossip.start(Duration.ofMillis(2));
@@ -166,7 +202,7 @@ public class SlowerGossipTest {
             when(other.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("other " + i));
             members.add(other);
         }
-        var link = mock(Gossiper.class);
+        link = mock(Gossiper.class);
         when(link.getMember()).thenReturn(members.getLast());
         when(link.gossip(any())).thenReturn(HAVES);
         CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);

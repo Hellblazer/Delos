@@ -102,6 +102,14 @@ public interface Processor {
     }
 
     /**
+     * @param update - an answer of a partner, which {@link #update(Update)} has taken already
+     * @return whether the partner is so far ahead that another exchange with it brings more at once
+     */
+    default boolean isAhead(Update update) {
+        return false;
+    }
+
+    /**
      * Tell the listener when this member lacks something that others have, or may do: gossip has just brought it something,
      * what it holds waits for longer than it should, or it is behind. Gossip then goes faster again. It is called by the
      * threads which bring the messages, often again for the same reason.
