@@ -151,7 +151,7 @@ public class LostPushesTest {
         }
     }
 
-    /** Only messages of gossip say what their sender has */
+    /** Only messages of gossip say what their sender has. The last one of an exchange does not, and is lost here too */
     private record OnlyGossip(Processor to) implements Processor {
         @Override
         public void updateFrom(Update update, Digest partner) {

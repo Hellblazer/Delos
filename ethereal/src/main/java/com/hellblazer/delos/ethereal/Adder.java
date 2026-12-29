@@ -472,13 +472,18 @@ public class Adder {
 
     /** What the partner lacks, as far as there is room for it in the response, which already counts what is asked of it */
     Missing updateFor(Have haves, Have mine, Room room) {
+        return lackedBy(haves, room).setHaves(mine).build();
+    }
+
+    /** What the partner lacks, as far as there is room for it, without what this member has */
+    Missing.Builder lackedBy(Have haves, Room room) {
         assert haves.getEpoch() == epoch : "Have from incorrect epoch: " + haves.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
         return readLocked(() -> {
             final var builder = Missing.newBuilder();
             builder.setEpoch(epoch);
             Adder.this.update(haves, builder, room);
-            return builder.setHaves(mine).build();
+            return builder;
         });
     }
 

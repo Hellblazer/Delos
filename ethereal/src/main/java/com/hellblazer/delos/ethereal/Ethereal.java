@@ -585,7 +585,7 @@ public class Ethereal {
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
-                answer(haves, List.of(), builder);
+                answerLast(haves, builder);
                 journal.sync();
                 return builder.build();
             }
@@ -643,6 +643,20 @@ public class Ethereal {
         });
         Room.offer(own.entrySet(), e -> response.addMissings(
         e.getKey().updateFor(partners.get(e.getKey()), e.getValue(), room)));
+    }
+
+    /**
+     * Add what the partner lacks of each epoch to the last message of an exchange. Nothing comes back for it, so it does not
+     * say what this member has, and has nothing in it if the partner lacks nothing: it is not sent then.
+     */
+    private static void answerLast(Map<Adder, Have> partners, Update.Builder last) {
+        final var room = new Room();
+        Room.offer(partners.entrySet(), e -> {
+            final var lacked = e.getKey().lackedBy(e.getValue(), room);
+            if (lacked.getUnitsCount() + lacked.getPrevotesCount() + lacked.getCommitsCount() > 0) {
+                last.addMissings(lacked);
+            }
+        });
     }
 
     public void start() {

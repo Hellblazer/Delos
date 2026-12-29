@@ -22,6 +22,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -219,9 +220,37 @@ public class AdaptiveGossipRateTest {
         assertTrue(gossip != null);
     }
 
+    /** A member that starts after others has lost what they sent, and must not wait a whole round for it */
+    @Test
+    void theFirstRoundsAreShort() throws Exception {
+        var asked = new AtomicInteger();
+        createGossip(() -> 0, new MinimalProcessor() {
+            @Override
+            public Gossip gossip(Digest context) {
+                asked.incrementAndGet();
+                return super.gossip(context);
+            }
+        }).start(Duration.ofMinutes(10));
+        assertTrue(Utils.waitForCondition(10_000, () -> asked.get() >= 4), "asked: " + asked);
+    }
+
+    @Test
+    void theRoundsGrowToTheInterval() {
+        var interval = Duration.ofMillis(250);
+        assertEquals(List.of(20L, 40L, 80L, 160L, 250L, 250L),
+                     IntStream.range(0, 6).mapToObj(i -> ChRbcGossip.roundOf(i, interval).toMillis()).toList());
+        assertEquals(interval, ChRbcGossip.roundOf(Integer.MAX_VALUE, interval));
+        assertEquals(Duration.ofMillis(5), ChRbcGossip.roundOf(0, Duration.ofMillis(5)));
+    }
+
     // ==================== Helper Methods ====================
 
     private ChRbcGossip createGossipWithAdaptiveRate(java.util.function.IntSupplier pendingUnitsSupplier)
+    throws Exception {
+        return createGossip(pendingUnitsSupplier, new MinimalProcessor());
+    }
+
+    private ChRbcGossip createGossip(java.util.function.IntSupplier pendingUnitsSupplier, Processor processor)
     throws Exception {
         var membershipList = new ArrayList<Member>(members);
 
@@ -232,8 +261,6 @@ public class AdaptiveGossipRateTest {
         var localServer = new LocalServer(prefix, members.get(0))
             .router(ServerConnectionCache.newBuilder());
         routers.add(localServer);
-
-        var processor = new MinimalProcessor();
 
         var gossip = new ChRbcGossip(
             contextId,

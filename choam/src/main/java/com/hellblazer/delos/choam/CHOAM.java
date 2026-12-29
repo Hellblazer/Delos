@@ -173,7 +173,8 @@ public class CHOAM implements ConsensusEngine {
         var bContext = new DelegatedContext<>(params.context());
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
-                                            gossipAdapter(params.digestAlgorithm()));
+                                            gossipAdapter(params.digestAlgorithm()),
+                                            new AppliedHeight(blockChainState::getHead));
         combine.registerHandler((_, messages) -> Threads.start(scheduler, () -> {
             if (!controlState.isStarted()) {
                 return;
@@ -1813,7 +1814,16 @@ public class CHOAM implements ConsensusEngine {
     static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
         return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
                                   _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
-                                  _ -> null);
+                                  _ -> null, CHOAM::heightOf);
+    }
+
+    private static Long heightOf(ByteString any) {
+        try {
+            var block = CertifiedBlock.parseFrom(any).getBlock();
+            return block.hasHeader() ? block.getHeader().getHeight() : null;
+        } catch (InvalidProtocolBufferException e) {
+            return null;
+        }
     }
 
     /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
