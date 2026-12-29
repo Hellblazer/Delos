@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -140,7 +141,9 @@ public class ThreadsTest {
                                 new ThreadPoolExecutor.AbortPolicy());
         var go = new CountDownLatch(1);
         var ended = new AtomicBoolean();
-        pool.execute(() -> assertEquals("pool", Thread.currentThread().getName()));
+        var name = new CompletableFuture<String>();
+        pool.execute(() -> name.complete(Thread.currentThread().getName()));
+        assertEquals("pool", name.get(30, TimeUnit.SECONDS));
         pool.execute(() -> {
             try {
                 go.await();
@@ -155,6 +158,33 @@ public class ThreadsTest {
         go.countDown();
         assertTrue(threads.awaitTermination(LONG));
         assertTrue(ended.get());
+    }
+
+    /** The pool goes on with another thread, before it is shut down */
+    @Test
+    public void aThreadOfAPoolThatFailsHasEnded() throws Exception {
+        var threads = new Threads();
+        var pool = Threads.pool(threads.scheduler(), "pool", 1, new LinkedBlockingQueue<>(),
+                                new ThreadPoolExecutor.AbortPolicy());
+        var go = new CountDownLatch(1);
+        var waited = new CompletableFuture<Boolean>();
+        pool.execute(() -> {
+            throw new IllegalStateException("expected by the test");
+        });
+        // It waits for all but itself, and the one that failed is no longer there
+        pool.execute(() -> {
+            try {
+                waited.complete(threads.awaitTermination(LONG));
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(waited.get(40, TimeUnit.SECONDS));
+        pool.shutdown();
+        assertFalse(threads.awaitTermination(SHORT));
+        go.countDown();
+        assertTrue(threads.awaitTermination(LONG));
     }
 
     private void race(int round, Threads threads, Runnable work, Runnable shutdown) throws Exception {
