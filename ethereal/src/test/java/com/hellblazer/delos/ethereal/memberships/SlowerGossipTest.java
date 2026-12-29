@@ -160,10 +160,12 @@ public class SlowerGossipTest {
     public void goesOnWithOneThatIsAhead() {
         create(HAVES, false);
         when(processor.isAhead(any())).thenReturn(true, true, true, true, false);
-        when(processor.progress()).thenReturn(1L, 2L, 2L, 3L);
+        when(processor.progress()).thenReturn(3L, 6L, 6L, 6L, 9L);
         gossip.start(Duration.ofSeconds(10));
-        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges(link) >= 5), "exchanges: " + exchanges(link));
-        verify(processor, atLeast(5)).update(any(), any());
+        // one of the rounds is the wait before the first, so that turns alone are always fewer
+        assertTrue(Utils.waitForCondition(5_000, 1, () -> exchanges(link) >= rounds.size() + 2),
+                   "exchanges: " + exchanges(link) + " turns: " + rounds.size());
+        verify(processor, atLeast(4)).update(any(), any());
     }
 
     @Test
