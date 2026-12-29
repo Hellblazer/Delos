@@ -88,6 +88,11 @@ class Names {
     /** The sum of each level, without those above the last that has any */
     synchronized List<Long> sums() {
         renew();
+        return toSend(sums);
+    }
+
+    /** Without those above the last that has any */
+    static List<Long> toSend(long[] sums) {
         var top = SUMS;
         while (top > 0 && sums[top - 1] == 0) {
             top--;
@@ -102,15 +107,21 @@ class Names {
      */
     synchronized boolean[] differing(List<Long> others) {
         renew();
-        final var differing = new boolean[SUMS];
-        for (int i = 0; i < SUMS; i++) {
-            differing[i] = others.isEmpty() || sums[i] != (i < others.size() ? others.get(i) : 0);
-        }
+        final var differing = differing(sums, others);
         if (any(differing)) {
             used++;
         }
         if (used >= uses) {
             forget();
+        }
+        return differing;
+    }
+
+    /** The levels at which others have not the same sums as these, or all if there are none of others */
+    static boolean[] differing(long[] sums, List<Long> others) {
+        final var differing = new boolean[SUMS];
+        for (int i = 0; i < SUMS; i++) {
+            differing[i] = others.isEmpty() || sums[i] != (i < others.size() ? others.get(i) : 0);
         }
         return differing;
     }
