@@ -34,12 +34,18 @@ import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
 import static org.junit.jupiter.api.Assertions.*;
@@ -308,6 +314,59 @@ public class ShownKeysTest {
 
     private static X509Certificate certificate(ControlledIdentifier<?> id) {
         return id.provision(Instant.now(), Duration.ofHours(1), SignatureAlgorithm.DEFAULT).getX509Certificate();
+    }
+
+    @Test
+    public void aCertificateCountsInItsTimeOnly() throws Exception {
+        known.learn(owner.id.getIdentifier(), owner.log());
+        var certificate = owner.certificate();
+        var begin = certificate.getNotBefore().toInstant();
+        var end = certificate.getNotAfter().toInstant();
+        var skew = StereotomyValidator.CLOCK_SKEW;
+
+        for (var when : List.of(begin, end, begin.minus(skew), end.plus(skew))) {
+            var at = at(when);
+            at.validate(certificate);
+            at.validateAgain(certificate);
+        }
+        var early = at(begin.minus(skew).minusSeconds(1));
+        assertThrows(CertificateNotYetValidException.class, () -> early.validate(certificate));
+        assertThrows(CertificateNotYetValidException.class, () -> early.validateAgain(certificate));
+        var late = at(end.plus(skew).plusSeconds(1));
+        assertThrows(CertificateExpiredException.class, () -> late.validate(certificate));
+        assertThrows(CertificateExpiredException.class, () -> late.validateAgain(certificate));
+    }
+
+    /** What was found when the connection was made is kept, but not for longer than the certificate is valid */
+    @Test
+    public void aConnectionEndsWithItsCertificate() throws Exception {
+        known.learn(owner.id.getIdentifier(), owner.log());
+        var certificate = owner.certificate();
+        var now = new AtomicReference<>(certificate.getNotBefore().toInstant());
+        var clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+        var validator = new StereotomyValidator(known, clock);
+        validator.validateAgain(certificate);
+        now.set(certificate.getNotAfter().toInstant().plus(StereotomyValidator.CLOCK_SKEW).plusSeconds(1));
+        assertThrows(CertificateExpiredException.class, () -> validator.validateAgain(certificate));
+    }
+
+    private StereotomyValidator at(Instant when) {
+        return new StereotomyValidator(known, Clock.fixed(when, ZoneOffset.UTC));
     }
 
     /** Those with one seed have the same identifier and the same next key */
