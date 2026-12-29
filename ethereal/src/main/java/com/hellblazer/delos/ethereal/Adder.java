@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -127,9 +128,8 @@ public class Adder {
     private final        int                        epoch;
     private final        Set<Digest>                failed;
     private final        ReentrantReadWriteLock     lock            = new ReentrantReadWriteLock(true);
-    private final        Predicate<Missing>         news;
+    private final        Consumer<Missing>          news;
     private              Missing.Builder            made; // since the lock was taken, null if nothing. Guarded by it
-    private final        List<Digest>               madeNames       = new ArrayList<>(); // of what was made. Guarded by it
     private final        int                        maxSize;
     private final        EtherealMetrics            metrics;
     private final        Map<Long, List<Waiting>>   missing         = new TreeMap<>();
@@ -149,9 +149,6 @@ public class Adder {
      */
     private final        Map<Digest, Long>          unproven        = new ConcurrentHashMap<>();
     private final        long                       started         = System.nanoTime();
-    /** What its own member has sent to all others a moment ago, and until when it is left to that. See {@link #isOnItsWay} */
-    private final        Map<Digest, Long>          onItsWay        = new ConcurrentHashMap<>();
-    private volatile     long                       forgotten; // when those that have arrived were last removed from it
     /** The heights of each creator at which this member has given its one prevote */
     private final        Map<Short, BitSet>         prevoted        = new HashMap<>();
     private final        Verifier[]                 verifiers;
@@ -226,18 +223,19 @@ public class Adder {
      */
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
-        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE, _ -> false);
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE, _ -> {
+        });
     }
 
     /**
      * @param journal - what this member's units and votes are written to, before the lock is released and so before a
      *                peer can be told of them
      * @param news    - told of the units and votes this member makes, when it has made them and without the lock held.
-     *                What the journal has of them may not be on the disk yet. Says whether it sends them to all others
+     *                What the journal has of them may not be on the disk yet
      */
     Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
           BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches,
-          ConsensusLog journal, Predicate<Missing> news) {
+          ConsensusLog journal, Consumer<Missing> news) {
         this.news = news;
         this.journal = journal;
         this.vouches = vouches;
@@ -309,7 +307,6 @@ public class Adder {
             commitVotes.clear();
             prevoteVotes.clear();
             unproven.clear();
-            onItsWay.clear();
             namesOfUnits.forget();
             prevotes.clear();
             commits.clear();
@@ -428,7 +425,7 @@ public class Adder {
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             write(wpu); // a unit which is held is offered to others
             hold(wpu.hash(), wpu);
-            made(wpu.hash()).addUnits(wpu.serialized());
+            made().addUnits(wpu.serialized());
             checkIfMissing(wpu);
             prevote(wpu);
             commit(wpu);
@@ -559,9 +556,6 @@ public class Adder {
                     }
                     if (waiting.containsKey(p.hash) || dag.contains(p.hash)) {
                         took.set(true);
-                        if (PreUnit.decode(p.unit.getId()).creator() == partner) {
-                            isSent(p.hash, conf.passOnAfterMs());
-                        }
                     }
                 }
             });
@@ -1333,7 +1327,7 @@ public class Adder {
             wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
             commitVotes.add(sc.hash());
-            made(sc.hash()).addCommits(sc.signed());
+            made().addCommits(sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
                 metrics.incrementUnitsCommitted();
@@ -1405,48 +1399,23 @@ public class Adder {
      * @param call
      * @return
      */
-    private Missing.Builder made(Digest name) {
+    private Missing.Builder made() {
         if (made == null) {
             made = Missing.newBuilder().setEpoch(epoch);
         }
-        madeNames.add(name);
         return made;
     }
 
     /** Release the lock, and tell what was made while it was held */
     private void release(ReentrantReadWriteLock.WriteLock writeLock) {
         final var done = writeLock.getHoldCount() == 1 ? made : null;
-        final var names = done == null ? List.<Digest>of() : List.copyOf(madeNames);
         if (done != null) {
             made = null;
-            madeNames.clear();
         }
         writeLock.unlock();
-        if (done != null && news.test(done.build())) {
-            names.forEach(name -> isSent(name, conf.passOnAfterMs() / 2));
+        if (done != null) {
+            news.accept(done.build());
         }
-    }
-
-    /** Its own member has just sent this to all others */
-    private void isSent(Digest name, long millis) {
-        final var now = System.nanoTime() - started;
-        final var most = TimeUnit.MILLISECONDS.toNanos(conf.passOnAfterMs());
-        if (now - forgotten > most) {
-            forgotten = now;
-            onItsWay.values().removeIf(until -> now >= until);
-        }
-        if (millis > 0) {
-            onItsWay.put(name, now + TimeUnit.MILLISECONDS.toNanos(millis));
-        }
-    }
-
-    /**
-     * Whether others get this from its own member about now. It is not offered to them meanwhile, as most would get it twice.
-     * What gossip brings is then mostly what was lost, and that tells it how fast to go
-     */
-    private boolean isOnItsWay(Digest name, long now) {
-        final var until = onItsWay.get(name);
-        return until != null && now < until;
     }
 
     /** Whether a unit is held for longer than it takes to output it, so that something of it may be lost */
@@ -1553,12 +1522,10 @@ public class Adder {
      */
     private void missing(BloomFilter<Digest> have, List<Integer> output, Missing.Builder builder, Room room) {
         var pus = new TreeMap<Digest, PreUnit_s>();
-        final var now = System.nanoTime() - started;
         dag.missing(have, output, WINDOW, pus);
-        pus.keySet().removeIf(name -> isOnItsWay(name, now));
         waiting.entrySet()
                .stream()
-               .filter(e -> !have.contains(e.getKey()) && !isOnItsWay(e.getKey(), now))
+               .filter(e -> !have.contains(e.getKey()))
                .filter(e -> !failed.contains(e.getKey()))
                .forEach(e -> pus.putIfAbsent(e.getKey(), e.getValue().serialized()));
         // The partner takes the WINDOW heights which follow what it has of a creator's chain, so of the units it lacks
@@ -1631,7 +1598,7 @@ public class Adder {
         prevoted.computeIfAbsent(wpu.creator(), _ -> new BitSet()).set(wpu.height());
         signedPrevotes.put(spv.hash(), spv.signed());
         prevoteVotes.add(spv.hash());
-        made(spv.hash()).addPrevotes(spv.signed());
+        made().addPrevotes(spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {
             metrics.incrementUnitsProposed();
@@ -1866,14 +1833,14 @@ public class Adder {
         var commits = new ArrayList<Signed<SignedCommit>>();
         final var hadCommits = BloomFilter.<Digest>from(have.getHaveCommits());
         commitVotes.differing(output, all ? List.of() : have.getCommitSumsList(), (name, c) -> {
-            if (mayBePassedOn(name, now) && !isOnItsWay(name, now) && !hadCommits.contains(name)) {
+            if (mayBePassedOn(name, now) && !hadCommits.contains(name)) {
                 commits.add(new Signed<>(name, c));
             }
         });
         var prevotes = new ArrayList<Signed<SignedPreVote>>();
         final var hadPrevotes = BloomFilter.<Digest>from(have.getHavePreVotes());
         prevoteVotes.differing(output, all ? List.of() : have.getPrevoteSumsList(), (name, p) -> {
-            if (mayBePassedOn(name, now) && !isOnItsWay(name, now) && !hadPrevotes.contains(name)) {
+            if (mayBePassedOn(name, now) && !hadPrevotes.contains(name)) {
                 prevotes.add(new Signed<>(name, p));
             }
         });

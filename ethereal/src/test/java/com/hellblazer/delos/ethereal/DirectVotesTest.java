@@ -248,7 +248,8 @@ public class DirectVotesTest {
         var config = config(pid, Duration.ZERO);
         return new Adder(0, new Dag.DagImpl(config, 0), 1024 * 1024, config, new HashSet<>(),
                          members.toArray(Verifier[]::new), new BlacklistStore.InMemoryBlacklistStore(), null,
-                         _ -> !doubting.contains(pid), journal, _ -> false);
+                         _ -> !doubting.contains(pid), journal, _ -> {
+        });
     }
 
     private static List<EntryCase> kinds(List<LogEntry> log) {
