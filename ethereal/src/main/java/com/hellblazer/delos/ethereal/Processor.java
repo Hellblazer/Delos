@@ -64,10 +64,12 @@ public interface Processor {
 
     /**
      * Second phase, update the receiver state from the supplied update. Return an update based on the current state and
-     * the haves of the supplied update
+     * the haves of the supplied update. It is the last of the exchange, so it does not say what the receiver has, and it is
+     * empty if the partner lacks nothing
      *
      * @param update - the Update from the partner
-     * @return the Update from the current state of the receiver and the have state of the supplied update
+     * @return the Update from the current state of the receiver and the have state of the supplied update. An empty one need
+     * not be sent
      */
     Update update(Update update);
 
@@ -97,6 +99,19 @@ public interface Processor {
      * consensus and must not wait for anything. What it does not pass on, gossip does.
      */
     default void whenNews(Consumer<Missing> listener) {
+    }
+
+    /**
+     * @param update - an answer of a partner, which {@link #update(Update)} has taken already
+     * @return whether the partner says it has output so much more that it will not all come with the next exchange
+     */
+    default boolean isAhead(Update update) {
+        return false;
+    }
+
+    /** Another number each time this member has output more */
+    default long progress() {
+        return 0;
     }
 
     /**

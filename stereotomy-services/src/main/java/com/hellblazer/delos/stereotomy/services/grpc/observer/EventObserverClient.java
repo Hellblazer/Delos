@@ -23,7 +23,9 @@ import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyEventsContext;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoEventObserver;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -33,16 +35,20 @@ public class EventObserverClient implements EventObserverService {
     private final ManagedServerChannel    channel;
     private final EventObserverFutureStub client;
     private final StereotomyMetrics       metrics;
+    private final Duration                timeout;
 
-    public EventObserverClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    /** @param timeout - how long a call waits for its answer */
+    public EventObserverClient(ManagedServerChannel channel, Duration timeout, StereotomyMetrics metrics) {
         this.channel = channel;
         this.client = channel.wrap(EventObserverGrpc.newFutureStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
-    public static CreateClientCommunications<EventObserverService> getCreate(StereotomyMetrics metrics) {
+    public static CreateClientCommunications<EventObserverService> getCreate(Duration timeout,
+                                                                             StereotomyMetrics metrics) {
         return (c) -> {
-            return new EventObserverClient(c, metrics);
+            return new EventObserverClient(c, timeout, metrics);
         };
 
     }
@@ -94,7 +100,7 @@ public class EventObserverClient implements EventObserverService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundPublishKERLRequest(request.getSerializedSize());
         }
-        client.publish(request);
+        client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).publish(request);
         if (metrics != null) {
             metrics.recordPublishKERLClientDuration(System.nanoTime() - start);
         }
@@ -108,7 +114,7 @@ public class EventObserverClient implements EventObserverService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundPublishAttachmentsRequest(request.getSerializedSize());
         }
-        client.publishAttachments(request);
+        client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).publishAttachments(request);
         if (metrics != null) {
             metrics.recordPublishAttachmentsClientDuration(System.nanoTime() - start);
         }
@@ -125,7 +131,7 @@ public class EventObserverClient implements EventObserverService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundPublishEventsRequest(request.getSerializedSize());
         }
-        client.publishEvents(request);
+        client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).publishEvents(request);
         if (metrics != null) {
             metrics.recordPublishEventsClientDuration(System.nanoTime() - start);
         }

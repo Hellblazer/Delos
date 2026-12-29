@@ -17,8 +17,10 @@ import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.BinderGrpc;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.BinderGrpc.BinderFutureStub;
 
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -28,16 +30,19 @@ public class BinderClient implements BinderService {
     private final ManagedServerChannel channel;
     private final BinderFutureStub     client;
     private final StereotomyMetrics    metrics;
+    private final Duration             timeout;
 
-    public BinderClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    /** @param timeout - how long a call waits for its answer */
+    public BinderClient(ManagedServerChannel channel, Duration timeout, StereotomyMetrics metrics) {
         this.channel = channel;
         this.client = channel.wrap(BinderGrpc.newFutureStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
-    public static CreateClientCommunications<BinderService> getCreate(StereotomyMetrics metrics) {
+    public static CreateClientCommunications<BinderService> getCreate(Duration timeout, StereotomyMetrics metrics) {
         return (c) -> {
-            return new BinderClient(c, metrics);
+            return new BinderClient(c, timeout, metrics);
         };
 
     }
@@ -50,7 +55,8 @@ public class BinderClient implements BinderService {
             metrics.recordOutboundBindRequest(binding.getSerializedSize());
         }
         CompletableFuture<Boolean> f = new CompletableFuture<>();
-        ListenableFuture<Empty> result = client.bind(binding);
+        ListenableFuture<Empty> result = client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)
+                                               .bind(binding);
         result.addListener(() -> {
             try {
                 result.get();
@@ -87,7 +93,8 @@ public class BinderClient implements BinderService {
             metrics.recordOutboundUnbindRequest(identifier.getSerializedSize());
         }
         CompletableFuture<Boolean> f = new CompletableFuture<>();
-        ListenableFuture<Empty> result = client.unbind(identifier);
+        ListenableFuture<Empty> result = client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)
+                                               .unbind(identifier);
         result.addListener(() -> {
             try {
                 result.get();

@@ -1469,6 +1469,94 @@ public class ViewAgreementTest {
         }
     }
 
+    /** That comes while the member is taken back, after its time to come back was looked at. It is cleared all the same */
+    @Test
+    public void aMemberThatIsAccusedOrGivenUpOnWhileItIsTakenBackHasToCome() {
+        for (var givenUpOn : List.of(false, true)) {
+            var views = formed(8, 0.1);
+            var before = observers(views);
+            var joiner = member();
+            var id = joiner.getId();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            finish(views, views);
+            var observer = observers(views).getFirst();
+            var member = observer.getContext().getMember(id);
+            if (givenUpOn) {
+                observer.stable(() -> observer.gc(member));
+                member.clearAccusations(); // its own one, which it has on some rings only
+                assertEquals(Set.of(id), observer.getShunnedMembers());
+            } else {
+                accuse(views, observer, member);
+                assertTrue(member.isAccused());
+            }
+
+            observer.stable(() -> observer.takeBack(member, new NoteWrapper(join.getNote(), DigestAlgorithm.DEFAULT)));
+            assertFalse(member.isAccused());
+            assertEquals(Set.of(), observer.getShunnedMembers());
+            ticks(observer, 1_000);
+            assertEquals(Set.of(id), observer.getShunnedMembers(), "given up on before: " + givenUpOn);
+        }
+    }
+
+    /** Only a note that it made after its last call shows that it came, and one from between the calls may still be around */
+    @Test
+    public void aMemberThatAsksAgainIsNotInByANoteFromBeforeThatCall() {
+        var views = formed(8, 0.1);
+        var before = observers(views);
+        var joiner = member();
+        var id = joiner.getId();
+        var first = views.getFirst();
+        var previous = first.currentView();
+        var join = joinOf(joiner, first);
+        views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.forEach(this::vote);
+        deliver(before, views);
+        finish(views, views);
+        var observer = observers(views).getFirst();
+        accuse(views, observer, observer.getContext().getMember(id));
+        assertNotNull(ask(observer, join, id).gateway);
+
+        var again = join.toBuilder().setNote(note(joiner, previous, observer, 5)).build();
+        assertNotNull(ask(observer, again, id).gateway);
+        assertTrue(observer.addToView(new NoteWrapper(note(joiner, observer.currentView(), observer, 3), ALGO)));
+        ticks(observer, 1_000);
+        assertEquals(Set.of(id), observer.getShunnedMembers());
+    }
+
+    /** It would refuse for ever some of those that it waits for */
+    @Test
+    public void theFirstMemberNeedsAPlaceForEachThatItWaitsFor() {
+        var member = member();
+        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+        for (int places = 1; places < 5; places++) {
+            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                .setBias(3)
+                                                                .setpByz(0.1)
+                                                                .setCardinality(100)
+                                                                .build();
+            assertTrue(context.getRingCount() > 5, "it has more rings than in its first view");
+            var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+                                Parameters.newBuilder().setMaxPending(places).build(), ALGO, null);
+            var joined = new CompletableFuture<Void>();
+            try {
+                if (places < 3) {
+                    assertThrows(IllegalArgumentException.class,
+                                 () -> view.start(joined, Duration.ofMillis(5), List.of()));
+                    // One that joins a group does not wait for the others
+                    var seed = new View.Seed(member().getIdentifier().getIdentifier(), "0");
+                    view.start(joined, Duration.ofMillis(5), List.of(seed));
+                } else {
+                    view.start(joined, Duration.ofMillis(5), List.of());
+                }
+            } finally {
+                view.stop();
+            }
+        }
+    }
+
     /** Its answer for the present view would count as that of an observer, which knows what it has voted for */
     @Test
     public void whoeverStopsBeingAnObserverWhileACallWaitsRefusesIt() throws Exception {
@@ -1530,6 +1618,22 @@ public class ViewAgreementTest {
                                      joiner.getId(), second, 0);
         assertNotNull(first.gateway);
         assertNotNull(second.gateway);
+    }
+
+    /** It would lose the answer to its last call, though its place is free for nobody else */
+    @Test
+    public void aMemberWithAPlaceKeepsItWhenItAsksAgainAndNoneIsFree() {
+        var observer = observers(formed(8, 0.1)).getFirst();
+        var joiner = member();
+        assertHeld(ask(observer, joinOf(joiner, observer), joiner.getId()));
+        for (int i = 1; i < Parameters.newBuilder().getMaxPending(); i++) {
+            var other = member();
+            assertHeld(ask(observer, joinOf(other, observer), other.getId()));
+        }
+        var stranger = member();
+        var refused = ask(observer, joinOf(stranger, observer), stranger.getId());
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, Status.fromThrowable(refused.failure).getCode());
+        assertHeld(ask(observer, joinOf(joiner, observer), joiner.getId()));
     }
 
     /** The join may have begun before the view was stopped */

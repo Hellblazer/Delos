@@ -9,7 +9,9 @@ package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.db.ShortMoves;
 import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import org.h2.mvstore.MVStore;
 import org.h2.store.fs.FileBaseDefault;
@@ -28,14 +30,23 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The power fails: of what was written to the file since it was last synced, any part may be on the disk or not.
@@ -83,6 +94,123 @@ public class PowerLossTest {
             assertEquals(1, found.<String, Integer>openMap("other").get("key"));
         }
         file.closeImmediately();
+    }
+
+    /**
+     * The old blocks are removed in steps, while others commit, and so in the middle of a step too. Whatever is left then,
+     * the blocks that are to stay are there, each block has its hash and its certifications, and the next removal finds the
+     * rest.
+     */
+    @Test
+    public void whatIsLeftOfOldBlocksIsWholeAndRemovedTheNextTime() throws Exception {
+        // checkpoints at 2, 350 and 700, each after the block of its view, and the genesis
+        final var kept = Set.of(0, 1, 2, 349, 350, 699);
+        final var old = IntStream.range(0, 700).boxed().filter(height -> !kept.contains(height)).toList();
+        int halfway = 0;
+        int withoutBlock = 0;
+        for (int run = 0; run < 4; run++) {
+            var random = new Random(run);
+            disk = new Disk();
+            var file = open(Files.createTempDirectory(directory, "run").resolve("blocks"));
+            var store = new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+            store.putAll(IntStream.rangeClosed(0, 720).mapToObj(this::old).toList());
+            store.sync();
+
+            var left = new ArrayList<byte[]>();
+            disk.forced = () -> {
+                for (int kind = 0; kind < 4; kind++) {
+                    left.add(disk.afterPowerLoss(random, kind));
+                }
+            };
+            var removing = new AtomicBoolean(true);
+            var stores = run % 2 == 1;
+            var others = Thread.ofPlatform().start(() -> {
+                for (int height = 721; removing.get(); height++) {
+                    if (stores) {
+                        store.put(old(height));
+                    } else {
+                        file.commit();
+                    }
+                }
+            });
+            try {
+                remove(store);
+            } finally {
+                removing.set(false);
+                others.join();
+                disk.forced = null;
+            }
+            assertEquals(kept, heights(file, "HASHES"));
+            file.closeImmediately();
+
+            for (var image : left) {
+                var path = Files.write(directory.resolve("left"), image);
+                try (var found = new MVStore.Builder().fileName(path.toString()).open()) {
+                    var blocks = new MVBlockStore(DigestAlgorithm.DEFAULT, found);
+                    var there = heights(found, "BLOCKS");
+                    assertTrue(there.containsAll(kept), () -> "has: " + there);
+                    int gone = 700 - there.size();
+                    assertTrue(old.subList(0, gone).stream().noneMatch(there::contains), "not the lowest are gone");
+                    for (int height : IntStream.rangeClosed(0, 720).filter(h -> h >= 700 || there.contains(h)).toArray()) {
+                        var block = blocks.getCertifiedBlock(ULong.valueOf(height));
+                        assertEquals(1, block.getCertificationsCount(), "certifications of: " + height);
+                        assertEquals(old(height).hash, blocks.hash(ULong.valueOf(height)), "hash of: " + height);
+                    }
+                    halfway += gone > 0 && gone < old.size() ? 1 : 0;
+                    withoutBlock += heights(found, "HASHES").size() > there.size() ? 1 : 0;
+
+                    remove(blocks);
+                    for (var map : List.of("BLOCKS", "HASHES", "CERTIFICATIONS")) {
+                        assertEquals(kept, heights(found, map), map);
+                    }
+                    // not those of new blocks: a cut in the middle of storing one leaves a part, and not the block
+                    assertEquals(kept, found.<Digest, ULong>openMap("HASH_TO_HEIGHT")
+                                            .values()
+                                            .stream()
+                                            .map(ULong::intValue)
+                                            .filter(height -> height < 700)
+                                            .collect(Collectors.toSet()));
+                }
+                Files.delete(path);
+            }
+        }
+        assertTrue(halfway > 0 && withoutBlock > 0, "halfway: %s without: %s".formatted(halfway, withoutBlock));
+    }
+
+    /** What a member does with the checkpoint after that at 700 */
+    private void remove(MVBlockStore store) {
+        var manager = mock(CheckpointManagerImpl.class);
+        when(manager.holds(any())).thenReturn(true);
+        new OldBlocks(store, manager, Runnable::run, () -> true, DigestAlgorithm.DEFAULT.getOrigin()).collectBelow(old(700));
+    }
+
+    private Set<Integer> heights(MVStore file, String map) {
+        return file.<ULong, Object>openMap(map)
+                   .keySet()
+                   .stream()
+                   .map(ULong::intValue)
+                   .filter(height -> height < 700)
+                   .collect(Collectors.toSet());
+    }
+
+    private HashedCertifiedBlock old(int height) {
+        var header = Header.newBuilder()
+                           .setHeight(height)
+                           .setLastCheckpoint(height > 700 ? 700 : height > 350 ? 350 : height > 2 ? 2 : 0)
+                           .setLastReconfig(height > 699 ? 699 : height > 349 ? 349 : height > 1 ? 1 : 0);
+        var block = Block.newBuilder().setHeader(header);
+        switch (height) {
+        case 0 -> block.setGenesis(Genesis.getDefaultInstance());
+        case 1, 349, 699 -> block.setReconfigure(Reconfigure.getDefaultInstance());
+        case 2, 350, 700 -> block.setCheckpoint(Checkpoint.getDefaultInstance());
+        default -> block.setExecutions(Executions.getDefaultInstance());
+        }
+        var id = DigestAlgorithm.DEFAULT.digest("a member").toDigeste();
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
+                                        CertifiedBlock.newBuilder()
+                                                      .setBlock(block)
+                                                      .addCertifications(Certification.newBuilder().setId(id))
+                                                      .build());
     }
 
     @Test
@@ -163,11 +291,12 @@ public class PowerLossTest {
     }
 
     private MVStore open(Path path) {
-        return new MVStore.Builder().fileName("chunks:lossy:" + path).open();
+        return ShortMoves.open(new MVStore.Builder(), "chunks:lossy:" + path, false);
     }
 
     private static class Disk {
         private          byte[]         durable = {};
+        private volatile Runnable       forced; // called before each sync
         private volatile CountDownLatch held;
         private final    CountDownLatch writing = new CountDownLatch(1); // one that is held
         private          byte[]         written = {};
@@ -194,6 +323,9 @@ public class PowerLossTest {
         }
 
         private synchronized void force() {
+            if (forced != null) {
+                forced.run();
+            }
             durable = written.clone();
         }
 

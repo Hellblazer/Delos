@@ -15,7 +15,13 @@ import com.google.protobuf.ByteString;
 @FunctionalInterface
 public interface DataSource {
 
+    /** The data of the next unit. A source may wait a moment for something to say, so that units carry more */
     ByteString getData();
+
+    /** As {@link #getData}, for a member that is behind the others: they may need its units, so this does not wait */
+    default ByteString getDataAtOnce() {
+        return getData();
+    }
 
     /**
      * Whether this member has something to say. While it has, it makes its units as fast as it can, and otherwise it may

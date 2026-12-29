@@ -97,7 +97,8 @@ public class TestBinder {
                             r -> new BinderServer(r, ci, null), null, null);
 
         var clientComms = clientRouter.create(clientMember, context, protoService, protoService.getClass().toString(),
-                                              r -> new BinderServer(r, ci, null), BinderClient.getCreate(null), null);
+                                              r -> new BinderServer(r, ci, null),
+                                              BinderClient.getCreate(Duration.ofSeconds(10), null), null);
 
         var client = clientComms.connect(serverMember);
 

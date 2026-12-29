@@ -82,6 +82,56 @@ public class SliceIteratorTest {
         }
     }
 
+    /** The others are asked, and there is an end, when the answer of one cannot be handled */
+    @Test
+    public void anAnswerThatCannotBeHandledDoesNotEndIt() throws Exception {
+        var self = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var members = Arrays.<Member>asList(self, new SigningMemberImpl(Utils.getMember(1), ULong.MIN));
+        final var name = UUID.randomUUID().toString();
+        var context = DigestAlgorithm.DEFAULT.getOrigin();
+        var cacheBuilder = ServerConnectionCache.newBuilder()
+                                                .setFactory(to -> InProcessChannelBuilder.forName(name).build());
+        Router router = new RouterImpl(members.getFirst(), InProcessServerBuilder.forName(name), cacheBuilder, null);
+        var scheduler = Executors.newScheduledThreadPool(1);
+        try {
+            var local = new TestItService() {
+                @Override
+                public void close() {
+                }
+
+                @Override
+                public Member getMember() {
+                    return members.getFirst();
+                }
+
+                @Override
+                public Any ping(Any request) {
+                    return Any.getDefaultInstance();
+                }
+            };
+            RouterImpl.CommonCommunications<TestItService, TestIt> comms = router.create(members.getFirst(), context,
+                                                                                         new ServiceImpl(local, "A"),
+                                                                                         "A", ServerImpl::new,
+                                                                                         TestItClient::new, local);
+            router.start();
+            var slice = new SliceIterator<TestItService>("unhandled", self, members, comms, scheduler, 2);
+            var answers = new AtomicInteger();
+            var completed = new CountDownLatch(1);
+            slice.iterate(_ -> Boolean.TRUE, (_, _, _, _) -> {
+                if (answers.incrementAndGet() == 1) {
+                    throw new IllegalStateException("expected by the test");
+                }
+                return true;
+            }, completed::countDown, Duration.ofMillis(1));
+
+            assertTrue(completed.await(10, TimeUnit.SECONDS), "no end after answers: " + answers);
+            assertEquals(2, answers.get());
+        } finally {
+            router.close(Duration.ofSeconds(0));
+            scheduler.shutdown();
+        }
+    }
+
     /** A member that does not answer holds up neither the others nor the majority, and the end waits for all of them */
     @Test
     public void aSilentMemberDoesNotHoldUpTheOthersWhenAskedAtOnce() throws Exception {

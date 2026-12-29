@@ -619,7 +619,9 @@ public class StaticContext<T extends Member> implements Context<T> {
             Digest predHash = hashFor(predecessor);
             Digest memberHash = hashFor(item);
             Digest succHash = hashFor(successor);
-            return predHash.compareTo(memberHash) < 0 & memberHash.compareTo(succHash) < 0;
+            return predHash.compareTo(succHash) < 0
+                   ? predHash.compareTo(memberHash) < 0 && memberHash.compareTo(succHash) < 0
+                   : predHash.compareTo(memberHash) < 0 || memberHash.compareTo(succHash) < 0; // over the top of the ring
         }
 
         public T predecessor(Digest digest) {

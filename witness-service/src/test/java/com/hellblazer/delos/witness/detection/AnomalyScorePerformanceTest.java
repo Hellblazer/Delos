@@ -81,19 +81,14 @@ class AnomalyScorePerformanceTest {
             largeHistoryScore.recordEvent(random.nextDouble(), "Fill");
         }
 
-        // Measure small history
-        var startSmall = System.nanoTime();
-        for (int i = 0; i < measureEvents; i++) {
-            smallHistoryScore.recordEvent(random.nextDouble(), "Measure");
+        // A round takes a few milliseconds, so one pause of the machine would decide it. The fastest of several is the
+        // one with the fewest pauses in it
+        var smallTimeNanos = Long.MAX_VALUE;
+        var largeTimeNanos = Long.MAX_VALUE;
+        for (int round = 0; round < 20; round++) {
+            smallTimeNanos = Math.min(smallTimeNanos, record(smallHistoryScore, random, measureEvents));
+            largeTimeNanos = Math.min(largeTimeNanos, record(largeHistoryScore, random, measureEvents));
         }
-        var smallTimeNanos = System.nanoTime() - startSmall;
-
-        // Measure large history
-        var startLarge = System.nanoTime();
-        for (int i = 0; i < measureEvents; i++) {
-            largeHistoryScore.recordEvent(random.nextDouble(), "Measure");
-        }
-        var largeTimeNanos = System.nanoTime() - startLarge;
 
         var ratio = (double) largeTimeNanos / smallTimeNanos;
 
@@ -111,6 +106,15 @@ class AnomalyScorePerformanceTest {
             .as("Large history should not take significantly longer than small (O(1) vs O(N)) - threshold: %.1fx (%s)",
                 threshold, IS_CI ? "CI" : "Local")
             .isLessThan(threshold);
+    }
+
+    /** @return the nanoseconds it took */
+    private static long record(AnomalyScore score, Random random, int events) {
+        var start = System.nanoTime();
+        for (int i = 0; i < events; i++) {
+            score.recordEvent(random.nextDouble(), "Measure");
+        }
+        return System.nanoTime() - start;
     }
 
     @Test

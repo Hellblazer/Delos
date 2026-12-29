@@ -40,6 +40,16 @@ public class TestSimple {
         verifyFsmStates(fsm, protocol);
     }
 
+    /** What asks the state something is no transition */
+    @Test
+    public void aCallThatIsNoTransitionDoesNotChangeThePreviousState() {
+        var fsm = Fsm.construct(new SimpleProtocolImpl(), SimpleFsm.class, Simple.INITIAL, true);
+        fsm.getTransitions().connected(new BufferHandler());
+        assertEquals(Simple.INITIAL, fsm.getPreviousState());
+        assertEquals(SimpleClient.CONNECTED.toString(), fsm.getTransitions().toString());
+        assertEquals(Simple.INITIAL, fsm.getPreviousState());
+    }
+
     private void verifyFsmStates(Fsm<SimpleProtocol, SimpleFsm> fsm, SimpleProtocol protocol) {
         assertNotNull(fsm);
         BufferHandler handler = new BufferHandler();

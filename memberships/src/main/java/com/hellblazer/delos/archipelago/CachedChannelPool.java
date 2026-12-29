@@ -13,24 +13,20 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 /**
  * Thread-safe channel pool keyed by route target string.
  * Channels are created lazily on first request and evicted when idle or unusable.
- * Uses ConcurrentHashMap for lock-free operation and scheduled eviction sweeps.
  * <p>
- * Thread safety:
- * - borrowChannel(): ConcurrentHashMap.compute() provides per-key locking
- * - PoolEntry operations: AtomicInteger refcount for lock-free borrow/release
- * - evictIdleChannels(): Weakly consistent iteration, per-key lock on remove
- * <p>
- * Performance characteristics:
- * - borrowChannel(): O(1) average, microsecond-scale contention on same key
- * - eviction: O(n) where n = pool size, runs asynchronously on schedule
- * - memory: O(maxCachedChannels) bounded by configuration
+ * One lock guards the pool and the counts of its entries. It is held to make a channel, which does not connect, but not
+ * for a call. So a channel that is borrowed is not evicted, and room for one route can be made while others are asked for.
  *
  * @author hal.hildebrand
  */
@@ -41,11 +37,11 @@ class CachedChannelPool implements AutoCloseable {
      * Pool entry for a single route target.
      * Tracks the channel, reference count, and last access time.
      */
-    static class PoolEntry {
+    class PoolEntry {
         final ManagedChannel channel;
         final String routeTarget;
-        final AtomicInteger refCount = new AtomicInteger(0);
-        volatile long lastAccessedNanos = System.nanoTime();
+        int  refCount; // guarded by the lock, as the next
+        long lastAccessedNanos = System.nanoTime();
 
         PoolEntry(String routeTarget, ManagedChannel channel) {
             this.routeTarget = routeTarget;
@@ -57,7 +53,7 @@ class CachedChannelPool implements AutoCloseable {
          * Returns a PooledManagedChannel wrapper whose shutdown() decrements refcount.
          */
         ManagedChannel borrow() {
-            refCount.incrementAndGet();
+            refCount++;
             lastAccessedNanos = System.nanoTime();
             return new PooledManagedChannel(channel, this);
         }
@@ -67,14 +63,19 @@ class CachedChannelPool implements AutoCloseable {
          * Called by PooledManagedChannel.shutdown().
          */
         void release() {
-            refCount.decrementAndGet();
+            lock.lock();
+            try {
+                refCount--;
+            } finally {
+                lock.unlock();
+            }
         }
 
         /**
          * Check if the entry is idle (refcount <= 0 and last access beyond timeout).
          */
         boolean isIdle(Duration timeout) {
-            return refCount.get() <= 0
+            return refCount <= 0
                 && System.nanoTime() - lastAccessedNanos > timeout.toNanos();
         }
 
@@ -88,11 +89,12 @@ class CachedChannelPool implements AutoCloseable {
         }
     }
 
-    private final ConcurrentHashMap<String, PoolEntry> pool = new ConcurrentHashMap<>();
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Map<String, PoolEntry> pool = new HashMap<>(); // guarded by the lock
     private final Function<String, ManagedChannel> channelFactory;
     private final ChannelCacheConfig config;
     private final ScheduledExecutorService evictor;
-    private volatile boolean closed = false;
+    private boolean closed; // guarded by the lock
 
     /**
      * Create a new channel pool with the given factory and configuration.
@@ -117,40 +119,35 @@ class CachedChannelPool implements AutoCloseable {
     /**
      * Get or create a pooled channel for the given route target.
      * Returns a PooledManagedChannel whose shutdown() decrements refcount.
-     * <p>
-     * Thread-safe: Uses ConcurrentHashMap.compute() for atomic get-or-create.
      *
      * @param routeTarget The route target string (e.g., context digest or member ID)
      * @return A pooled channel wrapper
      */
     ManagedChannel borrowChannel(String routeTarget) {
-        if (closed) {
-            throw new IllegalStateException("Channel pool is closed");
+        lock.lock();
+        try {
+            if (closed) {
+                throw new IllegalStateException("Channel pool is closed");
+            }
+            var entry = pool.get(routeTarget);
+            if (entry != null && entry.isUnusable()) {
+                log.debug("Replacing broken channel for route: {}", routeTarget);
+                pool.remove(routeTarget);
+                entry.channel.shutdown();
+                entry = null;
+            }
+            if (entry == null) {
+                if (pool.size() >= config.maxCachedChannels()) {
+                    evictOne();
+                }
+                log.debug("Creating new cached channel for route: {}", routeTarget);
+                entry = new PoolEntry(routeTarget, channelFactory.apply(routeTarget));
+                pool.put(routeTarget, entry);
+            }
+            return entry.borrow();
+        } finally {
+            lock.unlock();
         }
-
-        var entry = pool.compute(routeTarget, (key, existing) -> {
-            // Reuse existing entry if healthy
-            if (existing != null && !existing.isUnusable()) {
-                return existing;
-            }
-
-            // Replace broken channel
-            if (existing != null) {
-                log.debug("Replacing broken channel for route: {}", key);
-                existing.channel.shutdown();
-            }
-
-            // Enforce max size by evicting oldest idle before creating new
-            if (pool.size() >= config.maxCachedChannels()) {
-                evictOne();
-            }
-
-            // Create new channel
-            log.debug("Creating new cached channel for route: {}", key);
-            return new PoolEntry(key, channelFactory.apply(key));
-        });
-
-        return entry.borrow();
     }
 
     /**
@@ -158,19 +155,19 @@ class CachedChannelPool implements AutoCloseable {
      * Runs asynchronously on eviction thread.
      */
     private void evictIdleChannels() {
-        if (closed) {
-            return;
+        lock.lock();
+        try {
+            pool.values().removeIf(entry -> {
+                if (entry.isIdle(config.idleTimeout()) || entry.isUnusable()) {
+                    log.debug("Evicting cached channel for route: {}", entry.routeTarget);
+                    entry.channel.shutdown();
+                    return true;
+                }
+                return false;
+            });
+        } finally {
+            lock.unlock();
         }
-
-        pool.entrySet().removeIf(e -> {
-            var entry = e.getValue();
-            if (entry.isIdle(config.idleTimeout()) || entry.isUnusable()) {
-                log.debug("Evicting cached channel for route: {}", entry.routeTarget);
-                entry.channel.shutdown();
-                return true;
-            }
-            return false;
-        });
     }
 
     /**
@@ -178,14 +175,14 @@ class CachedChannelPool implements AutoCloseable {
      * Called when pool reaches max size.
      */
     private void evictOne() {
-        // Find the entry with oldest lastAccessed among idle entries
-        pool.entrySet().stream()
-            .filter(e -> e.getValue().refCount.get() <= 0)
-            .min((a, b) -> Long.compare(a.getValue().lastAccessedNanos, b.getValue().lastAccessedNanos))
+        pool.values()
+            .stream()
+            .filter(e -> e.refCount <= 0)
+            .min((a, b) -> Long.signum(a.lastAccessedNanos - b.lastAccessedNanos))
             .ifPresent(oldest -> {
-                log.debug("Evicting oldest idle channel for route: {}", oldest.getKey());
-                pool.remove(oldest.getKey());
-                oldest.getValue().channel.shutdown();
+                log.debug("Evicting oldest idle channel for route: {}", oldest.routeTarget);
+                pool.remove(oldest.routeTarget);
+                oldest.channel.shutdown();
             });
     }
 
@@ -194,26 +191,35 @@ class CachedChannelPool implements AutoCloseable {
      */
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
-
-        evictor.shutdown();
-        pool.values().forEach(entry -> {
-            try {
-                entry.channel.shutdown();
-            } catch (Exception e) {
-                log.debug("Error closing cached channel for: {}", entry.routeTarget, e);
+        lock.lock();
+        try {
+            if (closed) {
+                return;
             }
-        });
-        pool.clear();
+            closed = true;
+            evictor.shutdown();
+            pool.values().forEach(entry -> {
+                try {
+                    entry.channel.shutdown();
+                } catch (Exception e) {
+                    log.debug("Error closing cached channel for: {}", entry.routeTarget, e);
+                }
+            });
+            pool.clear();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
      * Get the current pool size (for metrics and testing).
      */
     int size() {
-        return pool.size();
+        lock.lock();
+        try {
+            return pool.size();
+        } finally {
+            lock.unlock();
+        }
     }
 }

@@ -32,6 +32,11 @@ public class CommonKERLClient implements ProtoKERLService {
         this.metrics = metrics;
     }
 
+    /** What a call is made with */
+    protected KERLServiceGrpc.KERLServiceBlockingStub client() {
+        return client;
+    }
+
     public static KERLService getLocalLoopback(ProtoKERLService service, Member member) {
         return new KERLService() {
 
@@ -131,7 +136,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendKERLRequest(bsize);
         }
-        var ks = Refusal.received(() -> client.appendKERL(request));
+        var ks = Refusal.received(() -> client().appendKERL(request));
         if (metrics != null) {
             metrics.recordAppendKERLClientDuration(System.nanoTime() - start);
         }
@@ -158,7 +163,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendEventsRequest(bsize);
         }
-        var result = Refusal.received(() -> client.append(request));
+        var result = Refusal.received(() -> client().append(request));
         if (metrics != null) {
             metrics.recordAppendEventsClientDuration(System.nanoTime() - start);
         }
@@ -188,7 +193,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendWithAttachmentsRequest(bsize);
         }
-        var result = Refusal.received(() -> client.appendWithAttachments(request));
+        var result = Refusal.received(() -> client().appendWithAttachments(request));
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - start);
         }
@@ -210,7 +215,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendWithAttachmentsRequest(bsize);
         }
-        client.appendAttachments(request);
+        client().appendAttachments(request);
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - start);
         }
@@ -224,7 +229,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(validations.getSerializedSize());
             metrics.recordOutboundAppendWithAttachmentsRequest(validations.getSerializedSize());
         }
-        var result = client.appendValidations(validations);
+        var result = client().appendValidations(validations);
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - start);
         }
@@ -239,7 +244,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetAttachmentRequest(bsize);
         }
-        var attachment = client.getAttachment(coordinates);
+        var attachment = client().getAttachment(coordinates);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - start);
         }
@@ -259,7 +264,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetKERLRequest(bsize);
         }
-        var kerl = client.getKERL(identifier);
+        var kerl = client().getKERL(identifier);
         if (metrics != null) {
             metrics.recordGetKERLClientDuration(System.nanoTime() - start);
         }
@@ -279,7 +284,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetKeyEventCoordsRequest(bsize);
         }
-        var result = client.getKeyEventCoords(coordinates);
+        var result = client().getKeyEventCoords(coordinates);
         if (metrics != null) {
             metrics.recordGetKeyEventCoordsClientDuration(System.nanoTime() - start);
         }
@@ -301,7 +306,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateCoordsRequest(bs);
         }
-        var result = client.getKeyStateCoords(coordinates);
+        var result = client().getKeyStateCoords(coordinates);
         if (metrics != null) {
             metrics.recordGetKeyStateCoordsClientDuration(System.nanoTime() - start);
         }
@@ -327,7 +332,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateRequest(bs);
         }
-        var result = client.getKeyStateSeqNum(identAndSeq);
+        var result = client().getKeyStateSeqNum(identAndSeq);
         if (metrics != null) {
             metrics.recordGetKeyStateClientDuration(System.nanoTime() - start);
         }
@@ -349,7 +354,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateRequest(bs);
         }
-        var result = client.getKeyState(identifier);
+        var result = client().getKeyState(identifier);
         if (metrics != null) {
             metrics.recordGetKeyStateClientDuration(System.nanoTime() - start);
         }
@@ -371,7 +376,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateRequest(bs);
         }
-        var result = client.getKeyStateSeqNum(request);
+        var result = client().getKeyStateSeqNum(request);
         if (metrics != null) {
             metrics.recordGetKeyStateClientDuration(System.nanoTime() - start);
         }
@@ -393,7 +398,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateCoordsRequest(bs);
         }
-        var result = client.getKeyStateWithAttachments(coords);
+        var result = client().getKeyStateWithAttachments(coords);
         if (metrics != null) {
             metrics.recordGetKeyStateCoordsClientDuration(System.nanoTime() - start);
         }
@@ -415,7 +420,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateCoordsRequest(bs);
         }
-        var result = client.getKeyStateWithEndorsementsAndValidations(coords);
+        var result = client().getKeyStateWithEndorsementsAndValidations(coords);
         if (metrics != null) {
             metrics.recordGetKeyStateCoordsClientDuration(System.nanoTime() - start);
         }
@@ -432,7 +437,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetAttachmentRequest(bsize);
         }
-        var validations = client.getValidations(coords);
+        var validations = client().getValidations(coords);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - start);
         }

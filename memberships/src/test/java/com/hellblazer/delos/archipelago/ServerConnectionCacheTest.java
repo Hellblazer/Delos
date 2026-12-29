@@ -126,9 +126,10 @@ public class ServerConnectionCacheTest {
         when(mockFactory.endpointFor(to)).thenReturn("b:1");
         var moved = cache.borrow(contextDigest, to);
         verify(mockFactory, times(2)).connectTo(to);
-        verify(mockMetrics, times(1)).decrementOpenConnections();
+        verify(mockMetrics, never()).decrementOpenConnections();
 
         busy.release();
+        verify(mockMetrics, times(1)).decrementOpenConnections();
         moved.release();
         when(mockFactory.endpointFor(to)).thenReturn(null);
         cache.borrow(contextDigest, to).release();
@@ -268,24 +269,19 @@ public class ServerConnectionCacheTest {
         next.release();
     }
 
-    /** Two wait for one connection. It is replaced after the first has it, and before the second does */
-    @ParameterizedTest
-    @ValueSource(booleans = { true, false })
-    public void aReplacedConnectionIsNotLentToOneThatWaitedForIt(boolean replacedFirst) throws Exception {
+    /** Two wait for a connection that is replaced before it is made. They get it, and it is closed after both */
+    @Test
+    public void aConnectionReplacedWhileItIsMadeServesThoseThatWaitForIt() throws Exception {
         var to = testMembers.getFirst();
         var first = mock(ManagedChannel.class);
         var second = mock(ManagedChannel.class);
-        when(first.shutdown()).thenAnswer(_ -> {
-            when(first.isShutdown()).thenReturn(true);
-            return first;
-        });
-        var connected = new CountDownLatch(1);
+        var connect = new CountDownLatch(1);
         var made = new AtomicInteger();
         when(mockFactory.connectTo(to)).thenAnswer(_ -> {
             if (made.incrementAndGet() > 1) {
                 return second;
             }
-            connected.await();
+            connect.await();
             return first;
         });
         when(mockFactory.identity()).thenReturn("first");
@@ -294,61 +290,137 @@ public class ServerConnectionCacheTest {
                                      .setFactory(mockFactory)
                                      .setClock(fixedClock)
                                      .build();
-        var late = new CountDownLatch(1);
-        var go = new CountDownLatch(1);
-        var lock = ServerConnectionCache.class.getDeclaredField("lock");
-        lock.setAccessible(true);
-        lock.set(cache, new ReentrantLock(true) {
-            @Override
-            public void lock() {
-                if (Thread.currentThread().getName().equals("late") && connected.getCount() == 0) {
-                    late.countDown();
-                    try {
-                        go.await();
-                    } catch (InterruptedException e) {
-                        throw new IllegalStateException(e);
-                    }
-                }
-                super.lock();
-            }
-        });
         var a = new FutureTask<>(() -> cache.borrow(contextDigest, to));
         var b = new FutureTask<>(() -> cache.borrow(contextDigest, to));
-        var threads = List.of(new Thread(a, "early"), new Thread(b, "late"));
-        for (var thread : threads) {
+        for (var thread : List.of(new Thread(a), new Thread(b))) {
             thread.start();
-            while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING) {
+            while (thread.getState() != Thread.State.WAITING) {
                 Thread.sleep(1);
             }
         }
-        connected.countDown();
-        var early = a.get(10, TimeUnit.SECONDS);
-        assertThat(late.await(10, TimeUnit.SECONDS)).isTrue();
-
         when(mockFactory.identity()).thenReturn("second");
-        ManagedServerChannel next = null;
-        if (replacedFirst) {
-            next = cache.borrow(contextDigest, to);
-        } else {
-            // replaced, and the next connection is not there yet
-            var retire = ServerConnectionCache.class.getDeclaredMethod("retire",
-                                                                        ServerConnectionCache.ReleasableManagedChannel.class);
-            retire.setAccessible(true);
-            var cached = ServerConnectionCache.class.getDeclaredField("cache");
-            cached.setAccessible(true);
-            retire.invoke(cache, ((Map<?, ?>) cached.get(cache)).get(to));
-        }
-        go.countDown();
+        var next = cache.borrow(contextDigest, to);
+        connect.countDown();
+        var one = a.get(10, TimeUnit.SECONDS);
         var other = b.get(10, TimeUnit.SECONDS);
+
+        one.release();
         verify(first, never()).shutdown();
-        early.release();
-        verify(first).shutdown();
-        assertThat(made.get()).isEqualTo(2);
-        verify(second, never()).shutdown();
         other.release();
-        if (next != null) {
-            next.release();
+        verify(first).shutdown();
+        next.release();
+        verify(second, never()).shutdown();
+        assertThat(made.get()).isEqualTo(2);
+    }
+
+    /** One that has joined is known before its endpoint is. That it cannot be called yet is no failure of it */
+    @Test
+    public void aMemberWithoutAnEndpointIsCalledAsSoonAsItHasOne() {
+        var member = testMembers.get(0);
+        when(mockFactory.isNowhere(member)).thenReturn(true);
+        cache = buildCache(5, Duration.ZERO);
+        for (int i = 0; i < 10; i++) {
+            assertThat(cache.borrow(contextDigest, member)).isNull();
         }
+        verify(mockFactory, never()).connectTo(member);
+
+        when(mockFactory.isNowhere(member)).thenReturn(false);
+        assertThat(cache.borrow(contextDigest, member)).isNotNull();
+    }
+
+    @Test
+    public void closedWhileItIsAskedForAConnection() {
+        var member = testMembers.get(0);
+        cache = buildCache(5, Duration.ZERO);
+        when(mockFactory.endpointFor(member)).thenAnswer(_ -> {
+            cache.close();
+            return null;
+        });
+        assertThatThrownBy(() -> cache.borrow(contextDigest, member)).isInstanceOf(IllegalStateException.class);
+        verify(mockFactory, never()).connectTo(member);
+    }
+
+    /** Gossip with more members than the target calls each again before long */
+    @Test
+    public void whatIsInUseStaysOpenHoweverManyThereAre() {
+        var clock = new MutableClock(Instant.parse("2026-02-15T10:00:00Z"), ZoneId.of("UTC"));
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setTarget(5)
+                                     .setClock(clock)
+                                     .build();
+        for (int round = 0; round < 10; round++) {
+            for (var member : testMembers) {
+                cache.borrow(contextDigest, member).release();
+                clock.advance(Duration.ofMillis(100));
+            }
+        }
+        verify(mockFactory, times(testMembers.size())).connectTo(any());
+    }
+
+    @Test
+    public void theLeastRecentlyUsedIsClosedFirst() {
+        var clock = new MutableClock(Instant.parse("2026-02-15T10:00:00Z"), ZoneId.of("UTC"));
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setTarget(3)
+                                     .setMinIdle(Duration.ZERO)
+                                     .setClock(clock)
+                                     .build();
+        for (int i : new int[] { 0, 1, 2, 0, 3 }) { // 1 is the one not used for longest
+            cache.borrow(contextDigest, testMembers.get(i)).release();
+            clock.advance(Duration.ofSeconds(1));
+        }
+        for (int i : new int[] { 0, 2, 3 }) {
+            cache.borrow(contextDigest, testMembers.get(i)).release();
+            verify(mockFactory, times(1)).connectTo(testMembers.get(i));
+        }
+        cache.borrow(contextDigest, testMembers.get(1)).release();
+        verify(mockFactory, times(2)).connectTo(testMembers.get(1));
+    }
+
+    /** They are connected to before anyone calls them, stay open, and take no place of the others */
+    @Test
+    public void thoseKeptAreConnectedToAndStayOpen() {
+        var clock = new MutableClock(Instant.parse("2026-02-15T10:00:00Z"), ZoneId.of("UTC"));
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setTarget(2)
+                                     .setMinIdle(Duration.ZERO)
+                                     .setClock(clock)
+                                     .setMetrics(mockMetrics)
+                                     .build();
+        var channels = new ArrayList<ManagedChannel>();
+        doAnswer(_ -> {
+            var channel = mock(ManagedChannel.class);
+            channels.add(channel);
+            return channel;
+        }).when(mockFactory).connectTo(any());
+        cache.keep(contextDigest, testMembers.subList(0, 5));
+        verify(mockMetrics, timeout(10_000).times(5)).recordRelease();
+        assertThat(channels).hasSize(5).allSatisfy(c -> verify(c).getState(true));
+
+        for (int i = 5; i < 9; i++) {
+            clock.advance(Duration.ofMinutes(1));
+            cache.borrow(contextDigest, testMembers.get(i)).release();
+        }
+        verify(mockMetrics, times(2)).recordCloseConnection();
+        testMembers.subList(0, 5).forEach(m -> {
+            cache.borrow(contextDigest, m).release();
+            verify(mockFactory, times(1)).connectTo(m);
+        });
+
+        // another has asked for some of them too
+        var another = DigestAlgorithm.DEFAULT.digest("another");
+        cache.keep(another, testMembers.subList(3, 5));
+        cache.keep(contextDigest, List.of());
+        clock.advance(Duration.ofMinutes(1));
+        cache.borrow(contextDigest, testMembers.get(3)).release();
+        verify(mockMetrics, times(5)).recordCloseConnection(); // 7 are left with 2 kept, of which the target leaves 2
+        testMembers.subList(3, 5).forEach(m -> verify(mockFactory, times(1)).connectTo(m));
     }
 
     /** The keys of the peer were replaced after it was connected to */
@@ -1096,54 +1168,6 @@ public class ServerConnectionCacheTest {
             first.release();
 
             assertThat(second.isShutdown()).isFalse();
-        } finally {
-            cache.close();
-        }
-    }
-
-    /** Whoever asked for it has given up, so nobody else can shut it down */
-    @Test
-    public void aChannelThatArrivesTooLateIsShutDown() {
-        var arrive = new CountDownLatch(1);
-        var channel = mock(ManagedChannel.class);
-        var slow = ServerConnectionCache.newBuilder()
-                                        .setMember(memberDigest)
-                                        .setTarget(5)
-                                        .setConnectionTimeout(Duration.ofMillis(50))
-                                        .setFactory(_ -> {
-                                            try {
-                                                arrive.await(30, TimeUnit.SECONDS);
-                                            } catch (InterruptedException e) {
-                                                Thread.currentThread().interrupt();
-                                            }
-                                            return channel;
-                                        })
-                                        .build();
-        try {
-            assertThat(slow.borrow(contextDigest, testMembers.get(0))).isNull();
-            verify(channel, never()).shutdown();
-            arrive.countDown();
-            verify(channel, timeout(10_000)).shutdown();
-        } finally {
-            slow.close();
-        }
-    }
-
-    @Test
-    public void aClosedChannelIsNotCached() {
-        var attempts = new AtomicInteger();
-        var cache = evictingCache(to -> {
-            var channel = InProcessChannelBuilder.forName("unused").build();
-            if (attempts.getAndIncrement() == 0) {
-                channel.shutdown(); // closed between connecting and being cached
-            }
-            return channel;
-        });
-        try {
-            var channel = cache.borrow(contextDigest, testMembers.get(0));
-
-            assertThat(channel).isNotNull();
-            assertThat(channel.isShutdown()).isFalse();
         } finally {
             cache.close();
         }

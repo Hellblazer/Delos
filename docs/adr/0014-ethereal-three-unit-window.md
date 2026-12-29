@@ -34,9 +34,15 @@ At most three units per creator wait in an epoch's `Adder`, and the unit a creat
 
 A lagging member catches up by three routes.
 
-The partner sends, for each creator, only the three lowest heights the receiver lacks (`Adder.missing`). Units further on are offered again on a later exchange.
+The partner sends, for each creator, only the three lowest heights the receiver lacks (`Adder.missing`). Units further on are offered again on a later exchange. Of the units it has output itself it looks only at the heights that the receiver takes (`Dag.missing`).
 
 Votes about a unit the member does not hold are stored and counted. When the unit arrives, `Adder.prevoteThenCatchUp` acts on the commits recorded before it. More than f commits are enough to link and commit the unit, so a lagging member can be brought forward by commits it already has, without waiting for a fresh quorum of prevotes.
+
+Each member says how many units of each creator it has output (`Have.output`). It is sent votes only for the `WINDOW` heights that follow (`Votes`). One that restarts holds no votes of others, and would otherwise get and check all of the open epoch again. It needs none for a unit it has output, and none needs it to pass one on: whoever has output a unit of another member has the commits of `n - f` members, so of more than `f` that are correct, and each of these offers its own commit to all while the epoch is open. A member outputs its own unit as it makes it; that is not evidence that others have it, and they get its unit and its votes from the member itself. What a member says of itself changes only what it is sent.
+
+For the same reason the sums over the votes (`Have.prevoteSums`, `Have.commitSums`) are taken over the window of the member that sends them, and the partner takes its own over the same units (`Votes`). Votes for older units that only one of the two holds do not make them differ. Sums over the whole epoch would differ from the restart of a member until the epoch ends, and each exchange would then go through all votes of the epoch. The filter names the votes for the 15 heights that follow what the member has output, and those that came since it was made, and has a new seed after it was told to as many as there are members.
+
+With another member gone, nothing is decided until a lagging member has made a unit on each level it missed. While more than `f` of the others have a unit above the level, by what it holds, output or not (`Adder.arePast`), it neither rests nor waits for transactions to fill its unit (`DataSource.getDataAtOnce`).
 
 A member which hears a peer name a later epoch asks for the next epoch with nothing of it held (`Ethereal.isOvertaken`, `nothingOf`). The peer then sends the dealings that open it.
 
@@ -139,7 +145,8 @@ A change must keep these true.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 8. A member makes no unit of epoch `e` before it has wholly ordered epoch `e - epochsHeld + 1`.
 9. A member takes an order of an epoch from others only if f+1 of them name the same one, and a unit only if it has the hash named there.
-10. What a member was given is on disk before it hands it on, and a member passes over an epoch only if that epoch is lost and ordered here.
+10. A member that has output a unit offers its own commit of it as long as it holds the epoch, also after a restart. Others may lack that unit and be sent no more votes by anyone else.
+11. What a member was given is on disk before it hands it on, and a member passes over an epoch only if that epoch is lost and ordered here.
 
 ## Tests that would fail if an invariant broke
 
@@ -163,7 +170,9 @@ Invariant 8: `EpochKeptLiveTest.aMemberMakesNoUnitsWhereItWouldHaltNext` and `th
 
 Invariant 9: `LostEpochsTest` (`believesNoOneAlone`, `takesNoUnitThatIsNotTheOneNamed`, `takesNoUnitThatIsTooLarge`, `rubbishIsNoAnswer`).
 
-Invariant 10: `EpochKeptLiveTest.aMemberStopsBetweenTheLostEpochsAndItsNextUnit`, `aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain`.
+Invariant 10: `DirectVotesTest.oneThatWasAwayOutputsWhatOthersHadBeforeTheyRestarted`.
+
+Invariant 11: `EpochKeptLiveTest.aMemberStopsBetweenTheLostEpochsAndItsNextUnit`, `aMemberThatStoppedWhileItWasGivenAnEpochAsksAgain`.
 
 Handing over: `EpochKeptLiveTest.aHaltedMemberGetsWhatItLostAndAGroupGoesOn` and `aHaltedMemberGetsWhatItLostAfterAllHaveStoppedOnce`. `withoutTheLostEpochsAGroupStaysStuck` shows the same group without it. In `sql-state`, `RestartFromStoreTest.aCommitteeGoesOnWhenAMemberFallsSilentWhileAnotherIsFarBehind`.
 

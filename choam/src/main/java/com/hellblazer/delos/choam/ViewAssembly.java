@@ -65,6 +65,8 @@ public class ViewAssembly {
     /* Epochs to wait for the keys of the first committee chosen, and the most to wait for those of a later one */
     static final         int                           FIRST_WAIT    = 8;
     static final         int                           LONGEST_WAIT  = 64;
+    /* New attempts, without news of the membership, after which more of them in haste are of little use */
+    static final         int                           LAST_IN_HASTE = 6;
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -86,6 +88,10 @@ public class ViewAssembly {
     private              boolean                       voted;
     private              boolean                       electing      = true; // the proposals of this attempt count
     private              int                           attempt;
+    private              int                           unchosen; // epochs in which there was no committee to choose
+    /* New attempts since this member last knew of another view, and the newest it knew then. For its pace only */
+    private volatile     int                           vain;
+    private volatile     Digest                        newest;
     private              int                           wait          = FIRST_WAIT; // epochs until the next attempt
     private              long                          number; // of the last proposal of this member
 
@@ -285,12 +291,16 @@ public class ViewAssembly {
             if (again) {
                 vote();
             }
+            if (selected == null && ++unchosen % LONGEST_WAIT == 0) {
+                countInVain(); // as good as an attempt
+            }
         } else if (isElecting()) {
             if (viewProposals.size() >= majority()) {
                 vote();
             }
         } else if (lacksKeys() && --wait <= 0) {
             attempt++;
+            countInVain();
             electing = true;
             viewProposals.clear();
             log.info("Too few keys: {} required: {} for: {} choosing again, attempt: {} on: {}",
@@ -298,6 +308,29 @@ public class ViewAssembly {
                      params().member().getId());
         }
         offerAgain();
+    }
+
+    /**
+     * Whether nothing is left but to wait for members to come: the committees of several attempts had too few, or no view
+     * known for as long has enough members for a committee. Epochs that
+     * follow each other fast bring none, and all are kept until the next view is entered. The joins of members that come
+     * are something to say, so they are not held up by a rest, and with enough of them there is none. Once this member
+     * knows of another view there are as many attempts in haste again: those who came may be in none of the committees
+     * chosen so far, nor in the next.
+     */
+    boolean isWaitingLong() {
+        return vain > LAST_IN_HASTE && (selected == null || lacksKeys()) && Objects.equals(newest, newest());
+    }
+
+    private void countInVain() {
+        var now = newest();
+        vain = Objects.equals(newest, now) ? vain + 1 : 1;
+        newest = now;
+    }
+
+    private Digest newest() {
+        var last = view.pendingViews().last();
+        return last == null ? null : last.diadem();
     }
 
     /** Whether the committee chosen last has too few keys to complete */
@@ -368,6 +401,7 @@ public class ViewAssembly {
         log.debug("Selected: {} attempt: {} on: {}", chosen, attempt, params().member().getId());
         onConsensus.accept(chosen);
         if (previous == null) {
+            vain = 0; // these have not been waited for yet
             transitions.viewAcquired();
         } else {
             transitions.checkAssembly();

@@ -13,6 +13,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.MethodDescriptor;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Wrapper around ManagedChannel that converts shutdown() into a pool release operation.
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 class PooledManagedChannel extends ManagedChannel {
     private final ManagedChannel delegate;
     private final CachedChannelPool.PoolEntry entry;
+    private final AtomicBoolean released = new AtomicBoolean();
 
     PooledManagedChannel(ManagedChannel delegate, CachedChannelPool.PoolEntry entry) {
         this.delegate = delegate;
@@ -36,14 +38,15 @@ class PooledManagedChannel extends ManagedChannel {
 
     @Override
     public ManagedChannel shutdown() {
-        entry.release();  // Decrement refcount instead of actual shutdown
+        if (released.compareAndSet(false, true)) { // or it would give up the hold of another
+            entry.release();
+        }
         return this;
     }
 
     @Override
     public ManagedChannel shutdownNow() {
-        entry.release();  // Same as shutdown for pooled channels
-        return this;
+        return shutdown();
     }
 
     @Override

@@ -97,7 +97,13 @@ public interface Dag {
 
     void missing(BloomFilter<Digest> have, List<PreUnit_s> missing);
 
-    void missing(BloomFilter<Digest> have, Map<Digest, PreUnit_s> missing);
+    /**
+     * Add the units that a member lacks and can take now.
+     *
+     * @param output - of each creator, how many units the member has output. None if it does not say
+     * @param window - how many units it takes that follow these
+     */
+    void missing(BloomFilter<Digest> have, List<Integer> output, int window, Map<Digest, PreUnit_s> missing);
 
     short nProc();
 
@@ -433,13 +439,17 @@ public interface Dag {
         }
 
         @Override
-        public void missing(BloomFilter<Digest> have, Map<Digest, PreUnit_s> missing) {
+        public void missing(BloomFilter<Digest> have, List<Integer> output, int window, Map<Digest, PreUnit_s> missing) {
             read(() -> {
-                units.entrySet().forEach(e -> {
-                    if (e.getValue().epoch() == epoch && !have.contains(e.getKey())) {
-                        missing.computeIfAbsent(e.getKey(), h -> e.getValue().toPreUnit_s());
+                for (short creator = 0; creator < config.nProc(); creator++) {
+                    final long next = creator < output.size() ? output.get(creator) : 0;
+                    for (long height = Math.max(0, next); height < next + window && height < heightUnits.length(); height++) {
+                        final var unit = heightUnits.on((int) height).get(creator);
+                        if (unit != null && !have.contains(unit.hash())) {
+                            missing.computeIfAbsent(unit.hash(), _ -> unit.toPreUnit_s());
+                        }
                     }
-                });
+                }
             });
         }
 

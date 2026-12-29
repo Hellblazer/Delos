@@ -83,7 +83,8 @@ public class TestResolver {
                             r -> new ResolverServer(r, null), null, null);
 
         var clientComms = clientRouter.create(clientMember, context, protoService, protoService.getClass().toString(),
-                                              r -> new ResolverServer(r, null), ResolverClient.getCreate(null), null);
+                                              r -> new ResolverServer(r, null),
+                                              ResolverClient.getCreate(Duration.ofSeconds(10), null), null);
 
         var client = clientComms.connect(serverMember);
 

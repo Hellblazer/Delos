@@ -82,7 +82,7 @@ public class TestEventValidation {
 
         var clientComms = clientRouter.create(clientMember, context, protoService, protoService.getClass().toString(),
                                               r -> new EventValidationServer(r, null),
-                                              EventValidationClient.getCreate(null), null);
+                                              EventValidationClient.getCreate(Duration.ofSeconds(10), null), null);
 
         var client = clientComms.connect(serverMember);
 

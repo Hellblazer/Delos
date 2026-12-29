@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -196,6 +197,13 @@ public class RouterImpl implements Router {
     @Override
     public Member getFrom() {
         return from;
+    }
+
+    @Override
+    public void keep(Digest by, Collection<? extends Member> members) {
+        if (started.get()) {
+            cache.keep(by, members.stream().filter(m -> !m.equals(from)).toList());
+        }
     }
 
     @Override

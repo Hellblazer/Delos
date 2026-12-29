@@ -27,6 +27,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.height;
@@ -43,6 +44,7 @@ public class MVBlockStore implements BlockStore {
     private static final String CERTIFICATIONS      = "CERTIFICATIONS";
     private static final String CHECKPOINT_TEMPLATE = "CHECKPOINT-%s";
     private static final int    FORMAT              = 1; // the heights have a type of their own. Before, 0
+    private static final int    GC_STEP             = 100; // blocks looked at for each commit
     private static final String HASH_TO_HEIGHT      = "HASH_TO_HEIGHT";
     private static final String HASHES              = "HASHES";
     private static final Logger log                 = LoggerFactory.getLogger(MVBlockStore.class);
@@ -218,24 +220,42 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public void gcFrom(ULong from, ULong to) {
+    public boolean gcFrom(ULong from, ULong to, BooleanSupplier goOn) {
         log.debug("GC'ing Store from: {} to: {}", from, to);
-        Iterator<ULong> gcd = blocks.keyIteratorReverse(from.subtract(1));
-        if (!gcd.hasNext()) {
-            log.trace("Nothing to GC from: {}", from);
-            return;
-        }
-        // one commit for all, as each waits for the disk
-        transactionally(() -> {
-            while (gcd.hasNext()) {
-                ULong test = gcd.next();
-                if (test.compareTo(to) <= 0) {
-                    log.trace("Reached last checkpoint: {}", test);
-                    return;
+        var removed = List.<ULong>of(); // of these the blocks are gone, and that is committed
+        var next = nextHeld(to.add(1), from);
+        while (next != null && goOn.getAsBoolean()) {
+            final var before = removed;
+            final var heights = new ArrayList<ULong>();
+            for (int looked = 0; next != null && looked < GC_STEP; looked++) {
+                if (viewChain.containsKey(next)) {
+                    log.trace("Retaining reconfiguration: {}", next);
+                } else {
+                    heights.add(next);
                 }
-                delete(test);
+                next = nextHeld(next.add(1), from);
             }
-        });
+            // The blocks of a step go one commit ahead of their hashes and certifications, as no commit may hold a block
+            // without these
+            transactionally(() -> {
+                before.forEach(this::forget);
+                heights.forEach(blocks::remove);
+            });
+            removed = heights;
+        }
+        if (!removed.isEmpty()) {
+            final var last = removed;
+            transactionally(() -> last.forEach(this::forget));
+        }
+        return next == null;
+    }
+
+    /** The lowest height from the first and below the end of which there is a block, or what is left of one */
+    private ULong nextHeld(ULong first, ULong end) {
+        var block = blocks.ceilingKey(first);
+        var hash = hashes.ceilingKey(first);
+        var next = block == null ? hash : hash == null || block.compareTo(hash) < 0 ? block : hash;
+        return next == null || next.compareTo(end) >= 0 ? null : next;
     }
 
     @Override
@@ -540,6 +560,9 @@ public class MVBlockStore implements BlockStore {
                 continue;
             }
             var block = getCertifiedBlock(height);
+            if (block == null || !blocks.containsKey(height)) {
+                continue; // removed meanwhile, and its certifications may have been gone when they were read
+            }
             size += block.getSerializedSize();
             if (size > MAX_REPLY_BYTES && replication.getBlocksCount() > 0) {
                 return;
@@ -548,24 +571,13 @@ public class MVBlockStore implements BlockStore {
         }
     }
 
-    private void delete(ULong block) {
-        if (viewChain.containsKey(block)) {
-            log.trace("Retaining reconfiguration: {}", block);
-            return;
-        }
-        var bytes = blocks.remove(block);
-        if (bytes != null) {
-            try {
-                final var b = Block.parseFrom(bytes);
-                log.trace("Deleting block type: {} height: {}", b.getBodyCase(),
-                          ULong.valueOf(b.getHeader().getHeight()));
-            } catch (InvalidProtocolBufferException e) {
-            }
-        }
-        certifications.remove(block);
-        var digest = hashes.remove(block);
+    /** All that is known of a block which is gone, the hash last: with it, {@link #gcFrom} finds the rest */
+    private void forget(ULong height) {
+        certifications.remove(height);
+        var digest = hashes.get(height);
         if (digest != null) {
             hashToHeight.remove(digest);
+            hashes.remove(height);
         }
     }
 

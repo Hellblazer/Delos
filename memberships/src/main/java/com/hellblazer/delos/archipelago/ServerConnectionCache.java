@@ -18,29 +18,23 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 /**
- * Privides a safe mechanism for caching expensive connections to a server. We use MTLS, so we want to make good use of
- * the ManagedChannels. Fireflies, by its nature, will keep some subset of connections open for gossip use, based on a
- * ring. Avalanche samples a random subset of known servers. Ghost has access patterns based on hahes. And so on.
+ * The connections of a member to others. With MTLS a connection is expensive to make, so all that this member does with
+ * another shares one, and it stays open for the next use.
  * <p>
- * This cache allows grpc clients to reuse the underlying ManagedChannel as "Bob" inteneded, enforcing some upper limit
- * on the connections used.
+ * A borrowed connection is not closed until it is released. There is no limit to how many can be borrowed. Of those that
+ * are idle the cache closes the least recently used while there are more than the target, but none that was used within
+ * the minimum idle time: whoever calls a member more often than that, as gossip does, does not connect each time, also if
+ * it calls more members than the target. Connections to the members in {@link #keep(Digest, Collection)} stay open
+ * however long they are idle, and do not count.
  * <p>
- * ManagedChannels are never closed while they are open and used by a client stub. Connections can be opened up to some
- * total limit, which does not have to be the target number of open + idle connections. ManagedChannels in the cache
- * keep track of their overall usage count by client stubs - each borrow increments this usage count.
- * <p>
- * When ManagedChannels are closed, they are closed in the order of least usage count. ManagedChannels may also have a
- * minimum idle duration, to prevent cache thrashing. When this duration is > 0, the connection will not be closed,
- * potentially overshooting target cache counts
+ * To make a connection here is to make the object. gRPC connects at the first call, or for {@link #keep}, and goes on
+ * trying by itself. So a member that cannot be reached shows in the calls, not here.
  *
  * @author hal.hildebrand
  */
@@ -50,32 +44,32 @@ public class ServerConnectionCache {
     /** The least time between two tries to reach a member again that could not be reached, see reconnect */
     private final static Duration RECONNECT = Duration.ofSeconds(1);
 
-    private final Map<Member, ReleasableManagedChannel>            cache      = new HashMap<>();
-    private final Clock                                            clock;
-    private final ServerConnectionFactory                          factory;
-    private final ReentrantLock                                    lock       = new ReentrantLock(true);
-    private final ServerConnectionCacheMetrics                     metrics;
-    private final Duration                                         minIdle;
-    private final PriorityQueue<ReleasableManagedChannel>          queue      = new PriorityQueue<>();
-    private final int                                              target;
-    private final Digest                                           member;
-    private final CallCredentials                                  credentials;
-    private final AtomicBoolean                                    open       = new AtomicBoolean(true);
-    private final ConnectionCircuitBreaker                         circuitBreaker;
-    private final ConcurrentHashMap<Member, Attempt>             connecting = new ConcurrentHashMap<>();
-    private final ExecutorService                                  connectionExecutor;
-    private final Duration                                         connectionTimeout;
-    /** Not used again, but still lent. Closed when the last call on them is over. Guarded by the lock */
-    private final Set<ReleasableManagedChannel>                    retired = new HashSet<>();
+    private final Map<Member, Connection>      cache   = new HashMap<>();
+    private final Clock                        clock;
+    private final CallCredentials              credentials;
+    private final ServerConnectionFactory      factory;
+    /** Those in the cache that are not lent, the least recently used first. Guarded by the lock */
+    private final LinkedHashSet<Connection>    idle    = new LinkedHashSet<>();
+    /** By who asked for it. Guarded by the lock */
+    private final Map<Digest, Set<Member>>     keeping = new HashMap<>();
+    private final ReentrantLock                lock    = new ReentrantLock(true);
+    private final Digest                       member;
+    private final ServerConnectionCacheMetrics metrics;
+    private final Duration                     minIdle;
+    private final AtomicBoolean                open    = new AtomicBoolean(true);
+    /** Not lent again, but still lent. Closed when the last call on them is over. Guarded by the lock */
+    private final Set<Connection>              retired = new HashSet<>();
+    private final int                          target;
     /** Shut down when this was closed, but calls on them can still be under way. Guarded by the lock */
-    private final List<ManagedChannel>                             closed = new ArrayList<>();
+    private final List<Connection>             closed  = new ArrayList<>();
+    /** All that are in keeping. Guarded by the lock */
+    private       Set<Member>                  kept    = Set.of();
     /** What this member shows, and what it showed before. Guarded by the lock */
-    private       Object                                           shown;
-    private       Object                                           shownBefore;
+    private       Object                       shown;
+    private       Object                       shownBefore;
 
     public ServerConnectionCache(Digest member, CallCredentials credentials, ServerConnectionFactory factory,
-                                 int target, Duration minIdle, Clock clock, ServerConnectionCacheMetrics metrics,
-                                 ConnectionCircuitBreaker circuitBreaker, Duration connectionTimeout) {
+                                 int target, Duration minIdle, Clock clock, ServerConnectionCacheMetrics metrics) {
         assert member != null;
         this.factory = factory;
         this.target = Math.max(target, 1);
@@ -84,20 +78,20 @@ public class ServerConnectionCache {
         this.metrics = metrics;
         this.member = member;
         this.credentials = credentials;
-        this.circuitBreaker = circuitBreaker;
-        this.connectionTimeout = connectionTimeout;
-        this.connectionExecutor = Executors.newVirtualThreadPerTaskExecutor();
     }
 
     public static Builder newBuilder() {
         return new Builder();
     }
 
+    /**
+     * @return the connection to the member, which the caller has to release. Null if it cannot be made
+     * @throws IllegalStateException if this is closed
+     */
     public ManagedServerChannel borrow(Digest context, Member to) {
         if (!open.get()) {
             throw new IllegalStateException("not open on: " + member);
         }
-
         // Not a failure of the member, which is called as soon as it has said where it is
         if (isNowhere(to)) {
             log.debug("No endpoint yet for: {} on: {}", to.getId(), member);
@@ -106,191 +100,156 @@ public class ServerConnectionCache {
             }
             return null;
         }
-
-        // ================================================================
-        // PHASE 1: Circuit breaker fast-fail (NO LOCK)
-        // ================================================================
-        // Circuit breaker is lock-free (ConcurrentHashMap + AtomicReference CAS).
-        // This rejects known-bad members before touching any shared state.
-        if (circuitBreaker.shouldReject(to)) {
-            log.debug("Circuit breaker OPEN for: {} on: {}", to.getId(), member);
-            if (metrics != null) {
-                metrics.recordFailedConnection();
-            }
-            return null;
-        }
-
-        // ================================================================
-        // PHASE 2: Cache check + future creation (BRIEF LOCK)
-        // ================================================================
-        // Lock scope: HashMap.get() + ConcurrentHashMap.computeIfAbsent()
-        // Duration: ~1 microsecond (no I/O, no blocking)
+        // Asked without the lock
         var endpoint = endpointOf(to);
         var now = identity();
         var distrusted = distrusted(to);
-        Attempt attempt = null;
-        ReleasableManagedChannel held;
-        lock.lock();
-        try {
+        var connection = lock(() -> {
+            if (!open.get()) {
+                throw new IllegalStateException("not open on: " + member);
+            }
             var identity = latest(now);
-            // Fast path: cache hit
             var cached = cache.get(to);
-            if (cached != null && endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
-                log.info("Moved: {} from: {} to: {} on: {}", to.getId(), cached.endpoint, endpoint, member);
+            if (cached != null && isOutdated(cached, endpoint, identity, distrusted)) {
                 retire(cached);
                 cached = null;
             }
-            if (cached != null && identity != null && !identity.equals(cached.identity)) {
-                log.info("Other keys, so a new connection to: {} on: {}", to.getId(), member);
-                retire(cached);
-                cached = null;
+            if (cached == null) {
+                cached = new Connection(to, endpoint, identity);
+                cache.put(to, cached);
             }
-            if (cached != null && cached == distrusted) {
-                log.info("The keys were replaced of: {} so a new connection on: {}", to.getId(), member);
-                retire(cached);
-                cached = null;
-            }
-            if (cached != null) {
-                if (cached.incrementBorrow()) {
-                    log.debug("Increment borrow to: {} channel to: {} on: {}", cached.borrowed,
-                              cached.member.getId(), member);
-                    if (metrics != null) {
-                        metrics.recordBorrow();
-                    }
-                    queue.remove(cached);
-                }
-                // This may be the one that the breaker lets through, and it waits to hear how that went
-                circuitBreaker.recordSuccess(to);
-                log.trace("Borrowed cached channel to: {}, borrowed: {} on: {}", cached.member.getId(),
-                          cached.borrowed, member);
-            } else {
-                // Cache miss: target size warning
-                if (cache.size() >= target) {
-                    log.debug("Cache target open connections exceeded: {}, opening to: {} on: {}", target, to.getId(),
-                              member);
-                }
-
-                // Get or create a future for this member's connection attempt.
-                // The lambda is non-blocking: it only schedules work on the virtual
-                // thread executor. The actual factory.connectTo() runs asynchronously
-                // AFTER the lock is released.
-                attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, identity, connect(to)));
-            }
-            held = cached;
-        } finally {
-            lock.unlock();
-        }
-        if (held != null) {
-            held.reconnect();
-            return new ManagedServerChannel(context, held, credentials);
-        }
-
-        // ================================================================
-        // PHASE 3: Await connection (NO LOCK)
-        // ================================================================
-        // The calling thread (typically a virtual thread) parks here while the
-        // connection is being established. Virtual threads park efficiently
-        // without pinning OS threads. Meanwhile, other threads can freely
-        // borrow/release/close the cache.
-        //
-        // Multiple threads waiting on the same member share the SAME future,
-        // so only ONE factory.connectTo() call is made per member.
-        ManagedChannel channel;
-        try {
-            channel = attempt.channel.orTimeout(connectionTimeout.toMillis(), TimeUnit.MILLISECONDS)
-                            .exceptionally(t -> {
-                                if (t instanceof java.util.concurrent.TimeoutException) {
-                                    log.error("Connection timeout ({}) for: {} on: {}", connectionTimeout, to.getId(),
-                                              member);
-                                } else {
-                                    log.error("Connection failed for: {} on: {}", to.getId(), member, t);
-                                }
-                                return null;
-                            })
-                            .join();
-        } catch (java.util.concurrent.CompletionException e) {
-            log.error("Unexpected error awaiting connection to: {} on: {}", to.getId(), member, e);
-            channel = null;
-        }
-
-        // ================================================================
-        // PHASE 3a: Failure handling (NO LOCK for connecting cleanup)
-        // ================================================================
-        if (channel == null) {
-            // CAS remove: only remove if our future is still the current entry.
-            // A newer future may have been created by a concurrent thread.
-            // The others that waited for it do not count its failure again.
-            if (connecting.remove(to, attempt)) {
-                circuitBreaker.recordFailure(to);
-            }
+            cached.lend();
+            return cached;
+        });
+        // Also without it, as this can look up a host name. Only those that want this member wait
+        if (connection.connect() == null) {
+            lock(() -> {
+                discard(connection);
+                return null;
+            });
             if (metrics != null) {
                 metrics.recordFailedConnection();
                 metrics.incrementFailedOpenConnection();
             }
             return null;
         }
-
-        // ================================================================
-        // PHASE 4: Register in cache (BRIEF LOCK)
-        // ================================================================
-        // Lock scope: HashMap.get() + HashMap.put() + ConcurrentHashMap.remove()
-        // Duration: ~300 nanoseconds (no I/O)
-        //
-        // Double-check prevents duplicate registrations when multiple threads
-        // share the same future and wake up in sequence.
-        lock.lock();
-        try {
-            if (!open.get()) {
-                // Closed while we waited: nothing would ever close a channel cached now
-                channel.shutdown();
-                return null;
-            }
-            // Double-check: while we waited, another waiter may have already
-            // registered this connection.
-            var existing = cache.get(to);
-            if (existing != null) {
-                // Another thread won the race to register.
-                // Since both threads shared the same future, they got the same
-                // ManagedChannel object. No duplicate to shut down.
-                // (If channels differ due to a rare race with eviction+reconnect,
-                // shut down the newer one to avoid leaks.)
-                if (existing.channel != channel && !isRetired(channel)) {
-                    channel.shutdown();
-                }
-                if (existing.incrementBorrow()) {
-                    if (metrics != null) {
-                        metrics.recordBorrow();
-                    }
-                    queue.remove(existing);
-                }
-                connecting.remove(to, attempt);
-                return new ManagedServerChannel(context, existing, credentials);
-            }
-
-            // We are the first thread to register this connection, unless another waiter on this attempt cached the
-            // channel and it has since been closed. Such a channel is not cached again.
-            // Nor one that is retired.
-            if (!channel.isShutdown() && !isRetired(channel)) {
-                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint, attempt.identity);
-                cache.put(to, conn);
-                conn.incrementBorrow();
-                connecting.remove(to, attempt); // Cleanup pending entry
-
-                if (metrics != null) {
-                    metrics.incrementCreateConnection();
-                    metrics.incrementOpenConnections();
-                    metrics.recordBorrow();
-                }
-                circuitBreaker.recordSuccess(to);
-
-                log.debug("New connection cached for: {} on: {}", to.getId(), member);
-                return new ManagedServerChannel(context, conn, credentials);
-            }
-            connecting.remove(to, attempt);
-        } finally {
-            lock.unlock();
+        if (!open.get()) {
+            return null; // closed meanwhile, and the connection with it
         }
-        return borrow(context, to); // Connect afresh, without the lock
+        connection.reconnect();
+        return new ManagedServerChannel(context, connection, credentials);
+    }
+
+    /**
+     * @return the client, or null if there is no connection to the member
+     */
+    public <T> T borrow(Digest context, Member to, CreateClientCommunications<T> createFunction) {
+        var channel = borrow(context, to);
+        return channel == null ? null : createFunction.create(channel);
+    }
+
+    public void close() {
+        if (!open.compareAndSet(true, false)) {
+            return;
+        }
+        lock(() -> {
+            log.info("Closing connection cache on: {}", member);
+            closed.addAll(cache.values());
+            closed.addAll(retired);
+            closed.forEach(Connection::close);
+            retired.clear();
+            cache.clear();
+            idle.clear();
+            keeping.clear();
+            kept = Set.of();
+            return null;
+        });
+    }
+
+    /**
+     * Connect to these members now, and keep the connections open though nobody uses them yet.
+     *
+     * @param by      - who asks for it. This takes the place of the members it asked for before
+     * @param members - none to end it
+     */
+    public void keep(Digest by, Collection<? extends Member> members) {
+        var added = lock(() -> {
+            if (!open.get()) {
+                return List.<Member>of();
+            }
+            var before = kept;
+            if (members.isEmpty()) {
+                keeping.remove(by);
+            } else {
+                keeping.put(by, Set.copyOf(members));
+            }
+            var all = new HashSet<Member>();
+            keeping.values().forEach(all::addAll);
+            kept = all;
+            closeIdle();
+            return all.stream().filter(m -> !before.contains(m)).toList();
+        });
+        if (!added.isEmpty()) {
+            log.debug("Connecting to: {} members for: {} on: {}", added.size(), by, member);
+            Thread.ofVirtual().start(() -> added.forEach(to -> connect(by, to)));
+        }
+    }
+
+    /** End the calls that were under way when this was closed. Closing leaves them until they are answered */
+    void cutOff() {
+        lock(() -> {
+            closed.forEach(Connection::cutOff);
+            closed.clear();
+            return null;
+        });
+    }
+
+    /** Close the least recently used that are more than the target */
+    private void closeIdle() {
+        if (cache.size() <= target) {
+            return;
+        }
+        var excess = cache.size() - target - kept.stream().filter(cache::containsKey).count();
+        var now = Instant.now(clock);
+        for (var connections = idle.iterator(); excess > 0 && connections.hasNext(); ) {
+            var connection = connections.next();
+            if (!connection.lastUsed.plus(minIdle).isBefore(now)) {
+                return; // nor were those after it idle for longer
+            }
+            if (kept.contains(connection.member)) {
+                continue;
+            }
+            log.debug("Closing connection to: {} on: {}", connection.member.getId(), member);
+            connections.remove();
+            cache.remove(connection.member);
+            connection.close();
+            excess--;
+        }
+    }
+
+    private void connect(Digest by, Member to) {
+        try {
+            var channel = borrow(by, to);
+            if (channel != null) {
+                try {
+                    channel.getState(true);
+                } finally {
+                    channel.release();
+                }
+            }
+        } catch (IllegalStateException e) {
+            log.trace("Closed, not connecting to: {} on: {}", to.getId(), member);
+        } catch (Throwable t) {
+            log.debug("Cannot connect ahead to: {} on: {}", to.getId(), member, t);
+        }
+    }
+
+    /** One that could not be made. The next to borrow tries again */
+    private void discard(Connection connection) {
+        if (cache.get(connection.member) == connection) {
+            cache.remove(connection.member);
+        }
+        retired.remove(connection);
     }
 
     private String endpointOf(Member to) {
@@ -303,10 +262,10 @@ public class ServerConnectionCache {
     }
 
     /** @return the connection to the member, if its peer is not trusted any more */
-    private ReleasableManagedChannel distrusted(Member to) {
+    private Connection distrusted(Member to) {
         var cached = lock(() -> cache.get(to));
         try {
-            return cached != null && factory.isDistrusted(cached.channel) ? cached : null;
+            return cached != null && cached.channel != null && factory.isDistrusted(cached.channel) ? cached : null;
         } catch (Throwable t) {
             log.debug("Cannot tell whether to trust the connection to: {} on: {}", to.getId(), member, t);
             return null;
@@ -334,11 +293,6 @@ public class ServerConnectionCache {
         }
     }
 
-    /** @return whether the channel is replaced, but still lent. It is closed when it is given back */
-    private boolean isRetired(ManagedChannel channel) {
-        return retired.stream().anyMatch(connection -> connection.channel == channel);
-    }
-
     private boolean isNowhere(Member to) {
         try {
             return factory.isNowhere(to);
@@ -348,165 +302,19 @@ public class ServerConnectionCache {
         }
     }
 
-    /**
-     * The next one to borrow gets a new connection. Those that have borrowed this one go on with it until they release
-     * it: a call that fails between two of an exchange would tell them that the member is gone.
-     */
-    private void retire(ReleasableManagedChannel connection) {
-        cache.remove(connection.member);
-        queue.remove(connection);
-        if (connection.isLent()) {
-            retired.add(connection);
-        } else {
-            connection.channel.shutdown();
+    /** @return whether the member is called on another connection from now on */
+    private boolean isOutdated(Connection cached, String endpoint, Object identity, Connection distrusted) {
+        var to = cached.member.getId();
+        if (endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
+            log.info("Moved: {} from: {} to: {} on: {}", to, cached.endpoint, endpoint, member);
+            return true;
         }
-        if (metrics != null) {
-            metrics.decrementOpenConnections();
-            metrics.recordCloseConnection();
-            metrics.recordChannelOpenDuration(Duration.between(connection.created, Instant.now(clock)).toNanos());
+        if (identity != null && !identity.equals(cached.identity)) {
+            log.info("Other keys, so a new connection to: {} on: {}", to, member);
+            return true;
         }
-    }
-
-    /**
-     * Start to connect to the member. A channel that arrives after the attempt has timed out, or was cancelled, belongs
-     * to nobody and is shut down.
-     */
-    private CompletableFuture<ManagedChannel> connect(Member to) {
-        var attempt = new CompletableFuture<ManagedChannel>();
-        Runnable connecting = () -> {
-            log.debug("Establishing connection to: {} on: {}", to.getId(), member);
-            ManagedChannel channel = null;
-            try {
-                channel = factory.connectTo(to);
-            } catch (Throwable t) {
-                log.error("Cannot connect to: {} on: {}", to.getId(), member, t);
-            }
-            if (!attempt.complete(channel) && channel != null) {
-                channel.shutdown();
-            }
-        };
-        try {
-            connectionExecutor.execute(connecting);
-        } catch (RejectedExecutionException e) {
-            throw new IllegalStateException("closed on: " + member, e);
-        }
-        return attempt;
-    }
-
-    /**
-     * @return the client, or null if there is no connection to the member
-     */
-    public <T> T borrow(Digest context, Member to, CreateClientCommunications<T> createFunction) {
-        if (!open.get()) {
-            throw new IllegalStateException("not open on: " + member);
-        }
-        var channel = borrow(context, to);
-        return channel == null ? null : createFunction.create(channel);
-    }
-
-    public void close() {
-        if (!open.compareAndSet(true, false)) {
-            return;
-        }
-
-        // Cancel all in-progress connections.
-        // Future.cancel(true) may interrupt the virtual thread running connectTo().
-        connecting.forEach((_, attempt) -> attempt.channel.cancel(true));
-        connecting.clear();
-
-        // Shut down the virtual thread executor with timeout to prevent indefinite hang.
-        // shutdownNow() interrupts running tasks; awaitTermination() waits up to 5s.
-        connectionExecutor.shutdownNow();
-        try {
-            if (!connectionExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                log.warn("Connection executor did not terminate within 5 seconds on: {}", member);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            log.warn("Interrupted while waiting for connection executor shutdown on: {}", member);
-        }
-
-        lock(() -> {
-            log.info("Closing connection cache on: {}", member);
-            for (ReleasableManagedChannel conn : new ArrayList<>(cache.values())) {
-                closed.add(conn.channel);
-                try {
-                    conn.channel.shutdown();
-                    if (metrics != null) {
-                        metrics.recordChannelOpenDuration(
-                        Duration.between(conn.created, Instant.now(clock)).toNanos());
-                        metrics.decrementOpenConnections();
-                    }
-                } catch (Throwable e) {
-                    log.debug("Error closing connection to: {} on: {}", conn.member.getId(), member);
-                }
-            }
-            retired.forEach(connection -> {
-                closed.add(connection.channel);
-                connection.channel.shutdown();
-            });
-            retired.clear();
-            cache.clear();
-            queue.clear();
-            return null;
-        });
-    }
-
-    /** End the calls that were under way when this was closed. Closing leaves them until they are answered */
-    void cutOff() {
-        lock(() -> {
-            closed.forEach(ManagedChannel::shutdownNow);
-            closed.clear();
-            return null;
-        });
-    }
-
-    public void release(ReleasableManagedChannel connection) {
-        if (!open.get()) {
-            return;
-        }
-        lock(() -> {
-            if (connection.decrementBorrow()) {
-                log.debug("Releasing connection to: {} on: {}", connection.member.getId(), member);
-                if (cache.get(connection.member) == connection) { // and has not been retired
-                    queue.add(connection);
-                } else if (retired.remove(connection)) {
-                    connection.channel.shutdown();
-                }
-                if (metrics != null) {
-                    metrics.recordRelease();
-                }
-                manageConnections();
-            }
-            return null;
-        });
-    }
-
-    /** Retire the connection, unless it is already, or closed */
-    private void replace(ReleasableManagedChannel connection) {
-        lock(() -> {
-            if (cache.get(connection.member) == connection) {
-                log.debug("Replacing connection to: {} on: {}", connection.member.getId(), member);
-                retire(connection);
-            }
-            return null;
-        });
-    }
-
-    private boolean close(ReleasableManagedChannel connection) {
-        if (connection.isCloseable()) {
-            try {
-                connection.channel.shutdown();
-            } catch (Throwable t) {
-                log.debug("Error closing connection to: {} on: {}", connection.member.getId(), connection.member);
-            }
-            log.debug("connection to: {} is closed on: {}", connection.member.getId(), member);
-            cache.remove(connection.member);
-            if (metrics != null) {
-                metrics.decrementOpenConnections();
-                metrics.recordCloseConnection();
-                metrics.recordChannelOpenDuration(Duration.between(connection.created, Instant.now(clock)).toNanos());
-            }
+        if (cached == distrusted) {
+            log.info("The keys were replaced of: {} so a new connection on: {}", to, member);
             return true;
         }
         return false;
@@ -521,13 +329,32 @@ public class ServerConnectionCache {
         }
     }
 
-    private void manageConnections() {
-        log.debug("Managing connections: {} idle: {} on: {}", cache.size(), queue.size(), member);
-        Iterator<ReleasableManagedChannel> connections = queue.iterator();
-        while (connections.hasNext() && cache.size() > target) {
-            if (close(connections.next())) {
-                connections.remove();
+    private void release(Connection connection) {
+        lock(() -> {
+            if (!open.get() || !connection.giveBack()) {
+                return null;
             }
+            if (retired.remove(connection)) {
+                connection.close();
+            } else if (cache.get(connection.member) == connection) {
+                idle.add(connection);
+            }
+            closeIdle();
+            return null;
+        });
+    }
+
+    /**
+     * The next one to borrow gets a new connection. Those that have borrowed this one go on with it until they release
+     * it: a call that fails between two of an exchange would tell them that the member is gone.
+     */
+    private void retire(Connection connection) {
+        cache.remove(connection.member);
+        idle.remove(connection);
+        if (connection.lent > 0) {
+            retired.add(connection);
+        } else {
+            connection.close();
         }
     }
 
@@ -593,27 +420,17 @@ public class ServerConnectionCache {
         }
     }
 
-    /**
-     * @param endpoint where the member was when the attempt began, or null
-     */
-    private record Attempt(String endpoint, Object identity, CompletableFuture<ManagedChannel> channel) {
-    }
-
     public static class Builder implements Cloneable {
-        private Clock                        clock                = Clock.systemUTC();
-        private ServerConnectionFactory      factory              = null;
+        private Clock                        clock   = Clock.systemUTC();
+        private ServerConnectionFactory      factory = null;
         private ServerConnectionCacheMetrics metrics;
-        private Duration                     minIdle              = Duration.ofMillis(100);
-        private int                          target               = 10;
+        private Duration                     minIdle = Duration.ofSeconds(5);
+        private int                          target  = 50;
         private Digest                       member;
         private CallCredentials              credentials;
-        private CircuitBreakerConfig         circuitBreakerConfig = CircuitBreakerConfig.defaults();
-        private Duration                     connectionTimeout    = Duration.ofSeconds(30);
 
         public ServerConnectionCache build() {
-            var circuitBreaker = new ConnectionCircuitBreaker(circuitBreakerConfig, clock);
-            return new ServerConnectionCache(member, credentials, factory, target, minIdle, clock, metrics,
-                                              circuitBreaker, connectionTimeout);
+            return new ServerConnectionCache(member, credentials, factory, target, minIdle, clock, metrics);
         }
 
         @Override
@@ -674,6 +491,7 @@ public class ServerConnectionCache {
             return minIdle;
         }
 
+        /** @param minIdle - a connection used within this time is not closed, however many there are */
         public Builder setMinIdle(Duration minIdle) {
             this.minIdle = minIdle;
             return this;
@@ -683,55 +501,32 @@ public class ServerConnectionCache {
             return target;
         }
 
+        /** @param target - with more connections than this, not counting those that are kept, idle ones are closed */
         public Builder setTarget(int target) {
             this.target = target;
             return this;
         }
-
-        public CircuitBreakerConfig getCircuitBreakerConfig() {
-            return circuitBreakerConfig;
-        }
-
-        public Builder setCircuitBreakerConfig(CircuitBreakerConfig circuitBreakerConfig) {
-            this.circuitBreakerConfig = circuitBreakerConfig;
-            return this;
-        }
-
-        public Duration getConnectionTimeout() {
-            return connectionTimeout;
-        }
-
-        public Builder setConnectionTimeout(Duration connectionTimeout) {
-            this.connectionTimeout = connectionTimeout;
-            return this;
-        }
     }
 
-    class ReleasableManagedChannel implements Comparable<ReleasableManagedChannel>, Releasable {
-        private final    AtomicInteger  borrowed = new AtomicInteger();
-        private final    ManagedChannel channel;
-        private final    Instant        created;
-        private final    Member         member;
-        private final    Digest         from;
-        private final    String         endpoint;
-        private final    Object         identity;
+    private class Connection implements Releasable {
+        private final    AtomicBoolean            closed      = new AtomicBoolean();
+        private final    ReentrantLock            connecting  = new ReentrantLock();
+        private final    Instant                  created     = Instant.now(clock);
+        private final    String                   endpoint;
+        private final    Object                   identity;
+        private final    Member                   member;
         private final    AtomicReference<Instant> reconnected = new AtomicReference<>(Instant.MIN);
-        private volatile Instant        lastUsed;
+        private volatile ManagedChannel           channel;
+        private          Instant                  lastUsed; // guarded by the lock of the cache
+        private          int                      lent;     // guarded by the lock of the cache
+        private volatile boolean                  shut;
+        private          boolean                  tried;    // guarded by connecting
 
-        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint,
-                                        Object identity) {
+        /** @param endpoint - where the member is, or null */
+        private Connection(Member member, String endpoint, Object identity) {
             this.member = member;
-            this.channel = channel;
-            created = Instant.now(clock);
-            lastUsed = Instant.now(clock);
-            this.from = from;
             this.endpoint = endpoint;
             this.identity = identity;
-        }
-
-        @Override
-        public int compareTo(ReleasableManagedChannel o) {
-            return Integer.compare(borrowed.get(), o.borrowed.get());
         }
 
         @Override
@@ -741,7 +536,7 @@ public class ServerConnectionCache {
 
         @Override
         public Digest getFrom() {
-            return from;
+            return ServerConnectionCache.this.member;
         }
 
         @Override
@@ -749,8 +544,113 @@ public class ServerConnectionCache {
             return member;
         }
 
-        public boolean isCloseable() {
-            return lastUsed.plus(minIdle).isBefore(Instant.now(clock));
+        @Override
+        public void release() {
+            log.trace("Release connection to: {} on: {}", member.getId(), getFrom());
+            ServerConnectionCache.this.release(this);
+        }
+
+        @Override
+        public void retire() {
+            lock(() -> {
+                if (cache.get(member) == this) {
+                    log.debug("Replacing connection to: {} on: {}", member.getId(), getFrom());
+                    ServerConnectionCache.this.retire(this);
+                }
+                return null;
+            });
+        }
+
+        @Override
+        public ManagedChannel shutdown() {
+            log.warn("shutdown() called on pooled channel - delegating to release()");
+            release();
+            return channel;
+        }
+
+        @Override
+        public ManagedChannel shutdownNow() {
+            log.warn("shutdownNow() called on pooled channel - delegating to release()");
+            release();
+            return channel;
+        }
+
+        /** Calls under way go on. If the channel is just being made, {@link #connect()} finds that this is closed */
+        private void close() {
+            shut = true;
+            var made = channel;
+            if (made == null || !closed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                made.shutdown();
+            } catch (Throwable t) {
+                log.debug("Error closing connection to: {} on: {}", member.getId(), getFrom(), t);
+            }
+            if (metrics != null) {
+                metrics.decrementOpenConnections();
+                metrics.recordCloseConnection();
+                metrics.recordChannelOpenDuration(Duration.between(created, Instant.now(clock)).toNanos());
+            }
+        }
+
+        /** The first to come makes the channel, and the others wait for it. @return null if it could not be made */
+        private ManagedChannel connect() {
+            connecting.lock();
+            try {
+                if (tried) {
+                    return channel;
+                }
+                tried = true;
+                log.debug("New connection to: {} on: {}", member.getId(), getFrom());
+                try {
+                    channel = factory.connectTo(member);
+                } catch (Throwable t) {
+                    log.error("Cannot connect to: {} on: {}", member.getId(), getFrom(), t);
+                }
+                if (channel == null) {
+                    return null;
+                }
+                if (metrics != null) {
+                    metrics.incrementCreateConnection();
+                    metrics.incrementOpenConnections();
+                }
+                if (shut) {
+                    close();
+                }
+                return channel;
+            } finally {
+                connecting.unlock();
+            }
+        }
+
+        private void cutOff() {
+            var made = channel;
+            if (made != null) {
+                made.shutdownNow();
+            }
+        }
+
+        /** @return whether nobody has it any more */
+        private boolean giveBack() {
+            if (--lent > 0) {
+                return false;
+            }
+            lastUsed = Instant.now(clock);
+            if (metrics != null) {
+                metrics.recordRelease();
+            }
+            return true;
+        }
+
+        private void lend() {
+            if (lent++ > 0) {
+                return;
+            }
+            idle.remove(this);
+            if (metrics != null) {
+                metrics.recordBorrow();
+            }
         }
 
         /**
@@ -770,50 +670,9 @@ public class ServerConnectionCache {
             final var last = reconnected.get();
             // A clock that was set back does not keep it from trying
             if ((now.isBefore(last) || !now.isBefore(last.plus(RECONNECT))) && reconnected.compareAndSet(last, now)) {
-                log.debug("Connecting again to: {} on: {}", member.getId(), from);
+                log.debug("Connecting again to: {} on: {}", member.getId(), getFrom());
                 channel.resetConnectBackoff();
             }
-        }
-
-        @Override
-        public void release() {
-            log.trace("Release connection to: {} on: {}", getMember().getId(), getFrom());
-            ServerConnectionCache.this.release(this);
-        }
-
-        @Override
-        public void retire() {
-            ServerConnectionCache.this.replace(this);
-        }
-
-        @Override
-        public ManagedChannel shutdown() {
-            log.warn("shutdown() called on pooled channel - delegating to release()");
-            release();
-            return channel;
-        }
-
-        @Override
-        public ManagedChannel shutdownNow() {
-            log.warn("shutdownNow() called on pooled channel - delegating to release()");
-            release();
-            return channel;
-        }
-
-        private boolean isLent() {
-            return borrowed.get() > 0;
-        }
-
-        private boolean decrementBorrow() {
-            if (borrowed.decrementAndGet() == 0) {
-                lastUsed = Instant.now(clock);
-                return true;
-            }
-            return false;
-        }
-
-        private boolean incrementBorrow() {
-            return borrowed.incrementAndGet() == 1;
         }
     }
 }

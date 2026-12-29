@@ -70,7 +70,7 @@ public class PublisherTest {
                                                                                                     clientRouter.getClientIdentityProvider(),
                                                                                                     null),
                                                                                                     EventObserverClient.getCreate(
-                                                                                                    null), null);
+                                                                                                    Duration.ofSeconds(10), null), null);
         try {
 
             var client = clientComms.connect(serverMember);

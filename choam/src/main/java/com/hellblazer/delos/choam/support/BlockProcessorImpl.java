@@ -30,7 +30,8 @@ import java.util.function.Supplier;
  * This implementation manages block acceptance and consumption using:
  * - An atomic reference to track the current block head
  * - A read-write lock to protect concurrent access to block state
- * - A virtual thread for asynchronous block consumption from the pending queue
+ * - A platform thread for asynchronous block consumption from the pending queue. It waits for the disk with each block, and
+ *   a virtual one can wait for seconds after that until it runs again, while others keep the processors busy
  * <p>
  * The linear block consumer thread continuously polls the pending queue, validates
  * blocks, and updates the head reference with proper locking.
@@ -53,7 +54,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     private final AtomicInteger emptyPolls = new AtomicInteger(0);
     private final Parameters params;
     private volatile Thread linear;
-    private          ThreadFactory threads = Thread.ofVirtual().factory();
+    private          ThreadFactory threads = Thread.ofPlatform().daemon().factory();
     private volatile Consumer<StallDetectedEvent> stallListener;
     private volatile BooleanSupplier idle = () -> false;
     private volatile Runnable idleAsLong = () -> { };
@@ -156,7 +157,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     /**
      * Consumer thread loop that processes blocks from the pending queue.
      * <p>
-     * This method runs in a dedicated virtual thread and continuously:
+     * This method runs in a dedicated platform thread and continuously:
      * 1. Polls the pending queue for new blocks (500ms timeout, in waits of 100ms)
      * 2. Detects consumer stall (> 5 seconds without a block that advances the head)
      * 3. Consumes valid blocks with proper locking

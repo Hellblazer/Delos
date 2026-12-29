@@ -365,11 +365,17 @@ public class Session {
             return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener);
         }
         log.debug("Submitting txn: {} on: {}", stx.hash(), params.member().getId());
-        if (!asking.getAsBoolean()) {
-            listener.get().onIgnore();
-            return null;
+        Offer made = null;
+        try {
+            if (asking.getAsBoolean()) {
+                made = new Offer(service.apply(stx), listener);
+            }
+            return made;
+        } finally {
+            if (made == null) { // nobody was asked, or the call threw
+                listener.get().onIgnore();
+            }
         }
-        return new Offer(service.apply(stx), listener);
     }
 
     private record Offer(SubmitResult result, Optional<Limiter.Listener> limiter) {

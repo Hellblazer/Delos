@@ -43,6 +43,8 @@ What to know before:
   members and a probability of 0.1 it is 4, so four founders are too few.
 - **Many members that join at once.** A member keeps up to `maxPending` of them waiting (Fireflies `Parameters`, 200
   by default) and refuses the others, which then ask again. Set it to at least the number that join together.
+  The first member of a group waits for as many others as the bias of its context (3 by default) before it lets
+  any of them in, and does not start with a smaller `maxPending`.
 - **Identity and TLS.** Members prove who they are with KERI identifiers, and make their certificates from them. There is
   no certificate authority to set up. See [stereotomy](../stereotomy/README.md).
 - **Clocks.** Gorgoneion compares the time in a credential with its own, and allows a difference of 5 seconds unless

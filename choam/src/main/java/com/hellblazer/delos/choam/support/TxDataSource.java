@@ -146,10 +146,19 @@ public class TxDataSource implements DataSource {
 
     @Override
     public ByteString getData() {
+        return getData(patience());
+    }
+
+    @Override
+    public ByteString getDataAtOnce() {
+        return getData(Duration.ZERO);
+    }
+
+    private ByteString getData(Duration patience) {
         var builder = UnitData.newBuilder();
         if (!draining.get() && !takeAgain(builder)) {
             try {
-                var batch = processing.take(patience());
+                var batch = processing.take(patience);
                 if (batch != null) {
                     builder.addAllTransactions(batch);
                 }
@@ -160,7 +169,7 @@ public class TxDataSource implements DataSource {
         }
         fill(builder);
         if (draining.get() && builder.getAssembliesCount() == 0) {
-            var target = System.currentTimeMillis() + patience().toMillis();
+            var target = System.currentTimeMillis() + patience.toMillis();
             while (System.currentTimeMillis() < target) {
                 fill(builder);
                 if (builder.getAssembliesCount() > 0) {

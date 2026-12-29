@@ -89,6 +89,7 @@ public class FoundingClusterTest {
     private       Path               directory;
     private       ExecutorService    executor;
     private       int                epochs = 12; // of the consensus of a view
+    private       Duration           pace   = Duration.ZERO; // of members with nothing to order, zero for no rest
     private       List<Member>       members;
     private       int                views  = 180; // from one checkpoint to the next, and one more
     private       int                epochsHeld = 30; // by a member
@@ -343,6 +344,39 @@ public class FoundingClusterTest {
         assertTrue(Utils.waitForCondition(PATIENCE, 10, () -> !back.executed.isEmpty()), this::states);
     }
 
+    /**
+     * Most of those that the members can choose from for the next committee are not there. Whatever is written in the
+     * epochs until they come is kept, so after some attempts the epochs come slowly. The change is made when they come
+     */
+    @Test
+    public void aCommitteeThatWaitsForOthersRests() throws Exception {
+        epochs = 2;
+        pace = Duration.ofSeconds(1);
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var founders = List.copyOf(nodes.values());
+        founders.forEach(n -> n.see(MOST));
+        assertTrue(Utils.waitForCondition(4 * PATIENCE, 50, () -> founders.stream().allMatch(FoundingClusterTest::waitsLong)),
+                   this::states);
+        var view = founders.getFirst().choam.blockChainState().getView().hash;
+        Thread.sleep(2_000); // what was under way
+        var before = founders.stream().mapToInt(FoundingClusterTest::epoch).max().orElseThrow();
+        Thread.sleep(22_000);
+        var after = founders.stream().mapToInt(FoundingClusterTest::epoch).max().orElseThrow();
+        assertTrue(after - before <= 3, "an epoch has 11 levels, of a second each. From: " + before + " to: " + after);
+        assertEquals(view, founders.getFirst().choam.blockChainState().getView().hash);
+
+        for (int i = FOUNDERS; i < MOST - 1; i++) { // one does not come, and can be in the committee
+            new Node(i, MOST).start();
+        }
+
+        assertTrue(Utils.waitForCondition(2 * PATIENCE, 50, () -> founders.stream().noneMatch(
+        n -> n.choam.blockChainState().getView().hash.equals(view))), this::states);
+        assertOneChain(nodes.values());
+    }
+
     /** The members change to a view at different times. What the one before did not execute is submitted in it again */
     @Test
     public void eachSubmissionIsExecutedOnceAcrossViews() throws Exception {
@@ -438,6 +472,20 @@ public class FoundingClusterTest {
         assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> back.choam.active()), this::states);
         var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("at once")).build();
         back.choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
+    }
+
+    /** It waits for the disk with each block. A virtual one can wait for seconds until it runs again, on a busy machine */
+    @Test
+    public void blocksAreAppliedByAPlatformThread() {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        // only platform threads are among these
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> Thread.getAllStackTraces()
+                                                                    .keySet()
+                                                                    .stream()
+                                                                    .filter(t -> t.getName().startsWith("Linear["))
+                                                                    .count() == FOUNDERS), this::states);
     }
 
     /** The others take its calls and don't answer, so that a round of gossip lasts until a call is given up */
@@ -569,6 +617,20 @@ public class FoundingClusterTest {
         ((TxDataSource) source.get(producer(node))).offer(transaction);
     }
 
+    private static boolean waitsLong(Node node) {
+        try {
+            var producer = producer(node);
+            if (producer == null) {
+                return false;
+            }
+            var assembly = Producer.class.getDeclaredField("assembly");
+            assembly.setAccessible(true);
+            return ((ViewAssembly) assembly.get(producer)).isWaitingLong();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** @return the epoch of the consensus in which the member is, -1 if none */
     private static int epoch(Node node) {
         try {
@@ -684,7 +746,7 @@ public class FoundingClusterTest {
                                                                                      .setEpochsHeld(epochsHeld)
                                                                                      // a newcomer takes part from the next
                                                                                      // view on, which comes late at rest
-                                                                                     .setSlowestPace(Duration.ZERO))
+                                                                                     .setSlowestPace(pace))
                                                                   .build());
             var founding = Founding.of(members.subList(0, FOUNDERS), params.settings(_ -> List.of()), origin);
             if (index < FOUNDERS) {
@@ -724,13 +786,17 @@ public class FoundingClusterTest {
         }
 
         private boolean lacksEarlyBlocks() {
-            // the first is a checkpoint, and that and the one after it stay
+            // the first is a checkpoint and stays. So do those that begin a view: that is the third if nothing was written in
+            // the first view
             var all = BlockReplication.newBuilder()
                                       .setFrom(3)
-                                      .setTo(3)
+                                      .setTo(2)
                                       .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
                                       .build();
-            return choam.fetchBlocks(all).getBlocksCount() == 0 && checkpoint() > 3;
+            return checkpoint() > 3 && choam.fetchBlocks(all)
+                                            .getBlocksList()
+                                            .stream()
+                                            .allMatch(b -> b.getBlock().hasReconfigure());
         }
 
         private Digest genesis() {

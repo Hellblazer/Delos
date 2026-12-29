@@ -169,7 +169,8 @@ public class Producer {
             log.trace("Pid: {} for: {} on: {}", pid, getViewId(), params().member().getId());
             config.setPid(pid).setnProc((short) view.roster().size());
         }
-        serialize = Executors.newSingleThreadExecutor(Threads.factory(scheduler, "Producer[" + label + "]"));
+        serialize = Threads.pool(scheduler, "Producer[" + label + "]", 1, new LinkedBlockingQueue<>(),
+                                 new ThreadPoolExecutor.AbortPolicy());
         config.setLabel("Producer" + getViewId() + " on: " + params().member().getId());
         // Use the consensus key signer for Producer phase
         config.setSigner(view.getSigner()).setLevelValues(
@@ -203,7 +204,7 @@ public class Producer {
         var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid(),
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
-        ethereal.startThreadsWith(Threads.factory(scheduler, "Ethereal Consumer[" + label + "]"));
+        ethereal.startThreadsWith(scheduler);
         ethereal.whenEpochBegins(this::newEpoch);
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
@@ -394,10 +395,11 @@ public class Producer {
 
     /**
      * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
-     * there is data or not, and until the next committee is there no transaction is taken.
+     * there is data or not, and until the next committee is there no transaction is taken. They do rest once committee after
+     * committee has had too few members, as what they write down in each epoch is kept until the next view.
      */
     private boolean isChangingViews() {
-        return !assembled.get() || (finalBlock.isEnding() && !finalBlock.hasPassed());
+        return (!assembled.get() && !assembly.isWaitingLong()) || (finalBlock.isEnding() && !finalBlock.hasPassed());
     }
 
     private Digest getViewId() {

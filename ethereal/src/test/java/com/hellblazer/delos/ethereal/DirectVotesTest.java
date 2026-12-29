@@ -26,7 +26,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -236,12 +239,17 @@ public class DirectVotesTest {
     }
 
     private Adder logged(List<LogEntry> log) {
+        return logged(0, log);
+    }
+
+    private Adder logged(int pid, List<LogEntry> log) {
         var journal = mock(ConsensusLog.class);
         doAnswer(call -> log.add(call.getArgument(0))).when(journal).append(any());
-        var config = config(0, Duration.ZERO);
+        var config = config(pid, Duration.ZERO);
         return new Adder(0, new Dag.DagImpl(config, 0), 1024 * 1024, config, new HashSet<>(),
                          members.toArray(Verifier[]::new), new BlacklistStore.InMemoryBlacklistStore(), null,
-                         _ -> !doubting.contains(0), journal, _ -> false);
+                         _ -> !doubting.contains(pid), journal, _ -> {
+        });
     }
 
     private static List<EntryCase> kinds(List<LogEntry> log) {
@@ -291,6 +299,209 @@ public class DirectVotesTest {
         } finally {
             ethereal.stop();
         }
+    }
+
+    /** Units that wait to be output count, and those of one member do not */
+    @Test
+    public void othersArePastALevelOnceMoreThanOneIs() throws Exception {
+        committee(4);
+        var node = nodes.getFirst();
+        assertFalse(node.arePast(-1));
+        node.produce(dealing(0, "own"));
+        node.updateFrom(missing().addUnits(dealing(1, "unit 1").toPreUnit_s()).build(), (short) 1);
+        assertFalse(node.arePast(-1), "one that lies could tell");
+        node.updateFrom(missing().addUnits(dealing(2, "unit 2").toPreUnit_s()).build(), (short) 2);
+        assertEquals(List.of(1, 0, 0, 0), node.have().getOutputList());
+        assertTrue(node.arePast(-1));
+        assertFalse(node.arePast(0));
+    }
+
+    /** Units above the first level have come, and are output after those that let this member make its unit there */
+    @Test
+    public void asksForDataAtOnceWhileUnitsAboveWaitToBeOutput() throws Exception {
+        committee(4);
+        var asked = new LinkedBlockingQueue<String>();
+        var source = new DataSource() {
+            @Override
+            public ByteString getData() {
+                asked.add("waits");
+                return ByteString.EMPTY;
+            }
+
+            @Override
+            public ByteString getDataAtOnce() {
+                asked.add("at once");
+                return ByteString.EMPTY;
+            }
+        };
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members.get(0))
+                           .setSlowestPace(Duration.ZERO).build();
+        var ethereal = new Ethereal(config, 1024 * 1024, source, (_, _) -> {
+        }, _ -> {
+        }, "behind", members.toArray(Verifier[]::new));
+        ethereal.start();
+        try {
+            var adder = TestMembers.adder(ethereal, 0);
+            var levels = new ArrayList<Unit[]>();
+            levels.add(new Unit[] { null, dealing(1, "unit 1"), dealing(2, "unit 2"), dealing(3, "unit 3") });
+            for (int level = 1; level < 3; level++) {
+                var units = new Unit[4];
+                for (int i = 1; i < 4; i++) {
+                    units[i] = PreUnit.newFreeUnit((short) i, 0, levels.getLast().clone(), level, ByteString.EMPTY, ALGO,
+                                                   members.get(i));
+                }
+                levels.add(units);
+            }
+            for (var units : levels) {
+                for (int i = 1; i < 4; i++) {
+                    adder.updateFrom(missing().addUnits(units[i].toPreUnit_s()).build(), (short) i);
+                }
+            }
+            assertTrue(asked.isEmpty(), "nothing of the others is output");
+
+            for (int i = 1; i < 4; i++) {
+                for (int voter = 1; voter < 4; voter++) {
+                    adder.updateFrom(commitOf(voter, levels.getFirst()[i], voter), (short) voter);
+                }
+            }
+            assertEquals("at once", asked.poll(10, TimeUnit.SECONDS));
+        } finally {
+            ethereal.stop();
+        }
+    }
+
+    /** All stopped after they had voted and before any had committed */
+    @Test
+    public void prevotesFromBeforeARestartAreSent() throws Exception {
+        committee(4);
+        var logs = List.of(new ArrayList<LogEntry>(), new ArrayList<LogEntry>(), new ArrayList<LogEntry>());
+        for (int i = 1; i < 4; i++) {
+            nodes.set(i, logged(i, logs.get(i - 1)));
+        }
+        var units = IntStream.range(1, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        for (int i = 1; i < 4; i++) { // each gets the units, and none the votes: all have prevoted, none committed
+            for (var u : units) {
+                if (u.creator() != i) {
+                    nodes.get(i).updateFrom(missing().addUnits(u.toPreUnit_s()).build(), (short) u.creator());
+                }
+            }
+        }
+        for (int i = 1; i < 4; i++) {
+            var again = logged(i, new ArrayList<>());
+            again.restore(List.copyOf(logs.get(i - 1)));
+            nodes.set(i, again);
+        }
+        gossipAmong(1, 2, 3);
+        for (int i = 1; i < 4; i++) {
+            assertEquals(List.of(0, 1, 1, 1), nodes.get(i).have().getOutputList());
+        }
+    }
+
+    /** With sums over more than that, those of two members can differ until the epoch ends */
+    @Test
+    public void sumsAreOfWhatFollowsTheOutput() throws Exception {
+        committee(4);
+        var units = IntStream.range(0, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(0, 1, 2, 3);
+        var have = nodes.get(0).have();
+        assertEquals(List.of(1, 1, 1, 1), have.getOutputList());
+        assertEquals(List.of(), have.getCommitSumsList(), "commits of what is output");
+        assertEquals(List.of(), have.getPrevoteSumsList(), "prevotes of what is output");
+    }
+
+    /** It would have to check each of them, and the one that sends them each it had not checked yet */
+    @Test
+    public void oneThatIsBackIsSentNoVotesForWhatItHasOutput() throws Exception {
+        committee(4);
+        var log = new ArrayList<LogEntry>();
+        nodes.set(0, logged(log));
+        var units = IntStream.range(0, 3).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(0, 1, 2);
+        assertEquals(3, kinds(log).stream().filter(k -> k == EntryCase.OUTPUT).count());
+
+        var again = logged(new ArrayList<>());
+        again.restore(List.copyOf(log));
+        assertEquals(List.of(1, 1, 1, 0), again.have().getOutputList());
+        assertTrue(again.arePast(-1), "by what is output");
+        // it had not got to this one
+        var late = dealing(3, "late");
+        for (int i = 1; i < 3; i++) {
+            nodes.get(i).updateFrom(missing().addUnits(late.toPreUnit_s()).build(), (short) 3);
+        }
+        final var nobodys = 0xffffL << 16; // its creator is -1
+        assertEquals(new PreUnit.DecodedId(0, (short) -1, 0), PreUnit.decode(nobodys));
+        nodes.get(1).updateFrom(missing().addPrevotes(
+        Adder.prevote(nobodys, ALGO.digest("none"), (short) 3, members.get(3), ALGO).signed()).build(),
+                                (short) 3);
+        nodes.set(0, again);
+        checks.set(0);
+        var sent = nodes.get(1).updateFor(again.have());
+        assertEquals(Set.of(late.id()),
+                     sent.getPrevotesList().stream().map(p -> p.getVote().getUnit()).collect(Collectors.toSet()));
+        assertEquals(List.of(), sent.getCommitsList());
+        assertEquals(0, checks.get(), "checked votes that nobody lacks");
+
+        gossipAmong(0, 1, 2);
+        assertEquals(List.of(1, 1, 1, 1), again.have().getOutputList());
+    }
+
+    /** Those that have output a unit are sent no votes for it again, and one that lacks it gets what it needs of them */
+    @Test
+    public void oneThatWasAwayOutputsWhatOthersHadBeforeTheyRestarted() throws Exception {
+        committee(4);
+        var logs = List.of(new ArrayList<LogEntry>(), new ArrayList<LogEntry>());
+        nodes.set(1, logged(1, logs.get(0)));
+        nodes.set(2, logged(2, logs.get(1)));
+        var units = IntStream.range(1, 4).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(1, 2, 3);
+
+        for (int i = 1; i < 3; i++) {
+            var again = logged(i, new ArrayList<>());
+            again.restore(List.copyOf(logs.get(i - 1)));
+            assertEquals(List.of(0, 1, 1, 1), again.have().getOutputList());
+            nodes.set(i, again);
+        }
+        gossipAmong(1, 2);
+        assertEquals(Set.of((short) 1), nodes.get(1).getSignedCommits().values().stream().map(
+        c -> (short) c.getCommit().getSource()).collect(Collectors.toSet()));
+
+        gossipAmong(0, 1, 2); // the last one is gone
+        assertEquals(List.of(0, 1, 1, 1), nodes.get(0).have().getOutputList());
+    }
+
+    /** The units come a few at a time, and so do the votes for them */
+    @Test
+    public void votesAreSentForTheUnitsTakenNext() throws Exception {
+        committee(4);
+        var a = nodes.getFirst();
+        for (int height = 0; height < 6; height++) {
+            var id = PreUnit.id(height, (short) 1, 0);
+            var hash = ALGO.digest("unit " + height);
+            a.updateFrom(missing().addPrevotes(Adder.prevote(id, hash, (short) 2, members.get(2), ALGO).signed())
+                                  .addCommits(Adder.commit(id, hash, (short) 2, members.get(2), ALGO).signed())
+                                  .build(), (short) 2);
+        }
+        var have = TestMembers.have(config(1, Duration.ZERO), 0);
+        assertEquals(Set.of(0, 1, 2), heights(a.updateFor(have)));
+        assertEquals(Set.of(0, 1, 2), heights(a.updateFor(have.toBuilder().clearOutput().build())));
+        assertEquals(Set.of(2, 3, 4), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, 2, 0, 0)).build())));
+        assertEquals(Set.of(5), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, 5, 0, 0)).build())));
+        for (int told : new int[] { Integer.MIN_VALUE, -9, 6, Integer.MAX_VALUE }) {
+            assertEquals(Set.of(), heights(a.updateFor(have.toBuilder().clearOutput().addAllOutput(List.of(0, told)).build())));
+        }
+    }
+
+    private static Set<Integer> heights(Missing sent) {
+        var prevoted = sent.getPrevotesList().stream().map(p -> PreUnit.decode(p.getVote().getUnit()).height()).collect(
+        Collectors.toSet());
+        var committed = sent.getCommitsList().stream().map(c -> PreUnit.decode(c.getCommit().getUnit()).height()).collect(
+        Collectors.toSet());
+        assertEquals(prevoted, committed);
+        return prevoted;
     }
 
     /** One that has prevoted another unit at the height commits what an honest one has, and prevotes no second time */

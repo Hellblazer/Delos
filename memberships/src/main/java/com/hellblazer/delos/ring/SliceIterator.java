@@ -341,7 +341,7 @@ public class SliceIterator<Comm extends Link> {
         try (Comm link = next()) {
             if (link == null || link.getMember() == null) {
                 log.trace("No link for iteration: {} of: <{}> on: {}", c, label, member.getId());
-                allowed.accept(handler.handle(Optional.empty(), tally, null, null));
+                allowed.accept(handle(handler, Optional.empty(), tally, null, null));
                 return;
             }
             var targetMember = link.getMember();
@@ -367,9 +367,20 @@ public class SliceIterator<Comm extends Link> {
                 log.debug("Unhandled: {} applying: <{}> slice to: {} iteration: {} on: {}", e, label,
                           targetMember.getId(), c, member.getId());
             }
-            allowed.accept(handler.handle(Optional.ofNullable(result), tally, link, targetMember));
+            allowed.accept(handle(handler, Optional.ofNullable(result), tally, link, targetMember));
         } catch (IOException e) {
             log.debug("Error closing", e);
+        }
+    }
+
+    /** @return whether to go on, as after an answer that cannot be handled: the others are to be asked, and there is an end */
+    private <T> boolean handle(SlicePredicateHandler<T, Comm> handler, Optional<T> answer, AtomicInteger tally, Comm link,
+                               Member from) {
+        try {
+            return handler.handle(answer, tally, link, from);
+        } catch (Throwable e) {
+            log.error("Unable to handle an answer to: <{}> on: {}", label, member.getId(), e);
+            return true;
         }
     }
 
@@ -468,7 +479,7 @@ public class SliceIterator<Comm extends Link> {
             // Checked before anything else: the last member asked may be the one that completes the majority
             majoritySucceed = true;
             log.debug("Obtained: {} majority of: {} tally: {} on: {}", current, label, tally.get(), member.getId());
-            onMajority.run();
+            Utils.wrapped(onMajority, log).run();
         }
         if (!currentIteration.hasNext() && allow) {
             if (failedMajority != null && !majorityFailed) {
@@ -476,7 +487,7 @@ public class SliceIterator<Comm extends Link> {
                     majorityFailed = true;
                     log.debug("Failed to obtain majority for: {} tally: {} required: {} on: {}", label, tally.get(),
                               majority, member.getId());
-                    failedMajority.run();
+                    Utils.wrapped(failedMajority, log).run();
                 }
             }
             log.trace("Final iteration of: <{}> on: {}", label, member.getId());
@@ -524,24 +535,18 @@ public class SliceIterator<Comm extends Link> {
                 if (stopped) {
                     return;
                 }
-                boolean allow = true;
-                try {
-                    allow = handler.handle(answer, tally, link, from);
-                } catch (Throwable e) {
-                    log.error("Unable to handle an answer to: <{}> on: {}", label, member.getId(), e);
-                }
-                if (!allow) {
+                if (!handle(handler, answer, tally, link, from)) {
                     stopped = true;
                     return;
                 }
                 if (onMajority != null && !majoritySucceed && tally.get() >= majority) {
                     majoritySucceed = true;
-                    onMajority.run();
+                    Utils.wrapped(onMajority, log).run();
                 }
                 if (remaining == 0) {
                     if (onFailedMajority != null && tally.get() < majority) {
                         majorityFailed = true;
-                        onFailedMajority.run();
+                        Utils.wrapped(onFailedMajority, log).run();
                     }
                     if (onComplete != null) {
                         onComplete.run();

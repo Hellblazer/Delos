@@ -14,7 +14,7 @@ public class KeyUsageExtension extends CertExtension {
     public static enum KeyUsage {
         CRL_SIGN(org.bouncycastle.asn1.x509.KeyUsage.cRLSign),
         DATA_ENCIPHERMENT(org.bouncycastle.asn1.x509.KeyUsage.dataEncipherment),
-        DECIPHER_ONLY(org.bouncycastle.asn1.x509.KeyUsage.encipherOnly),
+        DECIPHER_ONLY(org.bouncycastle.asn1.x509.KeyUsage.decipherOnly),
         DIGITAL_SIGNATURE(org.bouncycastle.asn1.x509.KeyUsage.digitalSignature),
         ENCIPHER_ONLY(org.bouncycastle.asn1.x509.KeyUsage.encipherOnly),
         KEY_AGREEMENT(org.bouncycastle.asn1.x509.KeyUsage.keyAgreement),

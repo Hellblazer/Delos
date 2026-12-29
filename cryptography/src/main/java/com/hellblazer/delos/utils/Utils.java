@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.security.KeyPair;
 import java.security.PublicKey;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collector;
@@ -46,6 +48,9 @@ import static java.util.stream.Collectors.toList;
  * @author hal.hildebrand
  **/
 public class Utils {
+
+    private static final int FIRST_PORT          = 10_000;
+    private static final int FIRST_OUTGOING_PORT = 32_768; // of Linux. macOS and Windows begin later
 
     private static final Set<Integer>       ALLOCATED = ConcurrentHashMap.newKeySet(); // the ports given out
     private static final Collector<?, ?, ?> SHUFFLER  = Collectors.collectingAndThen(
@@ -214,14 +219,27 @@ public class Utils {
     }
 
     /**
-     * Find a free port on the interface with the given address. The system may name the same free port again as long as
-     * nobody has taken it, so one that this process was given before is passed over, unless there is no other.
+     * Find a free port on the interface with the given address, for a server that is started later. Until then others can
+     * take it. The system gives the ports that it names itself to any process that asks for one, and to outgoing connections,
+     * so this looks below them first. One that this process was given before is passed over, unless there is no other.
      *
      * @return the port number or -1 if none available
      */
     public static int allocatePort(InetAddress host) {
         InetAddress address = host == null ? InetAddress.getLoopbackAddress() : host;
 
+        for (int attempt = 0; attempt < 100; attempt++) {
+            int candidate = ThreadLocalRandom.current().nextInt(FIRST_PORT, FIRST_OUTGOING_PORT);
+            try (ServerSocket socket = new ServerSocket()) {
+                socket.setReuseAddress(false); // or macOS does not tell of one that listens on all addresses
+                socket.bind(new InetSocketAddress(address, candidate));
+                if (ALLOCATED.add(candidate)) {
+                    return candidate;
+                }
+            } catch (IOException e) {
+                // taken
+            }
+        }
         int port = -1;
         for (int attempt = 0; attempt < 100; attempt++) {
             try (ServerSocket socket = new ServerSocket(0, 0, address)) {

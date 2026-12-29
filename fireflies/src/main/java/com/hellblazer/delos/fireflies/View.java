@@ -359,13 +359,20 @@ public class View {
      *
      * @param onJoin completed when the member has joined, or exceptionally if the View stops before that. The View stops
      *               itself when it cannot join.
-     * @throws IllegalStateException if the View has been stopped
+     * @throws IllegalStateException    if the View has been stopped
+     * @throws IllegalArgumentException if there are no seeds, so that this member is the first, and it has fewer places
+     *                                  ({@link Parameters#maxPending()}) than it waits for members
      */
     public void start(CompletableFuture<Void> onJoin, Duration d, List<Seed> seedpods) {
         Objects.requireNonNull(onJoin, "Join completion must not be null");
         synchronized (announcements) {
             if (stopped) {
                 throw new IllegalStateException("A stopped View cannot be started again: " + node.getId());
+            }
+            final var others = context.ringsOf(1) - 1; // in its first view, see ViewManagement.maybeViewChange
+            if (seedpods.isEmpty() && params.maxPending() < others && !started.get()) {
+                throw new IllegalArgumentException(
+                "The first member waits for %s others, and maxPending is %s".formatted(others, params.maxPending()));
             }
             if (!started.compareAndSet(false, true)) {
                 return;
@@ -393,7 +400,8 @@ public class View {
      * Start the View. This does nothing if the View is already started.
      *
      * @param onJoin run when the member has joined, and not at all if the View stops before that
-     * @throws IllegalStateException if the View has been stopped
+     * @throws IllegalStateException    if the View has been stopped
+     * @throws IllegalArgumentException as {@link #start(CompletableFuture, Duration, List)}
      */
     public void start(Runnable onJoin, Duration d, List<Seed> seedpods) {
         final var futureSailor = new CompletableFuture<Void>();
@@ -872,7 +880,7 @@ public class View {
             if (rebuttals > 0) {
                 rebut(member, rebuttals, accusers);
             }
-            if (accused) {
+            if (accused || kept) {
                 checkInvalidations(member);
             }
             if (held != null && !held.getEstablishment().equals(note.getEstablishment())) {
@@ -2043,6 +2051,11 @@ public class View {
         return add(accusation, accuser, accused);
     }
 
+    /** @return whether the member is one that accuses those that follow it on a ring: neither accused nor given up on */
+    private boolean isLive(Participant member) {
+        return !member.isAccused() && !shunned.contains(member.getId());
+    }
+
     /**
      * @return whether {@link #add(AccusationWrapper, Participant, Participant)} would discard the accusation, whoever
      * has signed it
@@ -2058,7 +2071,7 @@ public class View {
             return current != null && (current.equals(accuser) || !context.isBetween(ring, current, accuser, accused));
         }
         return !shunned.contains(accused.getId()) && !accuser.equals(
-        context.predecessor(ring, accused, m -> !m.isAccused() || m.equals(accuser)));
+        context.predecessor(ring, accused, m -> isLive(m) || m.equals(accuser)));
     }
 
     /**
@@ -2087,7 +2100,7 @@ public class View {
                         return false;
                     }
                     log.info("{} accused by: {} on ring: {} (replacing: {}) on: {}", accused.getId(), accuser.getId(),
-                             accusation.getRingNumber(), currentAccuser.getId(), node.getId());
+                             accusation.getRingNumber(), acc.getAccuser(), node.getId());
                     if (metrics != null) {
                         metrics.recordAccusation();
                     }
@@ -2117,7 +2130,7 @@ public class View {
                 return false;
             }
             var predecessor = context.predecessor(accusation.getRingNumber(), accused,
-                                                  m -> (!m.isAccused()) || (m.equals(accuser)));
+                                                  m -> isLive(m) || m.equals(accuser));
             if (accuser.equals(predecessor)) {
                 if (!hold(accusation, accused)) {
                     return false;
@@ -2555,11 +2568,11 @@ public class View {
 
     /**
      * <pre>
-     * The member goes from an accused to not accused state. As such,
-     * it may invalidate other accusations.
+     * The member is live again: neither accused nor given up on.
+     * As such, it may invalidate other accusations.
      * Let m_j be m's first live successor on ring r.
      * All accusations for members q between m and m_j:
-     *   If q between accuser and accused: invalidate accusation.
+     *   If m between accuser and q: invalidate accusation.
      *   If accused now is cleared, rerun for this member.
      * </pre>
      *
@@ -2570,10 +2583,13 @@ public class View {
         check.add(m);
         while (!check.isEmpty()) {
             Participant checked = check.pop();
+            if (!isLive(checked)) {
+                continue; // accused again or given up on meanwhile, and what those before it say counts
+            }
             context.rings().forEach(ring -> {
-                for (Participant q : ring.successors(checked, member -> !member.isAccused())) {
+                for (Participant q : ring.successors(checked, this::isLive)) {
                     if (q.isAccusedOn(ring.getIndex())) {
-                        invalidate(q, ring, check);
+                        invalidate(q, checked, ring, check);
                     }
                 }
             });
@@ -2964,14 +2980,8 @@ public class View {
                     return false;
                 }
             }
-            if (asking != null || !letIn || shunned.contains(id) || member.isAccused()) {
-                if (asking == null || asking.late) {
-                    asking = new Rejoin(currentView(), currentRound());
-                    rejoining.put(id, asking);
-                    await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
-                }
-                asking.run = note.getRun();
-                asking.epoch = note.getEpoch();
+            if (asking != null || !letIn) { // takeBack looks at whether it is accused or given up on
+                hasToComeBack(member, note);
             }
         }
         takeBack(member, note);
@@ -2994,6 +3004,18 @@ public class View {
             final var asking = rejoining.get(member.getId());
             return asking != null && asking.isOver(note);
         }
+    }
+
+    /** Under the monitor of the member. Its time begins, unless it is running already */
+    private void hasToComeBack(Participant member, NoteWrapper note) {
+        var asking = rejoining.get(member.getId());
+        if (asking == null || asking.late) {
+            asking = new Rejoin(currentView(), currentRound());
+            rejoining.put(member.getId(), asking);
+            await(member, asking, Math.ceilDiv(answerTimes(context.timeToLive()), 2));
+        }
+        asking.run = note.getRun();
+        asking.epoch = note.getEpoch();
     }
 
     /** Under the monitor of the member */
@@ -3053,27 +3075,31 @@ public class View {
     }
 
     /** It is the member itself that asks, so it need not have a note that comes after the one held */
-    private void takeBack(Participant member, NoteWrapper note) {
+    void takeBack(Participant member, NoteWrapper note) {
         hasView(member.getId());
         final var usable = currentView().equals(note.currentView()) && isValidMask(note.getMask(), context);
         if (usable && addToView(note)) {
             return;
         }
         final boolean accused;
+        final boolean kept;
         synchronized (member) {
             if (banned.contains(member.getId())) {
                 return;
             }
             accused = member.isAccused();
+            if (accused || shunned.contains(member.getId())) {
+                hasToComeBack(member, note);
+            }
             stopRebuttalTimer(member); // and the accusations, or nobody could accuse it again
-            takeOff(member.getId());
+            kept = takeOff(member.getId());
             // Another run may count its epochs from the start. It makes a later note once it hears of the one from before
             if (usable && member.getNote() != null && !note.getRun().equals(member.getNote().getRun())) {
                 member.setNote(note);
             }
         }
         recover(member);
-        if (accused) {
+        if (accused || kept) {
             checkInvalidations(member);
         }
     }
@@ -3207,22 +3233,23 @@ public class View {
     }
 
     /**
-     * If member currently is accused on ring, keep the new accusation only if it is from a closer predecessor.
-     *
-     * @param q
-     * @param ring
-     * @param check
+     * Clear the accusation of q on the ring if m, which is not accused any more, is a closer predecessor than the accuser.
+     * What m itself has said of q stands, and so does what one between the two has said. One that was given up on has
+     * had its time, and stays accused until it is back.
      */
-    private void invalidate(Participant q, DynamicContextImpl.Ring<Participant> ring, Deque<Participant> check) {
+    private void invalidate(Participant q, Participant m, DynamicContextImpl.Ring<Participant> ring,
+                            Deque<Participant> check) {
         AccusationWrapper qa = q.getAccusation(ring.getIndex());
-        if (qa == null) {
+        if (qa == null || shunned.contains(q.getId())) {
             return;
         }
         Participant accuser = context.getMember(qa.getAccuser());
-        Participant accused = context.getMember(qa.getAccused());
-        if (ring.isBetween(accuser, q, accused)) {
+        if (accuser == null || !accuser.equals(m) && ring.isBetween(accuser, m, q)) {
             boolean cleared;
             synchronized (q) {
+                if (q.getAccusation(ring.getIndex()) != qa || shunned.contains(q.getId())) {
+                    return; // another one meanwhile, made or taken with m not accused, or given up on
+                }
                 q.invalidateAccusationOnRing(ring.getIndex());
                 cleared = !q.isAccused();
                 if (cleared) {

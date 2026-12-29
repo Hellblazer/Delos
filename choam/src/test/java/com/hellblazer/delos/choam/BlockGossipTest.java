@@ -95,6 +95,19 @@ public class BlockGossipTest {
         assertFalse(buffer.reconcile(buffer.forReconcilliation(), ALGO.getOrigin()).iterator().hasNext());
     }
 
+    /** Members certify the same block differently, and gossip takes each of these for another one */
+    @Test
+    public void doesNotSendABlockThatTheOtherHasApplied() {
+        var block = block("genuine");
+        var other = block.toBuilder().addCertifications(certification(1)).build();
+        receive(block.toByteString());
+        receive(other.toByteString());
+        assertEquals(2, passedOn(null).size());
+        assertEquals(2, passedOn(0L).size());
+        assertEquals(List.of(), passedOn(1L));
+        assertEquals(List.of(), passedOn(-1L), "heights are unsigned");
+    }
+
     private static CertifiedBlock block(String txn) {
         var body = body(txn);
         var header = HashedBlock.buildHeader(ALGO, body, ALGO.getOrigin(), ULong.valueOf(1), ULong.MIN,
@@ -129,8 +142,13 @@ public class BlockGossipTest {
 
     /** What the node sends to a member that has nothing */
     private List<ByteString> passedOn() {
+        return passedOn(null);
+    }
+
+    /** What the node sends to a member that has nothing in its buffer, and has applied the blocks up to this height */
+    private List<ByteString> passedOn(Long height) {
         var sent = new ArrayList<ByteString>();
-        buffer.reconcile(buffer(new ArrayList<>()).forReconcilliation(), ALGO.getOrigin())
+        buffer.reconcile(buffer(new ArrayList<>()).forReconcilliation(), ALGO.getOrigin(), height)
               .forEach(m -> sent.add(m.getContent()));
         return sent;
     }

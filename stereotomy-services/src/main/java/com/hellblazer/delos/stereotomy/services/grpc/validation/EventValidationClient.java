@@ -20,8 +20,10 @@ import com.hellblazer.delos.stereotomy.services.grpc.proto.ValidatorGrpc.Validat
 import com.hellblazer.delos.stereotomy.services.proto.ProtoEventValidation;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -31,16 +33,20 @@ public class EventValidationClient implements EventValidationService {
     private final ManagedServerChannel channel;
     private final ValidatorFutureStub  client;
     private final StereotomyMetrics    metrics;
+    private final Duration             timeout;
 
-    public EventValidationClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    /** @param timeout - how long a call waits for its answer */
+    public EventValidationClient(ManagedServerChannel channel, Duration timeout, StereotomyMetrics metrics) {
         this.channel = channel;
         this.client = channel.wrap(ValidatorGrpc.newFutureStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
-    public static CreateClientCommunications<EventValidationService> getCreate(StereotomyMetrics metrics) {
+    public static CreateClientCommunications<EventValidationService> getCreate(Duration timeout,
+                                                                               StereotomyMetrics metrics) {
         return (c) -> {
-            return new EventValidationClient(c, metrics);
+            return new EventValidationClient(c, timeout, metrics);
         };
 
     }
@@ -83,7 +89,8 @@ public class EventValidationClient implements EventValidationService {
             metrics.recordOutboundValidatorRequest(request.getSerializedSize());
         }
         CompletableFuture<Boolean> f = new CompletableFuture<>();
-        ListenableFuture<BoolValue> result = client.validate(request);
+        ListenableFuture<BoolValue> result = client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)
+                                                   .validate(request);
         result.addListener(() -> {
             boolean success;
             try {

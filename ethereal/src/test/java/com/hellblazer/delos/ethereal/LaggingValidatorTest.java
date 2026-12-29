@@ -80,6 +80,11 @@ public class LaggingValidatorTest {
         var ordered = List.copyOf(others.getFirst().preblocks);
         assertTrue(ordered.size() > late.preblocks.size(), "setup: nothing was ordered meanwhile");
 
+        assertTrue(isAhead(others.getFirst(), late), "the late one does not see that another is ahead");
+        assertFalse(isAhead(late, others.getFirst()));
+        assertFalse(isAhead(others.getLast(), others.getFirst()));
+        var progress = late.ethereal.processor().progress();
+
         if (delivery == Delivery.VOTES_FIRST) {
             for (var i = 0; i < 2; i++) {
                 round(all, late, delivery);
@@ -93,6 +98,9 @@ public class LaggingValidatorTest {
             round(all, late, then);
         }
         assertTrue(late.units().keySet().containsAll(missed), "units are still missing: " + late.height());
+
+        assertTrue(late.ethereal.processor().progress() >= progress + LAG);
+        assertFalse(isAhead(others.getFirst(), late), "it goes on although it has caught up");
 
         // It makes units again, and the others build on them
         var own = late.heightOf(late.pid);
@@ -119,6 +127,14 @@ public class LaggingValidatorTest {
             lowest = Math.min(lowest, v.height());
         }
         return lowest;
+    }
+
+    /** Whether the member would go on with the other after an exchange with it */
+    private boolean isAhead(Validator other, Validator member) {
+        return member.ethereal.processor()
+                              .isAhead(other.ethereal.processor()
+                                                     .gossip(member.ethereal.processor()
+                                                                            .gossip(DigestAlgorithm.DEFAULT.getOrigin())));
     }
 
     /** An exchange between each two of those given, in which the late one gets units and votes as said */

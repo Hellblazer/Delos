@@ -70,6 +70,14 @@ which can lead to connection drains. Also, too, it relies on good behavior (rele
 and so can also be abused. Luckily, all interaction in Delos is essentially
 event-based, and so makes try{} finally {} easy to apply locally.
 
+A connection stays open for as long as it is borrowed. While there are more than the target (50 by default), those that are
+idle are closed, the least recently used first, but none that was used in the last 5 seconds. So a member that gossips with
+more members than the target does not connect again each time. The number is not a limit: whoever calls many different
+members has a connection to each for that long.
+
+`Router.keep` connects to members ahead of their use, and keeps these connections open without counting them. CHOAM does
+that for the committee a member is in, and for the next one as soon as the member is chosen for it.
+
 A connection to a member that is gone stays in the cache. gRPC waits longer after each time that it cannot connect, and
 fails all calls at once until then. So the cache has it try again when it is borrowed, at most once a second, and a member
 that is back can be called again within about a second.
@@ -117,6 +125,10 @@ The naming reflects what the protocol provides:
 - Byzantine defenses: rate limiting, signature verification, equivocation detection
 - Bloom filter-based set reconciliation for efficient synchronization
 - Bounded memory usage even under Byzantine attack
+- A member exchanges once in a round with each member that follows it, however many rings it follows on. One that was late
+  to answer is asked on each of them
+- Where messages have an order, a member can say up to which position it needs none, and is not sent those. It passes on
+  only what it was sent
 
 ### Implementation
 

@@ -274,6 +274,83 @@ public class ViewAssemblyReselectionTest {
         return views.toBuilder().clearViews().addViews(views.getViews(0)).build();
     }
 
+    @Test
+    public void waitsLongUntilThereIsAnotherView() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        for (int i = 0; i <= ViewAssembly.LAST_IN_HASTE; i++) {
+            assertFalse(one.isWaitingLong(), "attempt: " + i);
+            epochsUntilAnotherVote(one);
+            elect(one);
+        }
+        assertTrue(one.isWaitingLong());
+
+        // Members that came are in it, and may be in the committee of a later attempt only
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group())
+                                                              .add(diadem.prefix("another"), group()));
+        assertFalse(one.isWaitingLong());
+        for (int i = 0; i < ViewAssembly.LAST_IN_HASTE; i++) {
+            epochsUntilAnotherVote(one);
+            elect(one);
+            assertFalse(one.isWaitingLong(), "attempt since: " + i);
+        }
+        epochsUntilAnotherVote(one);
+        elect(one);
+        assertTrue(one.isWaitingLong());
+
+        // One more is dead. The change still takes some epochs, and is not to be made at rest
+        one.chosen.getLast().assembly().stream().sorted().limit(3).forEach(id -> join(id, one));
+        assertFalse(one.isWaitingLong());
+        epochs(10, one);
+        assertTrue(one.completed);
+    }
+
+    /** The only view known has three members, so there is no committee to choose */
+    @Test
+    public void waitsLongWhenThereIsNoCommitteeToChoose() {
+        var three = new ArrayList<Member>(List.copyOf(members.values()).subList(9, 12));
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, new StaticContext<>(
+        DigestAlgorithm.DEFAULT.getOrigin(), three, (short) 4, 3, Context.DEFAULT_EPSILON, 0.2, 3)));
+        var one = new Assembly(committee.getFirst());
+        everyMemberProposes(one.proposal(), one);
+        epochs(ViewAssembly.LAST_IN_HASTE * ViewAssembly.LONGEST_WAIT, one);
+        assertFalse(one.isWaitingLong());
+        epochs(ViewAssembly.LONGEST_WAIT, one);
+        assertTrue(one.chosen.isEmpty());
+        assertTrue(one.isWaitingLong());
+
+        // Others came, and those chosen of them have the same time to join as ever
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem.prefix("another"), group()));
+        assertFalse(one.isWaitingLong());
+        epochs(1, one); // it proposes the new one
+        elect(one);
+        assertEquals(1, one.chosen.size());
+        for (int i = 0; i <= ViewAssembly.LAST_IN_HASTE; i++) {
+            assertFalse(one.isWaitingLong(), "attempt: " + i);
+            epochsUntilAnotherVote(one);
+            elect(one);
+        }
+        assertTrue(one.isWaitingLong());
+    }
+
+    /** The others know a view that this member does not, and choose from it */
+    @Test
+    public void aFirstChoiceEndsTheRestOfAMemberWithoutNews() {
+        var three = new ArrayList<Member>(List.copyOf(members.values()).subList(9, 12));
+        var known = new Assembly(committee.get(1)).proposal();
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, new StaticContext<>(
+        DigestAlgorithm.DEFAULT.getOrigin(), three, (short) 4, 3, Context.DEFAULT_EPSILON, 0.2, 3)));
+        var one = new Assembly(committee.getFirst());
+        everyMemberProposes(one.proposal(), one);
+        epochs((ViewAssembly.LAST_IN_HASTE + 1) * ViewAssembly.LONGEST_WAIT, one);
+        assertTrue(one.isWaitingLong());
+
+        everyMemberProposes(known, one);
+        epochs(2, one);
+        assertEquals(1, one.chosen.size());
+        assertFalse(one.isWaitingLong());
+    }
+
     /** Members which are only slow get more time with every choice */
     @Test
     public void waitsLongerEachTime() {

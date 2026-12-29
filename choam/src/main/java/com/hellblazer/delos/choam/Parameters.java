@@ -30,6 +30,7 @@ import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
+import com.hellblazer.delos.stereotomy.db.ShortMoves;
 import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import org.h2.mvstore.MVStore;
@@ -179,9 +180,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             if (autoCompactFillRate > 0) {
                 builder.autoCompactFillRate(autoCompactFillRate);
             }
-            if (fileName != null) {
-                builder.fileName(WholeChunks.name(fileName));
-            }
             if (readOnly) {
                 builder.readOnly();
             }
@@ -210,7 +208,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 var offHeap = new OffHeapStore();
                 builder.fileStore(offHeap);
             }
-            return builder.open();
+            return fileName == null ? builder.open() : ShortMoves.open(builder, WholeChunks.name(fileName), readOnly);
         }
 
         @Override
@@ -578,16 +576,17 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      int maxPendingBlocks, int maxPendingValidations) {
 
         /**
-         * The time in which a member gossips once with each of the others. A member sends the units and votes it makes to
-         * all at once, and a block is signed as soon as it is ordered, so a transaction does not wait for the gossip while
-         * all messages arrive. Gossip brings what was lost. A shorter time costs an idle group
-         * more. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
+         * The time in which a member gossips once with each of the others, as long as gossip finds something that is
+         * lacking. While it finds nothing it takes longer and longer, up to {@link Config.Builder#setSlowestGossip}, and
+         * when consensus starts it takes less. A member sends the units and votes it makes to all at once, and a block is
+         * signed as soon as it is ordered, so a transaction does not wait for the gossip while all messages arrive. Gossip
+         * brings what was lost, sooner with a shorter time, which costs a group that writes more.
          * <p>
          * In this time each member gossips once with each of the others, so n members gossip n(n - 1) times: 420 times a
-         * second for seven at this, and 1560 for thirteen, which has not been measured. A longer one is for larger
+         * second for seven at 100 ms, and 168 times at this. A longer one is for larger
          * committees, or members with little to spare. See also {@link Config.Builder#setSlowestPace}.
          */
-        private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(100);
+        private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(250);
 
         /**
          * A view that ends in time has fewer epochs than this. One that cannot end goes on, and a member that was away

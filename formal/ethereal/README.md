@@ -213,7 +213,7 @@ Assumed: what a member has ordered is in its log before it counts as ordered (`E
 
 # Are units and votes safe to send at once?
 
-A member sends its new units and votes to all others as it makes them (`Push`), and gossip repairs what is lost. [PushedVotes.tla](PushedVotes.tla) is UnitVotes with what each member has been told. A message that was sent may come in any order, or never, and what a member was told is gone after a crash.
+A member sends its new units and votes to all others as it makes them (`Push`), and gossip repairs what is lost. A member that has output a unit is sent no more votes for it. [PushedVotes.tla](PushedVotes.tla) is UnitVotes with what each member has been told. A message that was sent may come in any order, or never, and what a member was told is gone after a crash.
 
 **Result.** The outputs agree, also after a crash (OneUnit, OneCommit, OnePrevote). If every message that was sent at once is lost, gossip alone still brings the unit of a correct member to all (Comes), and what one member has output all others output (AllAtRest). For that, gossip has to go on also while a member knows of nothing unfinished.
 

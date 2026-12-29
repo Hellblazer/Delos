@@ -222,6 +222,17 @@ public class MissedBlocksTest {
         assertEquals(later.hash, take().hash);
     }
 
+    /** The consumer stores them together with the one it was given */
+    @Test
+    public void givesTheBlocksAfterTheOneGiven() {
+        chain.userBlocks(4);
+        missed.ask();
+        var first = take();
+        assertEquals(List.of(2L, 3L), missed.after(first).stream().map(b -> b.height().longValue()).limit(2).toList());
+        var copy = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, first.certifiedBlock);
+        assertEquals(List.of(), missed.after(copy), "not the one given");
+    }
+
     /** What was found with a block that did not advance the head is dropped, and the members are asked again */
     @Test
     public void asksAgainAfterARefusal() {

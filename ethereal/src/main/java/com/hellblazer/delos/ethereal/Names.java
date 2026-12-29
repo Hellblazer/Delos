@@ -25,6 +25,8 @@ import java.util.function.IntSupplier;
  * <p>
  * Nearly all that a member has, the others have too. To find that out from a filter takes a hash of each name again, so
  * sums of the names of each level go with it, and what is of a level with the same sum is not looked for.
+ * <p>
+ * That is how it is for units. For votes, {@link Votes} has the sums, and says when to make the filter anew.
  *
  * @author hal.hildebrand
  */
@@ -88,6 +90,11 @@ class Names {
     /** The sum of each level, without those above the last that has any */
     synchronized List<Long> sums() {
         renew();
+        return toSend(sums);
+    }
+
+    /** Without those above the last that has any */
+    static List<Long> toSend(long[] sums) {
         var top = SUMS;
         while (top > 0 && sums[top - 1] == 0) {
             top--;
@@ -102,15 +109,21 @@ class Names {
      */
     synchronized boolean[] differing(List<Long> others) {
         renew();
-        final var differing = new boolean[SUMS];
-        for (int i = 0; i < SUMS; i++) {
-            differing[i] = others.isEmpty() || sums[i] != (i < others.size() ? others.get(i) : 0);
-        }
+        final var differing = differing(sums, others);
         if (any(differing)) {
             used++;
         }
         if (used >= uses) {
             forget();
+        }
+        return differing;
+    }
+
+    /** The levels at which others have not the same sums as these, or all if there are none of others */
+    static boolean[] differing(long[] sums, List<Long> others) {
+        final var differing = new boolean[SUMS];
+        for (int i = 0; i < SUMS; i++) {
+            differing[i] = others.isEmpty() || sums[i] != (i < others.size() ? others.get(i) : 0);
         }
         return differing;
     }

@@ -27,6 +27,8 @@ import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
@@ -65,6 +67,7 @@ public class HeldCheckpointTest {
     private Parameters            params;
     private String                here = "";  // the state of this member, null if it cannot be written
     private MVStore               mvStore;
+    private int                   steps = Integer.MAX_VALUE; // of the removal of old blocks, then it is stopped
     private MVBlockStore          store;
     private int                   written;
 
@@ -124,7 +127,9 @@ public class HeldCheckpointTest {
         checkpoints = new CheckpointManagerImpl(store, params);
         var committee = new CommitteeStateHolder();
         committee.setCommittee(mock(Committee.class));
-        dispatcher = new BlockDispatcher(committee, chainState, params.runtime(), checkpoints, store,
+        dispatcher = new BlockDispatcher(committee, chainState, params.runtime(), checkpoints,
+                                         new OldBlocks(store, checkpoints, Runnable::run, () -> steps-- > 0,
+                                                       params.member().getId()),
                                          LoggerFactory.getLogger(HeldCheckpointTest.class), () -> {}, () -> {},
                                          (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         chainState.setGenesis(chain.genesis().getLastBlock());
@@ -195,6 +200,32 @@ public class HeldCheckpointTest {
         assertGone(12, 14);
         IntStream.rangeClosed(16, 21).forEach(i -> assertTrue(has(i), "missing: " + i));
         assertEquals(List.of("restore 21"), startedAgain());
+    }
+
+    /** The removal takes three steps for these blocks */
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 1, 2, 3 })
+    public void aMemberStoppedWhileItRemovesOldBlocksStartsAgainAndRemovesTheRest(int done) {
+        accept("one");                         // 1
+        chain.userBlocks(250).viewChange();    // 2 to 251 and view 252
+        accept("two");                         // 253
+        chain.userBlocks(3).viewChange();      // 254, 255, 256 and view 257
+        steps = done;
+
+        accept("three");                       // 258
+
+        assertGone(2, Math.min(251, 1 + 100 * done));
+        IntStream.rangeClosed(2 + 100 * done, 258).forEach(i -> assertTrue(has(i), "missing: " + i));
+        chain.userBlocks(2).viewChange();      // 259, 260 and view 261
+        assertEquals(List.of("restore 258", "end 259", "end 260", "end 261"), startedAgain());
+
+        steps = Integer.MAX_VALUE;
+        accept("four");                        // 262
+        assertGone(2, 251);
+        assertGone(254, 256);
+        IntStream.rangeClosed(257, 262).forEach(i -> assertTrue(has(i), "missing: " + i));
+        assertTrue(has(1) && has(252) && has(253));
+        assertEquals(List.of("restore 262"), startedAgain());
     }
 
     /** It has a seat, and makes each checkpoint block before that of the others comes */

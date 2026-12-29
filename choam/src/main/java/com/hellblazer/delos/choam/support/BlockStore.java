@@ -20,6 +20,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Storage abstraction for CHOAM consensus blocks, checkpoint state, and block chain metadata.
@@ -153,12 +154,16 @@ public interface BlockStore {
     ULong firstGap(ULong from, ULong to);
 
     /**
-     * Performs garbage collection on the blocks between two heights. Retains reconfiguration blocks.
+     * Performs garbage collection on the blocks between two heights. Retains reconfiguration blocks. The lowest go first, in
+     * steps with a commit for each, so others that write to the store wait for one step at most. If this ends early, by a
+     * crash too, a part of them is left, of which all are higher than those removed: to be called again then.
      *
      * @param from the height above them, which is kept
-     * @param to the height below them, which is kept
+     * @param to   the height below them, which is kept
+     * @param goOn whether to go on, asked before each step
+     * @return false if it has not gone on to the end
      */
-    void gcFrom(ULong from, ULong to);
+    boolean gcFrom(ULong from, ULong to, BooleanSupplier goOn);
 
     /**
      * Retrieves a block with its hash at the specified height.

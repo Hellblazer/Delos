@@ -27,6 +27,7 @@ import com.hellblazer.delos.ethereal.proto.OrderedEpoch;
 import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,15 +64,17 @@ public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
     private static final int                             MOST_FAR     = 3; // the epochs out of reach asked of a peer
+    private static final int                             VOTE_SIZE    = 1024; // far more than a vote with its signature has
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
-    private final        ThreadPoolExecutor              consumer;
+    private final        String                          consumerName;
+    private volatile     ThreadPoolExecutor              consumer;
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
-    // by member, its first unit of the epoch after the current one, which is not open yet, and its vote for that; guarded by
-    // epochs
+    // by member, its first unit of the epoch after the current one, which is not open yet, with its vote for that and
+    // its commit to it; guarded by epochs
     private final        Map<Short, Missing>             early        = new HashMap<>();
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
@@ -197,14 +200,17 @@ public class Ethereal {
         this.lost = new LostEpochs(conf.toleranceLevel() + 1, conf.nProc() * (conf.lastLevel() + 1), maxSerializedSize,
                                    conf.digestAlgorithm(), order::lacking, this::giveOwn, this::give, this::lost,
                                    System::nanoTime, conf.logLabel());
-        this.consumer = consumer(label, conf.consumerThreadCount());
+        this.consumerName = "Ethereal Consumer[" + label + "]";
+        this.consumer = new ThreadPoolExecutor(conf.consumerThreadCount(), conf.consumerThreadCount(), 0,
+                                               TimeUnit.NANOSECONDS, new PriorityBlockingQueue<>(),
+                                               Thread.ofVirtual().name(consumerName).factory(), Ethereal::refused);
 
         creator = new Creator(config, ds, lastTiming, u -> {
             assert u.creator() == config.pid();
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
-                              this::mayEnter, order::reachable, carrying::containsValue, System::nanoTime);
+                              this::mayEnter, order::reachable, carrying::containsValue, this::arePast, System::nanoTime);
         if (config.slowestPaceMs() > 0 && ds != null) {
             ds.whenFilled(wake::release);
         }
@@ -213,10 +219,8 @@ public class Ethereal {
                   config.logLabel());
     }
 
-    private static ThreadPoolExecutor consumer(String label, int threadCount) {
-        return new ThreadPoolExecutor(threadCount, threadCount, 10, TimeUnit.MINUTES, new PriorityBlockingQueue<>(),
-                                      Thread.ofVirtual().name("Ethereal Consumer[" + label + "]").factory(),
-                                      (r, t) -> log.trace("Shutdown, cannot consume unit"));
+    private static void refused(Runnable task, ThreadPoolExecutor consumer) {
+        log.trace("Shutdown, cannot consume unit");
     }
 
     /**
@@ -432,6 +436,16 @@ public class Ethereal {
             }
 
             @Override
+            public boolean isAhead(Update update) {
+                return open.isAhead(update);
+            }
+
+            @Override
+            public long progress() {
+                return open.progress();
+            }
+
+            @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
             }
@@ -464,16 +478,12 @@ public class Ethereal {
 
     /**
      * What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later
-     *
-     * @return whether it is sent to them
      */
-    private boolean tell(Missing made) {
+    private void tell(Missing made) {
         final var listener = news;
-        if (listener == null || isSilent()) {
-            return false;
+        if (listener != null && !isSilent()) {
+            listener.accept(made);
         }
-        listener.accept(made);
-        return true;
     }
 
     private Processor openProcessor() {
@@ -585,7 +595,7 @@ public class Ethereal {
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
-                answer(haves, List.of(), builder);
+                answerLast(haves, builder);
                 journal.sync();
                 return builder.build();
             }
@@ -593,6 +603,19 @@ public class Ethereal {
             @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
+            }
+
+            @Override
+            public boolean isAhead(Update update) {
+                return !isSilent() && update.getMissingsList().stream().anyMatch(missing -> {
+                    final var epoch = retreiveEpoch(missing.getEpoch());
+                    return epoch != null && epoch.adder().isPassedBy(missing.getHaves().getOutputList());
+                });
+            }
+
+            @Override
+            public long progress() {
+                return epochs.values().stream().mapToLong(e -> e.adder().outputs()).sum();
             }
 
             @Override
@@ -643,6 +666,20 @@ public class Ethereal {
         });
         Room.offer(own.entrySet(), e -> response.addMissings(
         e.getKey().updateFor(partners.get(e.getKey()), e.getValue(), room)));
+    }
+
+    /**
+     * Add what the partner lacks of each epoch to the last message of an exchange. Nothing comes back for it, so it does not
+     * say what this member has, and has nothing in it if the partner lacks nothing: it is not sent then.
+     */
+    private static void answerLast(Map<Adder, Have> partners, Update.Builder last) {
+        final var room = new Room();
+        Room.offer(partners.entrySet(), e -> {
+            final var lacked = e.getKey().lackedBy(e.getValue(), room);
+            if (lacked.getUnitsCount() + lacked.getPrevotesCount() + lacked.getCommitsCount() > 0) {
+                last.addMissings(lacked);
+            }
+        });
     }
 
     public void start() {
@@ -810,10 +847,14 @@ public class Ethereal {
         }
     }
 
-    /** To be told before the start: what makes the threads that handle units, so that their owner can wait for them */
-    public void startThreadsWith(ThreadFactory factory) {
-        consumer.setThreadFactory(factory);
-        threads = factory;
+    /**
+     * To be told before the start: the threads that handle units count among those of the component whose scheduler this is,
+     * so that it can wait for them. See {@link Threads}
+     */
+    public void startThreadsWith(ScheduledExecutorService scheduler) {
+        consumer = Threads.pool(scheduler, consumerName, config.consumerThreadCount(), new PriorityBlockingQueue<>(),
+                                Ethereal::refused);
+        threads = Threads.factory(scheduler, consumerName);
     }
 
     public void stop() {
@@ -987,6 +1028,11 @@ public class Ethereal {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
         }
+    }
+
+    private boolean arePast(int epoch, int level) {
+        final var in = epochs.get(epoch);
+        return in != null && in.adder().arePast(level);
     }
 
     /** Have the creator look at the units of the epoch which have been output */
@@ -1268,8 +1314,12 @@ public class Ethereal {
     }
 
     /**
-     * What a member says of its own first unit: that and its vote for it, or null. It is no more than that, as it is checked
-     * by the thread that opens the epoch, which may be the one that makes this member's units
+     * What a member says of its own first unit: that, its vote for it and its commit to it, or null. It is no more than that, as
+     * it is checked by the thread that opens the epoch, which may be the one that makes this member's units. It says all
+     * three at once and only once. If a member is down the others need the commit of each, and would wait for gossip
+     * <p>
+     * So what is kept is at most one unit and two votes of each of f members, all for the epoch after the current one. The
+     * votes are not checked here. The Adder checks them as any that come, and counts one of a member once
      */
     private Missing dealingOf(Missing missing, short partner) {
         final var id = PreUnit.id(0, partner, missing.getEpoch());
@@ -1281,9 +1331,16 @@ public class Ethereal {
                           final var dealing = Missing.newBuilder().setEpoch(missing.getEpoch()).addUnits(u);
                           missing.getPrevotesList()
                                  .stream()
-                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner)
+                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner
+                                 && v.getSerializedSize() <= VOTE_SIZE)
                                  .findFirst()
                                  .ifPresent(dealing::addPrevotes);
+                          missing.getCommitsList()
+                                 .stream()
+                                 .filter(c -> c.getCommit().getUnit() == id && c.getCommit().getSource() == partner
+                                 && c.getSerializedSize() <= VOTE_SIZE)
+                                 .findFirst()
+                                 .ifPresent(dealing::addCommits);
                           return dealing.build();
                       })
                       .orElse(null);

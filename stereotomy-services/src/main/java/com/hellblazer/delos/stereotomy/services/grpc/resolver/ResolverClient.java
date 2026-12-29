@@ -16,7 +16,9 @@ import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.ResolverGrpc;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.ResolverGrpc.ResolverBlockingStub;
 
+import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -26,16 +28,19 @@ public class ResolverClient implements ResolverService {
     private final ManagedServerChannel channel;
     private final ResolverBlockingStub client;
     private final StereotomyMetrics    metrics;
+    private final Duration             timeout;
 
-    public ResolverClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    /** @param timeout - how long a call waits for its answer */
+    public ResolverClient(ManagedServerChannel channel, Duration timeout, StereotomyMetrics metrics) {
         this.channel = channel;
         this.client = channel.wrap(ResolverGrpc.newBlockingStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
-    public static CreateClientCommunications<ResolverService> getCreate(StereotomyMetrics metrics) {
+    public static CreateClientCommunications<ResolverService> getCreate(Duration timeout, StereotomyMetrics metrics) {
         return (c) -> {
-            return new ResolverClient(c, metrics);
+            return new ResolverClient(c, timeout, metrics);
         };
 
     }
@@ -57,7 +62,7 @@ public class ResolverClient implements ResolverService {
             metrics.recordOutboundBandwidth(prefix.getSerializedSize());
             metrics.recordOutboundLookupRequest(prefix.getSerializedSize());
         }
-        var result = client.lookup(prefix);
+        var result = client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).lookup(prefix);
         var serializedSize = result.getSerializedSize();
         if (metrics != null) {
             metrics.recordLookupClientDuration(System.nanoTime() - start);
