@@ -252,8 +252,14 @@ public class Creator {
         return since < slowestPace;
     }
 
-    public void start() {
-        newEpoch(epoch.get() + 1, ByteString.EMPTY, -1);
+    /**
+     * Begin the first epoch, unless a unit of another member has already. The epoch takes units before this is called, and the
+     * first one that is output has this member begin it. It may not leave the epoch then: the others need its units.
+     */
+    public synchronized void start() {
+        if (epoch.get() < 0) {
+            newEpoch(0, ByteString.EMPTY, -1);
+        }
     }
 
     /**
