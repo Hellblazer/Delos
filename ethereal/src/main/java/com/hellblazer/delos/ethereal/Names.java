@@ -25,6 +25,8 @@ import java.util.function.IntSupplier;
  * <p>
  * Nearly all that a member has, the others have too. To find that out from a filter takes a hash of each name again, so
  * sums of the names of each level go with it, and what is of a level with the same sum is not looked for.
+ * <p>
+ * That is how it is for units. For votes, {@link Votes} has the sums, and says when to make the filter anew.
  *
  * @author hal.hildebrand
  */
