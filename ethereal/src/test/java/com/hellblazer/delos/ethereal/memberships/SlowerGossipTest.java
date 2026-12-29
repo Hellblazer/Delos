@@ -175,18 +175,38 @@ public class SlowerGossipTest {
         assertTrue(exchanges(link) <= rounds.size(), "exchanges: " + exchanges(link) + " turns: " + rounds.size());
     }
 
-    /** One that only says it is ahead is not asked again and again, whatever it sends */
+    /** One that only says it is ahead is asked a few times out of turn, and not again after each turn */
     @Test
-    public void givesUpWithoutProgress() throws Exception {
+    public void givesUpWithoutProgress() {
+        others = 3;
         create(HAVES, false);
         when(link.gossip(any())).thenReturn(VOTES);
         when(processor.isAhead(any())).thenReturn(true);
-        gossip.start(Duration.ofSeconds(10));
-        assertTrue(Utils.waitForCondition(20_000, 1, () -> gossip.round().toMillis() == 10_000 && rounds.getLast() > 2_000));
-        Thread.sleep(500);
-        var so = exchanges(link);
-        Thread.sleep(300);
-        assertTrue(exchanges(link) <= so + 1, "still asks: " + so + " then: " + exchanges(link));
+        gossip.start(Duration.ofMillis(16));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() >= rounds.size() + 8), "none out of turn");
+        eventually(200);
+        var turns = rounds.size();
+        assertTrue(asked.size() <= turns + 3 * 4 + 1, "asked: " + asked.size() + " turns: " + turns);
+    }
+
+    /** One that is slow and brings nothing does not take the time of the others, also while this member gets on */
+    @Test
+    public void aSlowOneDoesNotHoldItUp() {
+        others = 3;
+        create(HAVES, false);
+        var slow = mock(Gossiper.class);
+        when(slow.getMember()).thenReturn(members.get(1));
+        when(slow.gossip(any())).thenAnswer(_ -> {
+            Thread.sleep(50);
+            return HAVES;
+        });
+        when(comm.connect(members.get(1))).thenReturn(slow);
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> System.nanoTime() / 10_000_000);
+        slowest = Duration.ofSeconds(1);
+        gossip.start(Duration.ofSeconds(1));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges(slow) >= 20));
+        assertTrue(exchanges(link) >= 2 * exchanges(slow), "others: " + exchanges(link) + " slow: " + exchanges(slow));
     }
 
     /** It can take the votes of more than one to get on, when each has only its own left */
@@ -206,7 +226,7 @@ public class SlowerGossipTest {
     /** One that does not answer holds up its own exchange, and not those with the others */
     @Test
     public void goesOnWhileOneDoesNotAnswer() {
-        others = 2;
+        others = 3;
         create(HAVES, false);
         var silent = mock(Gossiper.class);
         when(silent.getMember()).thenReturn(members.get(1));

@@ -148,6 +148,7 @@ public class Adder {
      * no other can be shown it
      */
     private final        Map<Digest, Long>          unproven        = new ConcurrentHashMap<>();
+    private volatile     long                       outputs; // changed with the lock only
     private final        long                       started         = System.nanoTime();
     /** The heights of each creator at which this member has given its one prevote */
     private final        Map<Short, BitSet>         prevoted        = new HashMap<>();
@@ -478,9 +479,9 @@ public class Adder {
         return false;
     }
 
-    /** How many units are output */
+    /** How many units were output since this was made */
     long outputs() {
-        return readLocked(this::output).stream().mapToLong(Integer::longValue).sum();
+        return outputs;
     }
 
     // Loops, as the units which a higher round admits may be output and so raise it again
@@ -1571,6 +1572,7 @@ public class Adder {
 
         long insertStart = System.nanoTime();
         dag.insert(decoded);
+        outputs++;
         if (metrics != null) {
             metrics.recordDagInsertDuration(System.nanoTime() - insertStart);
             metrics.incrementUnitsOutput();

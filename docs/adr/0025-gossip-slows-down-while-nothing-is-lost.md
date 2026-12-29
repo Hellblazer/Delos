@@ -23,6 +23,10 @@ Most of what these comparisons brought was not lost but on its way, so it came t
 3. A member offers all units that it holds, and its own votes, also those that it has just sent to all. At first it left them out for a while, as they are on their way. That made writes and the pause between two views longer, see below. The votes of others that came from them directly are still passed on only after `passOnAfter` (ADR-0024).
 4. `ChRbcGossip` listens for new units from when it is made, and not from when it starts, so the first units of a committee are sent as all others are.
 5. An epoch opens once f+1 members are known to have made a unit of it. The messages before that were dropped, and the first units of up to f members waited for gossip at each new epoch. Now each member's own first unit for the next epoch, and its vote for it, are kept from its first message that has them until that epoch opens, if the connection proves who sent it (`Ethereal.early`). They are then taken as if they came at that time. No more is kept, as the thread that opens the epoch checks it, and that may be the one that makes this member's own units. A unit that cannot be read is dropped then, and keeps neither the others nor this member's own out.
+6. A member that is far behind does not wait for its next turn. An answer brings at most the next three units of each creator (ADR-0014), and says how much the partner has output. If that is three units or more past what this member has output itself, for any creator, the partner is ahead, and this member begins further exchanges at once (`ChRbcGossip.catchUp`):
+   - It asks those that are ahead one after the other. Outputting a unit takes the commits of a quorum. A member keeps its own votes while the epoch is open, but those of others only while there is room (`replayCacheSize`) and not over a restart, so one alone may not have enough of them for units of long ago.
+   - One that it has asked since it last output a unit is asked again 5, 15 and 45 ms later, as others may be fetching the same units and vote on them, and then not until this member has output another. The turns of the ordinary round go on meanwhile, and an answer in a turn does not change this.
+   - At most f+1 are asked at a time, so that f which are slow to answer cannot hold it up.
 
 There is no change to the messages. Members with and without this can be in one committee.
 
@@ -30,7 +34,7 @@ There is no change to the messages. Members with and without this can be in one 
 
 Safety does not depend on the rate of gossip, and gossip never stops. What is lost without an error is found within `passOnAfter` and two of the longest rounds, so after about 2.25 seconds and the time that the calls take, and so is what is made of it if that is lost as well, as a member that waits for it gossips at the full rate. Before, that took two rounds of 100 ms. The larger part of the time is spent in long rounds, so an idle committee has the longest wait. As before, a filter can hide an item from one exchange, and a faulty member can make the sums of two others agree; then it takes more rounds.
 
-A faulty member can keep another at the full rate, which is the rate that all had before. If it sends a unit to some members only, the others wait for that unit for up to the time above, where they waited a few tenths of a second. It can do so again each time the rounds have become long.
+A faulty member can keep another at the full rate, which is the rate that all had before. It can also say that it is ahead, and is then asked up to four more times for each unit that the other outputs. If it sends a unit to some members only, the others wait for that unit for up to the time above, where they waited a few tenths of a second. It can do so again each time the rounds have become long.
 
 A member that is behind notices by the first message of an epoch that it cannot open, and then gossips at the full rate after at most one more turn, which is the longest round divided by the number of others. If the others drop an epoch that it still needs in that time, it gets the epoch from their logs, as before (ADR-0014).
 
@@ -80,8 +84,9 @@ What this costs is time to repair a loss in an idle committee. A unit reached on
 1. In every round a member begins an exchange with each of the others, except one that has not answered the last.
 2. No round is longer than `slowestGossip`, or than `gossipDuration` if that is longer.
 3. After something was found, the turns up to the end of the next round come at the rate of `gossipDuration`, from the one after the next at the latest.
-4. What a member has made is in its next answer to one that lacks it, as far as there is room.
+4. Between two outputs of a member it begins no more than four exchanges out of turn with each of the others. So what a partner merely says about itself does not keep it going.
+5. What a member has made is in its next answer to one that lacks it, as far as there is room.
 
 ## Tests
 
-`SlowerGossipTest` (invariants 1 to 3, and that a member that is down does not count), `ChRbcGossipRetryTest.aRoundIsATurnWithEachOfTheOthers` (1), `AdderNewsTest.whatIsSentToAllIsOfferedToo` (4). What counts as found: `EpochDealingsTest.tellsWhenItLacksSomething`, `AdderNewsTest.aUnitThatIsNotOutputIsOverdue`, `PushTest.failedIsNotSentAgain`. What is kept for the next epoch: `EpochDealingsTest.whatEachDealerSaidFirst...`. `LostPushesTest` runs 4 and 13 members of which one gets nothing that is sent directly, and an idle committee until all its rounds take a second.
+`SlowerGossipTest` (invariants 1 to 3, and that a member that is down does not count), `ChRbcGossipRetryTest.aRoundIsATurnWithEachOfTheOthers` (1), `SlowerGossipTest.givesUpWithoutProgress` (4), `goesOnWithOneThatIsAhead`, `takesTurnsWithThoseThatAreAhead`, `aSlowOneDoesNotHoldItUp` and `goesOnWhileOneDoesNotAnswer`, `LaggingValidatorTest` (who is ahead), `AdderNewsTest.whatIsSentToAllIsOfferedToo` (5). What counts as found: `EpochDealingsTest.tellsWhenItLacksSomething`, `AdderNewsTest.aUnitThatIsNotOutputIsOverdue`, `PushTest.failedIsNotSentAgain`. What is kept for the next epoch: `EpochDealingsTest.whatEachDealerSaidFirst...`. `LostPushesTest` runs 4 and 13 members of which one gets nothing that is sent directly, and an idle committee until all its rounds take a second.
