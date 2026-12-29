@@ -44,6 +44,7 @@ public class DomainRestartTest {
     private Path directory;
 
     private       List<String>                    endpoints = endpoints(CARDINALITY);
+    private       int                             epochs    = 6;
     private final TreeMap<Integer, DomainProcess> running   = new TreeMap<>();
     private final Set<String>                     written   = new TreeSet<>();
 
@@ -96,20 +97,26 @@ public class DomainRestartTest {
     /**
      * So many of those that vote on the next view are gone for good that the view cannot change. The rest name them, and
      * the chain works on. Then a person follows the steps: all are stopped, their stores are looked at, and the rest is
-     * started as a new group, the first one alone and the others with it as their only seed
+     * started as a new group, the first one alone and the others with it as their only seed.
+     * <p>
+     * The views of the chain are so long that the founding committee stays, which has all eight members and goes on
+     * without two. A later one has four of the eight. Both that are lost could be among them, and it cannot go on then.
      */
     @Test
     public void aGroupThatLostTooManyVotersIsPutTogetherAgain() throws Exception {
         var members = IntStream.range(0, 8).boxed().toList();
         endpoints = endpoints(members.size());
+        epochs = 10_000;
         form(members);
         var any = running.firstEntry().getValue();
         var genesis = any.ask("genesis");
+        var committee = any.ask("chain");
         assertEquals("written", any.ask("write before"));
         written.add("before");
         var observers = Arrays.stream(any.ask("observers").split(",")).map(Integer::parseInt).toList();
         var lost = observers.subList(0, observers.size() - Integer.parseInt(any.ask("majority")) + 1);
         System.out.println("observers: " + observers + " lost: " + lost);
+        assertEquals(2, lost.size(), "the committee cannot go on without more");
         for (var i : lost) {
             kill(i);
         }
@@ -133,6 +140,7 @@ public class DomainRestartTest {
         written.add("after");
         awaitWritten();
         awaitAll("genesis", genesis);
+        awaitAll("chain", committee);
         awaitAll("missing", "");
         for (var h = height; h <= height + 1; h++) {
             var hash = running.firstEntry().getValue().ask("hash " + h);
@@ -232,7 +240,7 @@ public class DomainRestartTest {
 
     private void open(int i) throws Exception {
         var home = Files.createDirectories(home(i));
-        running.put(i, new DomainProcess(home, i, endpoints, new File("target", "domain-" + i + ".log")));
+        running.put(i, new DomainProcess(home, i, endpoints, epochs, new File("target", "domain-" + i + ".log")));
     }
 
     private String states() {
