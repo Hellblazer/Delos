@@ -51,6 +51,10 @@ container.
 ./mvnw package -Pdocker -pl examples/local-demo -am -DskipTests
 ```
 
+To see that the jar starts, without Docker, build it with `-Ddocker.skip` added to the command above and run
+`examples/local-demo/check-packaged-jar.sh`. It starts four nodes from the jar on this machine and waits until all of them
+have the same block. The build on GitHub does this too.
+
 ### 2. Start the Cluster
 
 ```bash
