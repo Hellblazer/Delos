@@ -298,6 +298,6 @@ A tick is 250 ms, which is the shortest round and `passOnAfter`. The longest rou
 
 Three members with two items were checked by hand: 8 ticks (3,222,420 states). It is also 8 if votes are passed on without holding them for `passOnAfter`. That is not in the build, as it takes too long.
 
-Java at `020b0571`: Exchange is a turn of `ChRbcGossip.gossip` with `handle`, where the member that calls counts a find and the one that is called does not. NextRound and Rest are the length of its rounds. Hide is `Adder.mayBePassedOn`, and Overdue is `Adder.isOverdue`.
+Java at `acbcb794`: Exchange is a turn of `ChRbcGossip.gossip` with `handle`, where the member that calls counts a find and the one that is called does not. NextRound and Rest are the length of its rounds. Hide is `Adder.mayBePassedOn`, and Overdue is `Adder.isOverdue`.
 
 Assumed: calls take no time and do not fail, and a filter hides nothing. Not in the model: the messages for an epoch that is not open yet, members that are behind, and how many votes make a unit output. It counts as output where all items are.
