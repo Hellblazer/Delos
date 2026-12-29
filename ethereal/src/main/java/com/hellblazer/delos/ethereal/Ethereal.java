@@ -70,6 +70,9 @@ public class Ethereal {
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
+    // by member, its first unit of the epoch after the current one, which is not open yet, and its vote for that; guarded by
+    // epochs
+    private final        Map<Short, Missing>             early        = new HashMap<>();
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
     // by member, the newest epoch out of reach it was seen to have dealt; guarded by epochs
@@ -108,6 +111,8 @@ public class Ethereal {
     private final        AtomicInteger                   named        = new AtomicInteger(-1); // newest epoch heard of since
     private volatile     Unit                            lastRestored; // of this member's units, null if it had none
     private volatile     Consumer<Missing>               news; // null if nobody wants to know
+    private volatile     Runnable                        lacking      = () -> {
+    };
     private volatile     boolean                         stopped;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -402,6 +407,11 @@ public class Ethereal {
             }
 
             @Override
+            public void whenLacking(Runnable listener) {
+                lacking = Objects.requireNonNull(listener);
+            }
+
+            @Override
             public Gossip gossip(Digest context) {
                 return unlessStopped(() -> open.gossip(context), Gossip.getDefaultInstance());
             }
@@ -452,12 +462,18 @@ public class Ethereal {
         }
     }
 
-    /** What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later */
-    private void tell(Missing made) {
+    /**
+     * What this member has just made. While it restores itself it says nothing, and gossip brings that to the others later
+     *
+     * @return whether it is sent to them
+     */
+    private boolean tell(Missing made) {
         final var listener = news;
-        if (listener != null && !isSilent()) {
-            listener.accept(made);
+        if (listener == null || isSilent()) {
+            return false;
         }
+        listener.accept(made);
+        return true;
     }
 
     private Processor openProcessor() {
@@ -493,11 +509,15 @@ public class Ethereal {
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
                 if (isSilent()) {
+                    lacking.run();
                     return builder.build();
                 }
                 final var current = currentEpoch.get();
-                epochs.values().stream().filter(e -> isNamed(e.id(), current)).forEach(
-                e -> builder.addHaves(e.adder().have()));
+                final var named = epochs.values().stream().filter(e -> isNamed(e.id(), current)).toList();
+                named.forEach(e -> builder.addHaves(e.adder().have()));
+                if (order.isHalted() || isOvertaken(current) || named.stream().anyMatch(e -> e.adder().isOverdue())) {
+                    lacking.run();
+                }
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
@@ -557,9 +577,11 @@ public class Ethereal {
                 hear(update.getMissingsList().stream().mapToInt(Missing::getEpoch));
                 final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = epochFor(missing);
+                    var epoch = epochFor(missing, seatOf(partner));
                     if (epoch != null) {
-                        epoch.adder().updateFrom(missing, seatOf(partner));
+                        if (epoch.adder().updateFrom(missing, seatOf(partner))) {
+                            lacking.run();
+                        }
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
@@ -579,7 +601,7 @@ public class Ethereal {
                     return;
                 }
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = epochFor(missing);
+                    var epoch = epochFor(missing, seatOf(partner));
                     if (epoch != null) {
                         epoch.adder().updateFrom(missing, seatOf(partner));
                     }
@@ -1074,6 +1096,7 @@ public class Ethereal {
     private epoch newEpoch(int epoch) {
         final epoch e;
         final epoch prev;
+        final Map<Short, Missing> first;
         synchronized (epochs) {
             if (closed || epoch != currentEpoch.get() + 1) {
                 return epochs.get(epoch);
@@ -1083,6 +1106,8 @@ public class Ethereal {
             prev = epochs.remove(epoch - config.epochsHeld());
             currentEpoch.set(epoch);
             dealers.clear();
+            first = Map.copyOf(early);
+            early.clear();
         }
         log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
         if (prev != null) {
@@ -1095,6 +1120,15 @@ public class Ethereal {
         if (newEpochAction != null) {
             newEpochAction.accept(epoch);
         }
+        first.forEach((member, missing) -> {
+            try {
+                e.adder().updateFrom(missing, member);
+            } catch (RuntimeException malformed) {
+                // The epoch may be opened by this member's own first unit, and no other member may keep that from being made
+                log.warn("Cannot take the first unit of: {} for epoch: {} on: {}", member, epoch, config.logLabel(),
+                         malformed);
+            }
+        });
         return e;
     }
 
@@ -1121,11 +1155,12 @@ public class Ethereal {
     /**
      * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
      * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
-     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again. If
+     * Until then nothing of it is kept but who dealt, and what each member says of its own first unit:
+     * that is taken once the epoch opens. Nothing is marked failed, and gossip brings the rest again. If
      * that drops an epoch not wholly ordered here, an honest member among them has dropped it too, and
      * {@link #countFarDealers} has said that this member has halted.
      */
-    private epoch epochFor(Missing missing) {
+    private epoch epochFor(Missing missing, short partner) {
         final var id = missing.getEpoch();
         final var open = retreiveEpoch(id);
         if (open != null) {
@@ -1135,6 +1170,9 @@ public class Ethereal {
             countFarDealers(missing, id);
         }
         if (id != currentEpoch.get() + 1) {
+            if (id > currentEpoch.get()) {
+                lacking.run();
+            }
             return null;
         }
         final var counted = new BitSet();
@@ -1158,6 +1196,10 @@ public class Ethereal {
             }
             dealers.or(counted);
             if (dealers.cardinality() <= config.toleranceLevel()) {
+                final var dealing = partner >= 0 && dealers.get(partner) ? dealingOf(missing, partner) : null;
+                if (dealing == null || early.putIfAbsent(partner, dealing) != null) {
+                    lacking.run();
+                }
                 return null;
             }
         }
@@ -1223,6 +1265,28 @@ public class Ethereal {
         if (newest >= config.epochsHeld()) {
             lost(newest - config.epochsHeld());
         }
+    }
+
+    /**
+     * What a member says of its own first unit: that and its vote for it, or null. It is no more than that, as it is checked
+     * by the thread that opens the epoch, which may be the one that makes this member's units
+     */
+    private Missing dealingOf(Missing missing, short partner) {
+        final var id = PreUnit.id(0, partner, missing.getEpoch());
+        return missing.getUnitsList()
+                      .stream()
+                      .filter(u -> u.getId() == id && u.getSerializedSize() <= maxSerializedSize)
+                      .findFirst()
+                      .map(u -> {
+                          final var dealing = Missing.newBuilder().setEpoch(missing.getEpoch()).addUnits(u);
+                          missing.getPrevotesList()
+                                 .stream()
+                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner)
+                                 .findFirst()
+                                 .ifPresent(dealing::addPrevotes);
+                          return dealing.build();
+                      })
+                      .orElse(null);
     }
 
     /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */

@@ -98,4 +98,12 @@ public interface Processor {
      */
     default void whenNews(Consumer<Missing> listener) {
     }
+
+    /**
+     * Tell the listener when this member lacks something that others have, or may do: gossip has just brought it something,
+     * what it holds waits for longer than it should, or it is behind. Gossip then goes faster again. It is called by the
+     * threads which bring the messages, often again for the same reason.
+     */
+    default void whenLacking(Runnable listener) {
+    }
 }
