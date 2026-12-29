@@ -238,6 +238,9 @@ public class CheckpointAssembler {
                 state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
             }
         });
+        // Waits until it is written. Left to itself, H2 has several commits under way when segments come faster than the disk
+        // takes them, and a store whose process is killed then may not open again
+        state.getStore().commit();
         if (state.size() < checkpoint.getCount()) {
             return false;
         }
