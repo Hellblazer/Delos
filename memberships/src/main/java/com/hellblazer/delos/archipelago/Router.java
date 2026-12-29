@@ -15,6 +15,7 @@ import com.hellblazer.delos.protocols.ClientIdentity;
 import io.grpc.BindableService;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -58,6 +59,14 @@ public interface Router {
     ClientIdentity getClientIdentityProvider();
 
     Member getFrom();
+
+    /**
+     * Connect to these members now, and keep the connections open though they are not used all the time
+     *
+     * @param by      - who asks for it. This takes the place of the members it asked for before
+     * @param members - none to end it. This member can be one of them
+     */
+    void keep(Digest by, Collection<? extends Member> members);
 
     void start();
 

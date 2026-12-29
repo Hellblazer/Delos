@@ -727,6 +727,7 @@ public class SessionTest {
         assertTrue(Utils.waitForCondition(30_000, 5, () -> second.getState() == Thread.State.TIMED_WAITING));
 
         scheduler.fire(Duration.ofMinutes(3));
+        assertTrue(Utils.waitForCondition(30_000, 5, () -> session.submitted() == 1)); // it runs on another thread
         answer.countDown();
         first.join();
         second.join();
