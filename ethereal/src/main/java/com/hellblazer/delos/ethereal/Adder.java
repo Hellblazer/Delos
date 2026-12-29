@@ -394,6 +394,7 @@ public class Adder {
                        .addAllUnitSums(namesOfUnits.sums())
                        .addAllCommitSums(namesOfCommits.sums())
                        .addAllPrevoteSums(namesOfPrevotes.sums())
+                       .addAllOutput(Arrays.stream(dag.maxView().heights()).map(height -> height + 1).boxed().toList())
                        .build();
         });
     }
@@ -1762,9 +1763,26 @@ public class Adder {
     }
 
     /**
+     * Whether a member has use for votes for the unit. One that has output it has not. Nor do the others need it to pass
+     * these on: it committed the unit before it output it, and a commit is offered by its own member for as long as the
+     * epoch is open. So the members that have output a unit bring the rest there with their own commits.
+     * <p>
+     * A member that comes back has the units it had output, and none of the votes of others for them. Without this it is
+     * sent all of the epoch, and signatures are checked for each, before it gets to what it lacks.
+     *
+     * @param output - of each creator, how many units the member has output, or what a faulty one says it has
+     */
+    private boolean needsVotes(List<Integer> output, long unit) {
+        final var id = PreUnit.decode(unit);
+        // a vote of a faulty member may name any creator
+        return id.creator() < 0 || id.creator() >= output.size() || id.height() >= output.get(id.creator());
+    }
+
+    /**
      * Provide the missing state from the receiver based on the supplied haves
      */
     private void update(Have have, Missing.Builder builder, Room room) {
+        final var output = have.getOutputList();
         // now and then whatever the sums say, as a faulty member can have those of two others be the same
         final var all = ThreadLocalRandom.current().nextInt(CHECKS_OF_ALL * conf.nProc()) == 0;
         final var differingCommits = namesOfCommits.differing(all ? List.of() : have.getCommitSumsList());
@@ -1774,7 +1792,8 @@ public class Adder {
         if (Names.any(differingCommits)) {
             final var had = BloomFilter.from(have.getHaveCommits());
             signedCommits.forEach((name, c) -> {
-                if (differingCommits[levelOf(c.getCommit().getUnit()) % Names.SUMS] && mayBePassedOn(name, now)
+                final var unit = c.getCommit().getUnit();
+                if (differingCommits[levelOf(unit) % Names.SUMS] && needsVotes(output, unit) && mayBePassedOn(name, now)
                 && !had.contains(name)) {
                     commits.add(new Signed<>(name, c));
                 }
@@ -1784,7 +1803,8 @@ public class Adder {
         if (Names.any(differingPrevotes)) {
             final var had = BloomFilter.from(have.getHavePreVotes());
             signedPrevotes.forEach((name, p) -> {
-                if (differingPrevotes[levelOf(p.getVote().getUnit()) % Names.SUMS] && mayBePassedOn(name, now)
+                final var unit = p.getVote().getUnit();
+                if (differingPrevotes[levelOf(unit) % Names.SUMS] && needsVotes(output, unit) && mayBePassedOn(name, now)
                 && !had.contains(name)) {
                     prevotes.add(new Signed<>(name, p));
                 }

@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -292,6 +293,41 @@ public class DirectVotesTest {
         } finally {
             ethereal.stop();
         }
+    }
+
+    /** It would have to check each of them, and the one that sends them each it had not checked yet */
+    @Test
+    public void oneThatIsBackIsSentNoVotesForWhatItHasOutput() throws Exception {
+        committee(4);
+        var log = new ArrayList<LogEntry>();
+        nodes.set(0, logged(log));
+        var units = IntStream.range(0, 3).mapToObj(i -> dealing(i, "unit " + i)).toList();
+        units.forEach(u -> nodes.get(u.creator()).produce(u));
+        gossipAmong(0, 1, 2);
+        assertEquals(3, kinds(log).stream().filter(k -> k == EntryCase.OUTPUT).count());
+
+        var again = logged(new ArrayList<>());
+        again.restore(List.copyOf(log));
+        assertEquals(List.of(1, 1, 1, 0), again.have().getOutputList());
+        // it had not got to this one
+        var late = dealing(3, "late");
+        for (int i = 1; i < 3; i++) {
+            nodes.get(i).updateFrom(missing().addUnits(late.toPreUnit_s()).build(), (short) 3);
+        }
+        // names a creator there is none of
+        nodes.get(1).updateFrom(missing().addPrevotes(
+        Adder.prevote(PreUnit.id(0, (short) -1, 0), ALGO.digest("none"), (short) 3, members.get(3), ALGO).signed()).build(),
+                                (short) 3);
+        nodes.set(0, again);
+        checks.set(0);
+        var sent = nodes.get(1).updateFor(again.have());
+        assertEquals(Set.of(late.id(), PreUnit.id(0, (short) -1, 0)),
+                     sent.getPrevotesList().stream().map(p -> p.getVote().getUnit()).collect(Collectors.toSet()));
+        assertEquals(List.of(), sent.getCommitsList());
+        assertEquals(1, checks.get(), "checked votes that nobody lacks");
+
+        gossipAmong(0, 1, 2);
+        assertEquals(List.of(1, 1, 1, 1), again.have().getOutputList());
     }
 
     /** One that has prevoted another unit at the height commits what an honest one has, and prevotes no second time */
