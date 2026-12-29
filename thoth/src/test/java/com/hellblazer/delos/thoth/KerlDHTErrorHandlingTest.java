@@ -225,7 +225,6 @@ public class KerlDHTErrorHandlingTest extends AbstractDhtTest {
     @Test
     public void testGetKeyStateQuorumFailureThrows() throws Exception {
         // Query for non-existent identifier - cluster can't reach consensus (no data)
-        // This triggers CompletionException which becomes DhtQuorumException
 
         var dht = dhts.values().iterator().next();
 

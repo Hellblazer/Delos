@@ -32,6 +32,7 @@ import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification.B
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
@@ -148,7 +149,12 @@ public class AbstractDhtTest {
         routers.put(member, router);
         dhts.put(member,
                  new KerlDHT(Duration.ofMillis(5), context, member, wrap(), connectionPool, DigestAlgorithm.DEFAULT,
-                             router, Duration.ofSeconds(10), 0.0125, null));
+                             router, Duration.ofSeconds(10), 0.0125, null, dhtMetrics(), null));
+    }
+
+    /** null for none */
+    protected KerlDhtMetrics dhtMetrics() {
+        return null;
     }
 
     protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
