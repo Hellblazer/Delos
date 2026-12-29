@@ -64,7 +64,10 @@ public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
     // how long a member goes on asking for what it lost before it lets the partner gossip again
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
-    // how long after a member that is behind asked one does it ask it again, each time without having output more
+    // how many units a member that is behind outputs before it begins again to ask all that are ahead. It is what an exchange
+    // brings of one creator, as the others can lack the units of a single one
+    private static final int      PROGRESS = 3;
+    // how long after it asked one does it ask that again, each time without having output so many
     private static final long[]   PAUSES   = LongStream.of(5, 15, 45).map(TimeUnit.MILLISECONDS::toNanos).toArray();
     private static final Asked    NEVER    = new Asked(0, 0);
     // the first round, each after it takes twice as long until that is the interval
@@ -94,11 +97,11 @@ public class ChRbcGossip {
     private final    AtomicBoolean                                   lacking  = new AtomicBoolean(true); // something, in this round
     private final    Set<Digest>                                     ahead    = ConcurrentHashMap.newKeySet(); // by their last answer
     private final    List<Member>                                    members; // the others, in an order of its own
-    // those asked out of turn since this member last output something. It guards the next three
+    // those asked out of turn, how often and when, since the progress below. It guards the next three
     private final    Map<Digest, Asked>                              unanswered = new HashMap<>();
     private          int                                             asking; // how many threads do
     private          int                                             lastAsked; // of the members
-    private          long                                            progress; // when it was last looked at
+    private          long                                            progress; // when this was last cleared
     private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
@@ -377,9 +380,9 @@ public class ChRbcGossip {
      * for a member that was away, and then for the others: it makes a unit on each level it missed, faster than they take them.
      * <p>
      * They are asked one after the other, as it can take the votes of a quorum to output a unit, and one that has output it
-     * long ago may have only its own left. If this member has output nothing since it asked one, it asks that one again a
-     * little later, as others may be fetching the same and vote on it, and after {@link #PAUSES} leaves it at the turns until
-     * it has output more. So what a member says of itself does not keep this going.
+     * long ago may have only its own left. If this member has not output {@link #PROGRESS} units since it asked one, it asks
+     * that one again a little later, as others may be fetching the same and vote on it, and after {@link #PAUSES} leaves it at
+     * the turns until it has. So one that only says it is ahead is asked less often than others send messages for these units.
      * <p>
      * One more than can be faulty are asked at a time, so that those cannot hold it up by being slow. More would mostly
      * bring the same.
@@ -418,7 +421,7 @@ public class ChRbcGossip {
         Member next = null;
         synchronized (unanswered) {
             final var reached = processor.progress();
-            if (reached != progress) {
+            if (reached < progress || reached - progress >= PROGRESS) { // it falls when an epoch is dropped
                 progress = reached;
                 unanswered.clear();
             }
