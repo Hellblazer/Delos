@@ -474,6 +474,20 @@ public class FoundingClusterTest {
         back.choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
     }
 
+    /** It waits for the disk with each block. A virtual one can wait for seconds until it runs again, on a busy machine */
+    @Test
+    public void blocksAreAppliedByAPlatformThread() {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        // only platform threads are among these
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> Thread.getAllStackTraces()
+                                                                    .keySet()
+                                                                    .stream()
+                                                                    .filter(t -> t.getName().startsWith("Linear["))
+                                                                    .count() == FOUNDERS), this::states);
+    }
+
     /** The others take its calls and don't answer, so that a round of gossip lasts until a call is given up */
     @Test
     public void aMemberGoesOnFromItsStoreWhileTheOthersDoNotAnswer() throws Exception {

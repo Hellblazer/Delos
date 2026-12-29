@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam.support;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.db.ShortMoves;
 import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import org.h2.mvstore.MVStore;
 import org.h2.store.fs.FileBaseDefault;
@@ -163,7 +164,7 @@ public class PowerLossTest {
     }
 
     private MVStore open(Path path) {
-        return new MVStore.Builder().fileName("chunks:lossy:" + path).open();
+        return ShortMoves.open(new MVStore.Builder(), "chunks:lossy:" + path, false);
     }
 
     private static class Disk {
