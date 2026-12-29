@@ -26,6 +26,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -309,6 +311,60 @@ public class DirectVotesTest {
         assertFalse(node.arePast(0));
     }
 
+    /** Units above the first level have come, and are output after those that let this member make its unit there */
+    @Test
+    public void asksForDataAtOnceWhileUnitsAboveWaitToBeOutput() throws Exception {
+        committee(4);
+        var asked = new LinkedBlockingQueue<String>();
+        var source = new DataSource() {
+            @Override
+            public ByteString getData() {
+                asked.add("waits");
+                return ByteString.EMPTY;
+            }
+
+            @Override
+            public ByteString getDataAtOnce() {
+                asked.add("at once");
+                return ByteString.EMPTY;
+            }
+        };
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members.get(0))
+                           .setSlowestPace(Duration.ZERO).build();
+        var ethereal = new Ethereal(config, 1024 * 1024, source, (_, _) -> {
+        }, _ -> {
+        }, "behind", members.toArray(Verifier[]::new));
+        ethereal.start();
+        try {
+            var adder = TestMembers.adder(ethereal, 0);
+            var levels = new ArrayList<Unit[]>();
+            levels.add(new Unit[] { null, dealing(1, "unit 1"), dealing(2, "unit 2"), dealing(3, "unit 3") });
+            for (int level = 1; level < 3; level++) {
+                var units = new Unit[4];
+                for (int i = 1; i < 4; i++) {
+                    units[i] = PreUnit.newFreeUnit((short) i, 0, levels.getLast().clone(), level, ByteString.EMPTY, ALGO,
+                                                   members.get(i));
+                }
+                levels.add(units);
+            }
+            for (var units : levels) {
+                for (int i = 1; i < 4; i++) {
+                    adder.updateFrom(missing().addUnits(units[i].toPreUnit_s()).build(), (short) i);
+                }
+            }
+            assertTrue(asked.isEmpty(), "nothing of the others is output");
+
+            for (int i = 1; i < 4; i++) {
+                for (int voter = 1; voter < 4; voter++) {
+                    adder.updateFrom(commitOf(voter, levels.getFirst()[i], voter), (short) voter);
+                }
+            }
+            assertEquals("at once", asked.poll(10, TimeUnit.SECONDS));
+        } finally {
+            ethereal.stop();
+        }
+    }
+
     /** It would have to check each of them, and the one that sends them each it had not checked yet */
     @Test
     public void oneThatIsBackIsSentNoVotesForWhatItHasOutput() throws Exception {
@@ -323,6 +379,7 @@ public class DirectVotesTest {
         var again = logged(new ArrayList<>());
         again.restore(List.copyOf(log));
         assertEquals(List.of(1, 1, 1, 0), again.have().getOutputList());
+        assertTrue(again.arePast(-1), "by what is output");
         // it had not got to this one
         var late = dealing(3, "late");
         for (int i = 1; i < 3; i++) {

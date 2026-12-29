@@ -251,7 +251,8 @@ public class Creator {
     }
 
     /**
-     * Whether the others are past the level of the unit to be made. One that was away makes up for a unit on each level
+     * Whether the others are past this level: that of the last unit made for how fast to go, that of the next for whether
+     * to wait for its data. One that was away makes up for a unit on each level
      * it missed, and with another member gone nothing is decided until it has. More than may be faulty have to be ahead,
      * as in {@link #mayRest}. The units consumed do not tell it alone: with the first quorum of them on a level the next
      * unit can be made, and those above come after.
