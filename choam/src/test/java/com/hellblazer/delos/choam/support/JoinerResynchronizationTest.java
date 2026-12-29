@@ -160,7 +160,9 @@ public class JoinerResynchronizationTest {
         checkpoints = new CheckpointManagerImpl(memberStore, memberParams);
         var committee = new CommitteeStateHolder();
         committee.setCommittee(mock(Committee.class));
-        dispatcher = new BlockDispatcher(committee, chainState, memberParams.runtime(), checkpoints, memberStore, log,
+        dispatcher = new BlockDispatcher(committee, chainState, memberParams.runtime(), checkpoints,
+                                         new OldBlocks(memberStore, checkpoints, Runnable::run, () -> true,
+                                                       memberParams.member().getId()), log,
                                          () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, memberParams.runtime(), null, null,
                                            null, log, DigestAlgorithm.DEFAULT, null, Runnable::run);

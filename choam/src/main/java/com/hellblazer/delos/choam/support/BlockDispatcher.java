@@ -12,10 +12,8 @@ import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.cryptography.Digest;
-import org.joou.ULong;
 import org.slf4j.Logger;
 
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -35,7 +33,7 @@ public class BlockDispatcher {
     private final BlockChainStateHolder               blockChainState;
     private final Parameters.RuntimeParameters        params;
     private final CheckpointManager                   checkpointManager;
-    private final BlockStore                          store;
+    private final OldBlocks                           oldBlocks;
     private final Logger                              log;
     private final Runnable                            cancelSynchronizationCallback;
     private final Runnable                            cancelBootstrapCallback;
@@ -51,7 +49,7 @@ public class BlockDispatcher {
      * @param blockChainState                 holder for blockchain head/view state
      * @param params                          runtime parameters (member ID, processor)
      * @param checkpointManager               manager for checkpoint state
-     * @param store                           block storage for garbage collection
+     * @param oldBlocks                       removes the blocks that are no longer needed after a checkpoint
      * @param log                             logger instance
      * @param cancelSynchronizationCallback   callback to cancel synchronization
      * @param cancelBootstrapCallback         callback to cancel bootstrap
@@ -62,7 +60,7 @@ public class BlockDispatcher {
      */
     public BlockDispatcher(CommitteeStateHolder committeeState, BlockChainStateHolder blockChainState,
                            Parameters.RuntimeParameters params, CheckpointManager checkpointManager,
-                           BlockStore store, Logger log, Runnable cancelSynchronizationCallback,
+                           OldBlocks oldBlocks, Logger log, Runnable cancelSynchronizationCallback,
                            Runnable cancelBootstrapCallback,
                            BiConsumer<HashedBlock, List<Transaction>> genesisInitializationCallback,
                            BiConsumer<Digest, Reconfigure> reconfigureCallback,
@@ -71,7 +69,7 @@ public class BlockDispatcher {
         this.blockChainState = blockChainState;
         this.params = params;
         this.checkpointManager = checkpointManager;
-        this.store = store;
+        this.oldBlocks = oldBlocks;
         this.log = log;
         this.cancelSynchronizationCallback = cancelSynchronizationCallback;
         this.cancelBootstrapCallback = cancelBootstrapCallback;
@@ -142,7 +140,7 @@ public class BlockDispatcher {
             begin(h);
             var preceding = checkpointManager.currentCheckpoint();
             ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(h);
-            collectBelow(preceding);
+            oldBlocks.collectBelow(preceding);
         }
         default:
             break;
@@ -150,36 +148,5 @@ public class BlockDispatcher {
         end(h);
         log.info("End block: {} hash: {} height: {} on: {}", h.block.getBodyCase(), h.hash, h.height(),
                  params.member().getId());
-    }
-
-    /**
-     * Collect the blocks between the preceding checkpoint and the one before it. The blocks above the preceding
-     * checkpoint are retained: a joining node whose anchor is below the new checkpoint is given the preceding one to
-     * bootstrap from ({@link RecoveryCoordinator#buildSyncState}), and needs every block from there up to its anchor.
-     * <p>
-     * A member that has not the state of the preceding checkpoint keeps them: it could not execute the chain again without.
-     * They are collected with those of the first checkpoint it has the state of.
-     */
-    private void collectBelow(HashedCertifiedBlock preceding) {
-        if (preceding.height().equals(ULong.valueOf(0))) {
-            return; // genesis, nothing below it
-        }
-        if (!((CheckpointManagerImpl) checkpointManager).holds(preceding)) {
-            log.warn("Keeping the blocks below checkpoint: {} height: {}, as its state is not here, on: {}",
-                     preceding.hash, preceding.height(), params.member().getId());
-            return;
-        }
-        // The lowest first: a member that is stopped before it is through finds the rest the next time
-        var ranges = new ArrayDeque<ULong[]>();
-        for (HashedBlock above = preceding; above != null && above.block.hasCheckpoint(); ) {
-            var below = ULong.valueOf(above.block.getHeader().getLastCheckpoint());
-            ranges.push(new ULong[] { above.height(), below });
-            // The block next below a checkpoint is that of its view, which is always kept
-            if (below.compareTo(ULong.valueOf(2)) < 0 || !store.containsBlock(below.subtract(2))) {
-                break; // what is below that one is collected
-            }
-            above = store.getBlock(below);
-        }
-        ranges.forEach(range -> store.gcFrom(range[0], range[1]));
     }
 }

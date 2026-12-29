@@ -339,7 +339,7 @@ public class MVBlockStoreTest {
         store(1, 4, 16);
         mvStore.openMap("HASHES").remove(ULong.valueOf(2));
 
-        store.gcFrom(ULong.valueOf(4), ULong.valueOf(1));
+        store.gcFrom(ULong.valueOf(4), ULong.valueOf(1), () -> true);
 
         assertFalse(store.containsBlock(ULong.valueOf(2)));
         assertFalse(store.containsBlock(ULong.valueOf(3)));
@@ -351,7 +351,7 @@ public class MVBlockStoreTest {
         store(1, 5, 16);
         mvStore.openMap("BLOCKS").remove(ULong.valueOf(2));
 
-        store.gcFrom(ULong.valueOf(5), ULong.valueOf(2));
+        store.gcFrom(ULong.valueOf(5), ULong.valueOf(2), () -> true);
 
         assertTrue(store.containsBlock(ULong.valueOf(1)));
         assertFalse(store.containsBlock(ULong.valueOf(3)));
