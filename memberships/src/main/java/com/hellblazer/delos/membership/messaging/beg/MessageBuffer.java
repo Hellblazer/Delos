@@ -209,20 +209,16 @@ public class MessageBuffer {
                             }
                             return true;
                         })
-                        // Per-source rate limiting (Delos-d1an Byzantine defense)
+                        // Per-source rate limiting (Delos-d1an Byzantine defense). A message counts once it is verified
                         .filter(am -> {
                             List<Digest> sources = read(adapter.source(), am.getContent());
                             if (sources == null) {
                                 return false;
                             }
                             for (Digest source : sources) {
-                                var counter = sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger(0));
-                                if (counter.incrementAndGet() > MAX_MESSAGES_PER_SOURCE) {
-                                    log.debug("Byzantine defense: rate limiting source {} (>{} msgs/round) on: {}",
-                                              source, MAX_MESSAGES_PER_SOURCE, memberId);
-                                    if (metrics != null) {
-                                        metrics.incrementRateLimitRejection();
-                                    }
+                                var counter = sourceMessageCount.get(source);
+                                if (counter != null && counter.get() >= MAX_MESSAGES_PER_SOURCE) {
+                                    limited(source);
                                     return false;
                                 }
                             }
@@ -313,7 +309,36 @@ public class MessageBuffer {
             log.debug("Signature verification failed for: {} on: {}", s.hash, memberId);
             return false;
         }
+        return isWithinLimit(s);
+    }
+
+    /**
+     * Count a verified message for those that made it. Anyone can name another as the source of one that is not, and would
+     * use up its limit. One that is over the limit is not kept: the others bring it again
+     */
+    private boolean isWithinLimit(State s) {
+        var sources = read(adapter.source(), s.msg.getContent());
+        if (sources == null) {
+            state.remove(s.hash, s);
+            return false;
+        }
+        for (Digest source : sources) {
+            if (sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger()).incrementAndGet()
+            > MAX_MESSAGES_PER_SOURCE) {
+                limited(source);
+                state.remove(s.hash, s);
+                return false;
+            }
+        }
         return true;
+    }
+
+    private void limited(Digest source) {
+        log.debug("Byzantine defense: rate limiting source {} (>{} msgs/round) on: {}", source, MAX_MESSAGES_PER_SOURCE,
+                  memberId);
+        if (metrics != null) {
+            metrics.incrementRateLimitRejection();
+        }
     }
 
     /** @return what the handlers get, or null if the message cannot be read. It is not kept then */
