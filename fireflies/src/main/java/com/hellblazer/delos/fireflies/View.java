@@ -2087,7 +2087,7 @@ public class View {
                         return false;
                     }
                     log.info("{} accused by: {} on ring: {} (replacing: {}) on: {}", accused.getId(), accuser.getId(),
-                             accusation.getRingNumber(), currentAccuser.getId(), node.getId());
+                             accusation.getRingNumber(), acc.getAccuser(), node.getId());
                     if (metrics != null) {
                         metrics.recordAccusation();
                     }
