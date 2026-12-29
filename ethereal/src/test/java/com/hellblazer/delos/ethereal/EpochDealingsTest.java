@@ -8,6 +8,8 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
@@ -23,12 +25,15 @@ import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -153,6 +158,101 @@ public class EpochDealingsTest {
 
         assertEquals(List.of(0, 1), node.opened);
         assertTrue(node.holds(1, units));
+    }
+
+    /** Without the member that is down, the unit needs the commit of each other. They send theirs once, with the unit */
+    @Test
+    public void withAMemberDownFirstUnitsThatCameEarlyWaitForNoGossip() throws Exception {
+        var node = new Node(4, 0);
+        var unit = dealings(node.members, 1, 1).getFirst();
+        node.processor().updateFrom(asFirstSent(node, unit), node.members.get(1).getId());
+
+        node.finishEpoch(0);
+        assertEquals(List.of(0, 1), node.opened);
+        assertEquals(1, node.firstUnits(1), "output on its maker's word alone");
+
+        // The third live member's vote and commit are the last ones needed
+        node.processor().updateFrom(said(node, unit, 2).build(), node.members.get(2).getId());
+
+        until(() -> node.firstUnits(1) == 2, "the maker's own commit is lost");
+    }
+
+    /** Of the first message of a member no more is kept than one vote and one commit of its own, for the epoch after this */
+    @Test
+    public void aLiarsEarlyVotesAreBoundedAndCountOnce() throws Exception {
+        var node = new Node(7, 0);
+        var units = dealings(node.members, 1, 1, 2);
+        var unit = units.getFirst();
+        var id = PreUnit.id(unit.height(), unit.creator(), unit.epoch());
+        var liar = node.members.get(1);
+        var message = asFirstSent(node, unit).toBuilder();
+        var own = message.getMissings(0).getCommits(0);
+        for (var i = 0; i < 100; i++) {
+            message.getMissingsBuilder(0)
+                   .addCommits(own)
+                   .addCommits(Adder.commit(id, DigestAlgorithm.DEFAULT.digest("made up " + i), (short) 1, liar,
+                                            DigestAlgorithm.DEFAULT).signed())
+                   .addCommits(Adder.commit(id, unit.hash(), (short) (2 + i % 5), liar, DigestAlgorithm.DEFAULT).signed());
+        }
+
+        node.processor().updateFrom(message.build(), liar.getId());
+        node.processor().updateFrom(message.build(), liar.getId());
+        // What names a later epoch is not kept at all
+        node.processor().updateFrom(asFirstSent(node, dealings(node.members, 2, 1).getFirst()), liar.getId());
+
+        var kept = node.early();
+        assertEquals(Set.of((short) 1), kept.keySet());
+        assertEquals(1, kept.get((short) 1).getUnitsCount());
+        assertEquals(1, kept.get((short) 1).getPrevotesCount());
+        assertEquals(List.of(own), kept.get((short) 1).getCommitsList());
+
+        node.finishEpoch(0);
+        node.processor().updateFrom(message.build(), liar.getId()); // the same commit again
+
+        assertTrue(node.early().isEmpty());
+        assertEquals(Set.of((short) 1), node.committed(1, unit));
+    }
+
+    /** What is far too large to be a vote is not kept */
+    @Test
+    public void anOversizedEarlyCommitIsNotKept() throws Exception {
+        var node = new Node(4, 0);
+        var message = asFirstSent(node, dealings(node.members, 1, 1).getFirst()).toBuilder();
+        var padding = UnknownFieldSet.newBuilder()
+                                     .addField(99, UnknownFieldSet.Field.newBuilder()
+                                                                        .addLengthDelimited(ByteString.copyFrom(new byte[100_000]))
+                                                                        .build())
+                                     .build();
+        message.getMissingsBuilder(0).getCommitsBuilder(0).setUnknownFields(padding);
+        message.getMissingsBuilder(0).getPrevotesBuilder(0).setUnknownFields(padding);
+
+        node.processor().updateFrom(message.build(), node.members.get(1).getId());
+
+        var kept = node.early().get((short) 1);
+        assertEquals(1, kept.getUnitsCount());
+        assertEquals(0, kept.getPrevotesCount());
+        assertEquals(0, kept.getCommitsCount());
+    }
+
+    /** What a member sends when it begins an epoch: its first unit, its vote for it and its commit to it */
+    private static Update asFirstSent(Node node, Unit unit) {
+        var update = said(node, unit, unit.creator());
+        update.getMissingsBuilder(0).addUnits(unit.toPreUnit_s());
+        return update.build();
+    }
+
+    /** The vote and the commit of a member for a unit */
+    private static Update.Builder said(Node node, Unit unit, int member) {
+        var id = PreUnit.id(unit.height(), unit.creator(), unit.epoch());
+        var signer = node.members.get(member);
+        return Update.newBuilder()
+                     .addMissings(Missing.newBuilder()
+                                         .setEpoch(unit.epoch())
+                                         .setHaves(have(node.config, unit.epoch()))
+                                         .addPrevotes(Adder.prevote(id, unit.hash(), (short) member, signer,
+                                                                    DigestAlgorithm.DEFAULT).signed())
+                                         .addCommits(Adder.commit(id, unit.hash(), (short) member, signer,
+                                                                  DigestAlgorithm.DEFAULT).signed()));
     }
 
     /** The unit kept need not be the one that was checked. One that nobody can read harms only its maker */
@@ -738,6 +838,23 @@ public class EpochDealingsTest {
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
+        }
+
+        /** What is kept for the epoch that is not open yet, by member */
+        @SuppressWarnings("unchecked")
+        private Map<Short, Missing> early() throws ReflectiveOperationException {
+            var field = Ethereal.class.getDeclaredField("early");
+            field.setAccessible(true);
+            return Map.copyOf((Map<Short, Missing>) field.get(ethereal));
+        }
+
+        /** The members whose commit to this unit is counted */
+        @SuppressWarnings("unchecked")
+        private Set<Short> committed(int epoch, Unit unit) throws ReflectiveOperationException {
+            var field = Adder.class.getDeclaredField("commits");
+            field.setAccessible(true);
+            var commits = (Map<Digest, Set<Short>>) field.get(TestMembers.adder(ethereal, epoch));
+            return Set.copyOf(commits.getOrDefault(unit.hash(), Set.of()));
         }
 
         /** This member reaches the end of an epoch itself: its creator deals the next */

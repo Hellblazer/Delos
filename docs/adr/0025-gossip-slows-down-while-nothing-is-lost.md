@@ -22,7 +22,7 @@ Most of what these comparisons brought was not lost but on its way, so it came t
    A call that fails, or a member that has not answered the last call yet, does not count. Otherwise one member that is down would keep all others at the full rate. When it comes back its own gossip starts with short rounds.
 3. A member offers all units that it holds, and its own votes, also those that it has just sent to all. At first it left them out for a while, as they are on their way. That made writes and the pause between two views longer, see below. The votes of others that came from them directly are still passed on only after `passOnAfter` (ADR-0024).
 4. `ChRbcGossip` listens for new units from when it is made, and not from when it starts, so the first units of a committee are sent as all others are.
-5. An epoch opens once f+1 members are known to have made a unit of it. The messages before that were dropped, and the first units of up to f members waited for gossip at each new epoch. Now each member's own first unit for the next epoch, and its vote for it, are kept from its first message that has them until that epoch opens, if the connection proves who sent it (`Ethereal.early`). They are then taken as if they came at that time. No more is kept, as the thread that opens the epoch checks it, and that may be the one that makes this member's own units. A unit that cannot be read is dropped then, and keeps neither the others nor this member's own out.
+5. An epoch opens once f+1 members are known to have made a unit of it. The messages before that were dropped, and the first units of up to f members waited for gossip at each new epoch. Now each member's own first unit for the next epoch, its vote for it and its commit to it are kept from its first message that has them until that epoch opens, if the connection proves who sent it (`Ethereal.early`). The commit matters when f members are down, as each unit then needs the commits of all others. At first it was not kept, see below. So at most one unit and two votes of each of f members are kept, for one epoch, and of a limited size. They are then taken as if they came at that time. No more is kept, as the thread that opens the epoch checks it, and that may be the one that makes this member's own units. A unit that cannot be read is dropped then, and keeps neither the others nor this member's own out.
 6. A member that is far behind does not wait for its next turn. An answer brings at most the next three units of each creator (ADR-0014), and says how much the partner has output. If that is three units or more past what this member has output itself, for any creator, the partner is ahead, and this member begins further exchanges at once (`ChRbcGossip.catchUp`):
    - It asks those that are ahead one after the other. Outputting a unit takes the commits of a quorum. A member keeps its own votes while the epoch is open, but those of others only while there is room (`replayCacheSize`) and not over a restart, so one alone may not have enough of them for units of long ago.
    - One that it has asked is asked again 5, 15 and 45 ms later, as others may be fetching the same units and vote on them, and then not until this member has output three more units since it began to ask. The turns of the ordinary round go on meanwhile, and an answer in a turn does not change this.
@@ -79,6 +79,18 @@ Five members in one process on a machine of 4 cores, 2 ms added to each message,
 
 What this costs is time to repair a loss in an idle committee. A unit reached one of four members and its creator stopped. In 120 tries the others had it after 0.4 s at the median and 1.0 s at most, or 0.6 and 1.2 s if all direct messages about it were lost as well. Without slowing down that was 0.1 and 0.3 s, and 0.3 and 0.5 s.
 
+### With one of four members down
+
+At first a commit that came before its epoch was open was dropped, and came again with gossip, which is slower since this decision. Four members in one process on a machine of 4 cores, one of them down, one client, runs of 15 seconds, the average time of an epoch in ms:
+
+| | Commit dropped | Commit kept |
+|---|---|---|
+| 100 ms, not slowing down | 251 | |
+| 100 ms, slowing down, what is on its way left out | 518 | 209 |
+| 250 ms, slowing down, nothing left out | 417 to 435 | 206 |
+
+With the commit kept, 90% of the writes were done in 105 and 106 ms.
+
 ## Invariants
 
 1. In every round a member begins an exchange with each of the others, except one that has not answered the last.
@@ -89,4 +101,4 @@ What this costs is time to repair a loss in an idle committee. A unit reached on
 
 ## Tests
 
-`SlowerGossipTest` (invariants 1 to 3, and that a member that is down does not count), `ChRbcGossipRetryTest.aRoundIsATurnWithEachOfTheOthers` (1), `SlowerGossipTest.givesUpWithoutProgress` (4), `goesOnWithOneThatIsAhead`, `takesTurnsWithThoseThatAreAhead`, `aSlowOneDoesNotHoldItUp` and `goesOnWhileOneDoesNotAnswer`, `LaggingValidatorTest` (who is ahead), `AdderNewsTest.whatIsSentToAllIsOfferedToo` (5). What counts as found: `EpochDealingsTest.tellsWhenItLacksSomething`, `AdderNewsTest.aUnitThatIsNotOutputIsOverdue`, `PushTest.failedIsNotSentAgain`. What is kept for the next epoch: `EpochDealingsTest.whatEachDealerSaidFirst...`. `LostPushesTest` runs 4 and 13 members of which one gets nothing that is sent directly, and an idle committee until all its rounds take a second.
+`SlowerGossipTest` (invariants 1 to 3, and that a member that is down does not count), `ChRbcGossipRetryTest.aRoundIsATurnWithEachOfTheOthers` (1), `SlowerGossipTest.givesUpWithoutProgress` (4), `goesOnWithOneThatIsAhead`, `takesTurnsWithThoseThatAreAhead`, `aSlowOneDoesNotHoldItUp` and `goesOnWhileOneDoesNotAnswer`, `LaggingValidatorTest` (who is ahead), `AdderNewsTest.whatIsSentToAllIsOfferedToo` (5). What counts as found: `EpochDealingsTest.tellsWhenItLacksSomething`, `AdderNewsTest.aUnitThatIsNotOutputIsOverdue`, `PushTest.failedIsNotSentAgain`. What is kept for the next epoch: `EpochDealingsTest.whatEachDealerSaidFirst...`, `withAMemberDownFirstUnitsThatCameEarlyWaitForNoGossip`, `aLiarsEarlyVotesAreBoundedAndCountOnce` and `anOversizedEarlyCommitIsNotKept`. `LostPushesTest` runs 4 and 13 members of which one gets nothing that is sent directly, and an idle committee until all its rounds take a second.

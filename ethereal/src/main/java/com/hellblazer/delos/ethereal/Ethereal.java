@@ -64,6 +64,7 @@ public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
     private static final int                             MOST_FAR     = 3; // the epochs out of reach asked of a peer
+    private static final int                             VOTE_SIZE    = 1024; // far more than a vote with its signature has
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -72,8 +73,8 @@ public class Ethereal {
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
-    // by member, its first unit of the epoch after the current one, which is not open yet, and its vote for that; guarded by
-    // epochs
+    // by member, its first unit of the epoch after the current one, which is not open yet, with its vote for that and
+    // its commit to it; guarded by epochs
     private final        Map<Short, Missing>             early        = new HashMap<>();
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
@@ -1313,8 +1314,12 @@ public class Ethereal {
     }
 
     /**
-     * What a member says of its own first unit: that and its vote for it, or null. It is no more than that, as it is checked
-     * by the thread that opens the epoch, which may be the one that makes this member's units
+     * What a member says of its own first unit: that, its vote for it and its commit to it, or null. It is no more than that, as
+     * it is checked by the thread that opens the epoch, which may be the one that makes this member's units. It says all
+     * three at once and only once. If a member is down the others need the commit of each, and would wait for gossip
+     * <p>
+     * So what is kept is at most one unit and two votes of each of f members, all for the epoch after the current one. The
+     * votes are not checked here. The Adder checks them as any that come, and counts one of a member once
      */
     private Missing dealingOf(Missing missing, short partner) {
         final var id = PreUnit.id(0, partner, missing.getEpoch());
@@ -1326,9 +1331,16 @@ public class Ethereal {
                           final var dealing = Missing.newBuilder().setEpoch(missing.getEpoch()).addUnits(u);
                           missing.getPrevotesList()
                                  .stream()
-                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner)
+                                 .filter(v -> v.getVote().getUnit() == id && v.getVote().getSource() == partner
+                                 && v.getSerializedSize() <= VOTE_SIZE)
                                  .findFirst()
                                  .ifPresent(dealing::addPrevotes);
+                          missing.getCommitsList()
+                                 .stream()
+                                 .filter(c -> c.getCommit().getUnit() == id && c.getCommit().getSource() == partner
+                                 && c.getSerializedSize() <= VOTE_SIZE)
+                                 .findFirst()
+                                 .ifPresent(dealing::addCommits);
                           return dealing.build();
                       })
                       .orElse(null);
