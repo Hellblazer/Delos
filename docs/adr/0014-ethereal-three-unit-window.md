@@ -40,6 +40,8 @@ Votes about a unit the member does not hold are stored and counted. When the uni
 
 Each member says how many units of each creator it has output (`Have.output`). It is sent votes only for the `WINDOW` heights that follow (`Adder.needsVotes`). One that restarts holds no votes of others, and would otherwise get and check all of the open epoch again. It needs none for a unit it has output, and none needs it to pass one on: whoever has output a unit has the commits of `n - f` members, so of more than `f` that are correct, and each of these offers its own commit to all while the epoch is open. What a member says of itself changes only what it is sent.
 
+For the same reason the sums over the votes (`Have.prevoteSums`, `Have.commitSums`) are taken over the window of the member that sends them, and the partner takes its own over the same units (`Votes`). Votes for older units that only one of the two holds do not make them differ. Sums over the whole epoch would differ from the restart of a member until the epoch ends, and each exchange would then go through all votes of the epoch. The filter names the votes from what the member has output on, and has a new seed after it was told to as many as there are members.
+
 With another member gone, nothing is decided until a lagging member has made a unit on each level it missed. While more than `f` of the others have a unit above the level, by what it holds, output or not (`Adder.arePast`), it neither rests nor waits for transactions to fill its unit (`DataSource.getDataAtOnce`).
 
 A member which hears a peer name a later epoch asks for the next epoch with nothing of it held (`Ethereal.isOvertaken`, `nothingOf`). The peer then sends the dealings that open it.
