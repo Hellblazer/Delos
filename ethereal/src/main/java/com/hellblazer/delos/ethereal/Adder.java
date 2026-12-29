@@ -60,17 +60,10 @@ import static com.hellblazer.delos.ethereal.PreUnit.id;
  *       previously processed without requiring expensive map lookups. Reduces replay check overhead
  *       from O(n) to O(1) expected time.</li>
  *   <li><b>Bounded Signature Caches</b>: The {@code signedCommits} and {@code signedPrevotes} maps
- *       use bounded LRU caches (default: {@value DEFAULT_CACHE_SIZE}, configurable via
- *       {@link Config#replayCacheSize()}) to prevent Byzantine DoS attacks via signature flooding.
- *       Attackers cannot exhaust memory by replaying signatures. Cache size can be tuned based on
- *       deployment characteristics:
- *       <ul>
- *         <li><b>Small deployments</b> (4-10 nodes, low throughput): 1,000-5,000 entries</li>
- *         <li><b>Medium deployments</b> (10-50 nodes, moderate throughput): 10,000-50,000 entries (default)</li>
- *         <li><b>Large deployments</b> (50+ nodes, high throughput): 50,000-100,000 entries</li>
- *       </ul>
- *       The cache size should accommodate approximately 2-3 epochs worth of signatures to prevent
- *       false evictions during normal operation. Each entry is ~100 bytes (digest + signature).</li>
+ *       use bounded LRU caches ({@link Config#replayCacheSize()}), so that no one can exhaust the memory with
+ *       votes. By default the size follows from the number of members and levels, and is that of four epochs but
+ *       a million votes at most. This holds one epoch, so its votes do not evict each other with up to 170 members and
+ *       33 levels. This member's own are never evicted.</li>
  *   <li><b>Cascade Failure Recovery</b>: The {@code transientFailures} map tracks units with
  *       temporary issues (missing parents, network delays) separately from permanent Byzantine
  *       failures. Prevents cascading rejections of valid units during transient network partitions.</li>
@@ -127,7 +120,6 @@ public class Adder {
 
     private static final Logger                     log                = LoggerFactory.getLogger(Adder.class);
     private static final int                        MAX_COLLECTION_SIZE = 100_000; // Prevent DoS via collection exhaustion
-    private static final int                        DEFAULT_CACHE_SIZE = 10_000;  // CRITICAL (Delos-0s4b): Bound signature caches
 
     private final        Map<Digest, Set<Short>>    commits         = new TreeMap<>();
     private final        Config                     conf;
