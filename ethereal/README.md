@@ -38,7 +38,7 @@ graph BT
   members. The votes are signed separately, see [ADR-0015](../docs/adr/0015-ethereal-separately-signed-votes.md).
 - Members also send what they make to all at once, and gossip brings what was lost on the way. As the members of a new
   instance do not start at the same moment, the first round of gossip takes 20 ms, and each one after it twice as long,
-  until that is the interval that is configured.
+  until a round is as long as it otherwise would be.
 - For each level the members agree on one unit, the timing unit. It orders all units below it that are not ordered yet.
   Each member computes this from its own copy of the graph.
 - The levels are grouped into _epochs_. An instance ends after a set number of epochs. A member holds the latest epochs
