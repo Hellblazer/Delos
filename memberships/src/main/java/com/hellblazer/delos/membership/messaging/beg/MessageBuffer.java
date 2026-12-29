@@ -45,8 +45,6 @@ public class MessageBuffer {
 
     // Max messages per source per round (prevents flooding attacks)
     private static final int MAX_MESSAGES_PER_SOURCE = 100;
-    /** Of one that brought so many messages in a round that are not genuine, no more are looked at until the next */
-    private static final int MAX_UNVERIFIED          = 100;
     /**
      * The most bytes of messages in one gossip message, unless a single one is larger. A block of CHOAM is cut at 3 MiB,
      * and is to fit with its header and certifications: one that does not is sent only when it is drawn first.
@@ -77,7 +75,7 @@ public class MessageBuffer {
     private final Semaphore          tickGate          = new Semaphore(1);
     // Per-source message count for rate limiting (Delos-d1an Byzantine defense)
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
-    /** How many messages each member has brought in this round that were not genuine */
+    /** How many messages each member has brought in this round that were not genuine, and those not verified yet */
     private final Map<Digest, AtomicInteger> unverified         = new ConcurrentHashMap<>();
 
     /**
@@ -178,12 +176,6 @@ public class MessageBuffer {
      */
     public void receive(List<AgedMessage> messages, Digest from) {
         if (messages.isEmpty()) {
-            return;
-        }
-        final var failed = unverified.get(from);
-        if (failed != null && failed.get() >= MAX_UNVERIFIED) {
-            log.debug("Byzantine defense: ignoring {} msgs from: {} that brought {} not genuine this round on: {}",
-                      messages.size(), from, failed, memberId);
             return;
         }
         log.trace("receiving: {} msgs on: {}", messages.size(), memberId);
@@ -306,6 +298,15 @@ public class MessageBuffer {
      * On failure, removes the entry from state that was added during dedup.
      */
     private boolean verifyAndTrack(State s) {
+        // Counted before the check, as one can bring many at the same time, and taken back if the message is genuine
+        final var brought = unverified.computeIfAbsent(s.from, _ -> new AtomicInteger());
+        if (brought.incrementAndGet() > maxMessages) {
+            brought.decrementAndGet();
+            drop(s);
+            log.debug("Byzantine defense: not verified, as too many from: {} were not genuine this round on: {}", s.from,
+                      memberId);
+            return false;
+        }
         long verifyStart = metrics != null ? System.nanoTime() : 0;
         boolean verified = Boolean.TRUE.equals(read(adapter.verifier()::test, s.msg.getContent()));
         if (metrics != null) {
@@ -313,13 +314,13 @@ public class MessageBuffer {
         }
         if (!verified) {
             drop(s);
-            unverified.computeIfAbsent(s.from, _ -> new AtomicInteger()).incrementAndGet();
             if (metrics != null) {
                 metrics.incrementVerificationFailure();
             }
             log.debug("Signature verification failed for: {} on: {}", s.hash, memberId);
             return false;
         }
+        brought.decrementAndGet();
         return isWithinLimit(s);
     }
 
@@ -553,7 +554,9 @@ public class MessageBuffer {
             }
             var s = most.state;
             evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
-            state.remove(s.hash, s);
+            if (!state.remove(s.hash, s)) {
+                evicted.remove(s.hash); // refused meanwhile, and it can come again
+            }
         }
         var excess = evicted.size() - bufferSize;
         if (excess > 0) {

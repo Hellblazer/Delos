@@ -16,11 +16,16 @@ import com.hellblazer.delos.messaging.proto.AgedMessage;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
@@ -116,26 +121,96 @@ public class SourceLimitTest {
         assertTrue(delivered.contains("late"));
     }
 
-    /** One that brings forged messages is not looked at any more in that round, but the others are */
+    /** No more than fit into one call, whether they come one after another or at the same time */
     @Test
-    public void whoBringsManyThatAreNotGenuineIsIgnored() {
-        var checked = new AtomicInteger();
-        var limited = buffer(1000, any -> {
-            checked.incrementAndGet();
-            return any.toStringUtf8().startsWith("genuine");
-        });
-        for (int i = 0; i < 20; i++) {
-            limited.receive(messages("forged-" + i, LIMIT), CARRIER);
+    public void whatOneBringsThatIsNotGenuineIsLimitedInEachRound() throws Exception {
+        for (var together : List.of(false, true)) {
+            delivered.clear();
+            var checked = new AtomicInteger();
+            var limited = buffer(1000, any -> {
+                checked.incrementAndGet();
+                LockSupport.parkNanos(1_000_000); // as a signature takes a while
+                return any.toStringUtf8().startsWith("genuine");
+            });
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < 20; i++) {
+                    var forged = messages("forged-" + i, LIMIT);
+                    var call = executor.submit(() -> limited.receive(forged, FORGER));
+                    if (!together) {
+                        call.get();
+                    }
+                }
+            }
+            assertEquals(2 * LIMIT, checked.get(), "together: " + together);
+
+            limited.receive(messages("genuine", 1), FORGER);
+            assertEquals(List.of(), delivered);
+            limited.receive(messages("genuine", 1), CARRIER);
+            assertEquals(1, delivered.size());
+
+            limited.tick();
+            limited.receive(messages("genuine", 2), FORGER);
+            assertEquals(2, delivered.size());
         }
-        assertEquals(LIMIT, checked.get());
+    }
 
-        limited.receive(messages("genuine", 1), CARRIER);
-        assertEquals(List.of(), delivered);
-        limited.receive(messages("genuine", 1), SOURCE);
-        assertEquals(1, delivered.size());
+    /** What is genuine does not count, so a member can bring any number of it */
+    @Test
+    public void whatIsGenuineDoesNotCountForWhoBringsIt() {
+        var made = new AtomicInteger();
+        var unlimited = new MessageBuffer(10 * LIMIT, 0.0000125, LIMIT, 1024, () -> 10,
+                                          new MessageAdapter(_ -> true, DigestAlgorithm.DEFAULT::digest,
+                                                             _ -> List.of(), (_, any) -> any,
+                                                             AgedMessageOrBuilder::getContent), null, CARRIER, CARRIER,
+                                          messages -> made.addAndGet(messages.size()));
+        for (int i = 0; i < 5; i++) {
+            unlimited.receive(messages("genuine-" + i, LIMIT), CARRIER);
+        }
+        assertEquals(5 * LIMIT, made.get());
+    }
 
-        limited.tick();
-        limited.receive(messages("genuine", 2), CARRIER);
-        assertEquals(2, delivered.size());
+    /** A full buffer lists what it can drop, and one of these is refused before it is dropped */
+    @Test
+    public void whatIsRefusedWhileTheBufferDropsItCanComeAgain() throws Exception {
+        var own = new AtomicReference<MessageBuffer>();
+        var late = AgedMessage.newBuilder().setContent(ByteString.copyFromUtf8("late")).setAge(5).build();
+        var evicting = new CountDownLatch(1);
+        var refused = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        var dropping = new AtomicBoolean(true);
+        var other = new AtomicReference<Thread>();
+        own.set(new MessageBuffer(LIMIT, 0.0000125, 2 * LIMIT, 1024, () -> 10, new MessageAdapter(any -> {
+            if (any.equals(late.getContent()) && first.getAndSet(false)) {
+                other.set(Thread.startVirtualThread(() -> own.get().receive(messages("genuine", LIMIT), CARRIER)));
+                await(evicting);
+            }
+            return true;
+        }, DigestAlgorithm.DEFAULT::digest, _ -> List.of(SOURCE), (_, any) -> any, AgedMessageOrBuilder::getContent,
+                                                                                   any -> {
+                                                                                       if (any.equals(late.getContent())
+                                                                                       && dropping.getAndSet(false)) {
+                                                                                           evicting.countDown();
+                                                                                           await(refused);
+                                                                                       }
+                                                                                       return DigestAlgorithm.DEFAULT.digest(
+                                                                                       any);
+                                                                                   }), null, CARRIER, CARRIER,
+                                  messages -> messages.forEach(m -> delivered.add(m.content().toStringUtf8()))));
+        own.get().receive(List.of(late), CARRIER);
+        refused.countDown();
+        assertTrue(other.get().join(Duration.ofSeconds(10)));
+        assertFalse(delivered.contains("late"));
+
+        own.get().tick();
+        own.get().receive(List.of(late), CARRIER);
+        assertTrue(delivered.contains("late"));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
