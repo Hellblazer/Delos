@@ -67,7 +67,7 @@ So it saves up to half of the work of an idle committee, and little of one that 
 1. In every round a member begins an exchange with each of the others, except one that has not answered the last.
 2. No round is longer than `slowestGossip`, or than `gossipDuration` if that is longer.
 3. After something was found, the turns up to the end of the next round come at the rate of `gossipDuration`, from the one after the next at the latest.
-4. For each three units that a member outputs it begins no more than four exchanges out of turn with each of the others. So one that merely says it is ahead costs it something only while units are output, and up to f of them fewer messages than the votes for these units are.
+4. For each three units that a member outputs it begins no more than four exchanges out of turn with each of the others. So one that merely says it is ahead costs it exchanges only while units are output, and up to f of them fewer than there are votes for these units.
 5. A unit or vote is left out of an answer as on its way for no longer than `passOnAfter` after this member made it or took it from the one that did.
 
 ## Tests

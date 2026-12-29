@@ -382,7 +382,7 @@ public class ChRbcGossip {
      * They are asked one after the other, as it can take the votes of a quorum to output a unit, and one that has output it
      * long ago may have only its own left. If this member has not output {@link #PROGRESS} units since it asked one, it asks
      * that one again a little later, as others may be fetching the same and vote on it, and after {@link #PAUSES} leaves it at
-     * the turns until it has. So one that only says it is ahead is asked less often than others send messages for these units.
+     * the turns until it has. So one that only says it is ahead is asked less often than there are votes for these units.
      * <p>
      * One more than can be faulty are asked at a time, so that those cannot hold it up by being slow. More would mostly
      * bring the same.
