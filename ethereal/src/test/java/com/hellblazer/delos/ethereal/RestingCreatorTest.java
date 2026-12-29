@@ -34,10 +34,12 @@ public class RestingCreatorTest {
     private static List<SigningMember> members;
 
     private final List<Unit> sent = new ArrayList<>();
+    private final List<String> asked = new ArrayList<>(); // how the data of each unit was asked for
     private       boolean    data;
     private       boolean    unordered;
     private       long       now;
     private       long       step; // the time that passes with each look at the clock
+    private       int        come = -1; // the level that units of the others have come up to
     private       Creator    creator;
     private       Unit[]     first;
 
@@ -68,13 +70,28 @@ public class RestingCreatorTest {
     }
 
     private void begin(Duration pace, Duration fastest) {
+        start(pace, fastest);
+        for (var i = 1; i < 4; i++) {
+            creator.consume(first[i]);
+        }
+    }
+
+    private void start(Duration pace, Duration fastest) {
         sent.clear();
+        asked.clear();
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
                            .setNumberOfEpochs(-1).setSigner(members.get(0)).setSlowestPace(pace)
                            .setFastestPace(fastest).build();
         var source = new DataSource() {
             @Override
             public ByteString getData() {
+                asked.add("waits");
+                return ByteString.EMPTY;
+            }
+
+            @Override
+            public ByteString getDataAtOnce() {
+                asked.add("at once");
                 return ByteString.EMPTY;
             }
 
@@ -86,16 +103,55 @@ public class RestingCreatorTest {
         creator = new Creator(config, source, new ArrayDeque<>(), sent::add,
                               e -> new EpochProofBuilder.epochProofImpl(config, e, new EpochProofBuilder.sharesDB(config,
                                                                                                                   new ConcurrentHashMap<>())),
-                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, () -> {
+                              members.toArray(Verifier[]::new), _ -> true, () -> -1, _ -> unordered, (_, level) -> level < come, () -> {
             var at = now;
             now += step;
             return at;
         });
         creator.start();
         first = new Unit[] { sent.getFirst(), unit(1, new Unit[4], 0), unit(2, new Unit[4], 0), unit(3, new Unit[4], 0) };
-        for (var i = 1; i < 4; i++) {
-            creator.consume(first[i]);
-        }
+    }
+
+    /** The others are at level 2. On their own level it waits for data as they do */
+    @Test
+    public void waitsForNoDataWhileItIsBehind() {
+        start(Duration.ZERO, Duration.ZERO);
+        var second = new Unit[] { unit(0, first, 1), unit(1, first, 1), unit(2, first, 1), unit(3, first, 1) };
+        creator.consume(unit(1, second, 2));
+        assertEquals(List.of(0), levels());
+        creator.consume(unit(2, second, 2));
+        assertEquals(List.of(0, 1, 2, 3), levels());
+        assertEquals(List.of("at once", "waits", "waits"), asked);
+    }
+
+    /** What has come of the others is output after the units that let this one go on */
+    @Test
+    public void waitsForNoDataWhileUnitsAboveWaitToBeOutput() {
+        start(Duration.ZERO, Duration.ZERO);
+        come = 2;
+        creator.consume(first[1]);
+        creator.consume(first[2]);
+        assertEquals(List.of(0, 1), levels());
+        assertEquals(List.of("at once"), asked);
+    }
+
+    /** It has no time to lose, whatever the pace */
+    @Test
+    public void doesNotRestWhileUnitsAboveWaitToBeOutput() {
+        come = 2;
+        creator.wake();
+        assertEquals(List.of(0, 1), levels());
+    }
+
+    /** One that lies could have the others make units without data */
+    @Test
+    public void waitsForDataIfOnlyOneIsAhead() {
+        start(Duration.ZERO, Duration.ZERO);
+        var second = new Unit[] { unit(0, first, 1), unit(1, first, 1), unit(2, first, 1), unit(3, first, 1) };
+        creator.consume(unit(1, second, 2));
+        creator.consume(first[2]);
+        assertEquals(List.of(0, 1), levels());
+        assertEquals(List.of("waits"), asked);
     }
 
     @Test

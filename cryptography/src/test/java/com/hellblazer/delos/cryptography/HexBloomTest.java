@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.cryptography;
 
+import com.hellblazer.delos.cryptography.proto.HexBloome;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -186,5 +187,18 @@ public class HexBloomTest {
         // Should produce same result
         assertEquals(compact1, compact2,
                      "Same context should always produce same compact");
+    }
+
+    /** With an exception that whoever reads what another member sent handles, and not with a failed assertion */
+    @Test
+    public void oneWithoutCrownsIsRefused() {
+        var algorithm = DigestAlgorithm.DEFAULT;
+        var without = HexBloom.construct(1, IntStream.range(0, 1).mapToObj(_ -> algorithm.random()), algorithm.random(), 3)
+                              .toHexBloome()
+                              .toBuilder()
+                              .clearCrowns()
+                              .build();
+        assertThrows(IllegalArgumentException.class, () -> HexBloom.from(without));
+        assertThrows(IllegalArgumentException.class, () -> HexBloom.from(HexBloome.getDefaultInstance()));
     }
 }

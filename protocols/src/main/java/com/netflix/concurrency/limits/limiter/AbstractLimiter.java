@@ -58,8 +58,24 @@ public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
     }
 
     protected Listener createListener() {
+        return createListener(inFlight.incrementAndGet());
+    }
+
+    /** Looks at the limit and counts in one step, so those that ask at the same moment do not get more than the limit */
+    protected Optional<Listener> createListenerWithinLimit() {
+        int current = inFlight.get();
+        while (current < getLimit()) {
+            var seen = inFlight.compareAndExchange(current, current + 1);
+            if (seen == current) {
+                return Optional.of(createListener(current + 1));
+            }
+            current = seen;
+        }
+        return createRejectedListener();
+    }
+
+    private Listener createListener(int currentInflight) {
         final long startTime = clock.get();
-        final int currentInflight = inFlight.incrementAndGet();
         return new Listener() {
             @Override
             public void onSuccess() {

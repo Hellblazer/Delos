@@ -87,7 +87,7 @@ The chosen side may be some blocks behind the other. It then makes the same bloc
 
 **If no side has a quorum of the newest committee**, the chain cannot go on. A new founding begins another chain (see ADR-0020), and taking the old data over is not supported.
 
-`DomainRestartTest` in `model` (tagged `stress`) goes through steps 2 and 4 to 7 with eight members. `RestartStallTest` in `sql-state` has a side that is one block behind.
+`DomainRestartTest` in `model` (tagged `stress`) goes through steps 2 and 4 to 7 with eight members and their founding committee. `RestartStallTest` in `sql-state` has a side that is one block behind.
 
 ### S-03b: A Member That Is Accused Again and Again
 

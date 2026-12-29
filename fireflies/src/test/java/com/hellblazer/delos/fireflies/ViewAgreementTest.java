@@ -1469,6 +1469,38 @@ public class ViewAgreementTest {
         }
     }
 
+    /** That comes while the member is taken back, after its time to come back was looked at. It is cleared all the same */
+    @Test
+    public void aMemberThatIsAccusedOrGivenUpOnWhileItIsTakenBackHasToCome() {
+        for (var givenUpOn : List.of(false, true)) {
+            var views = formed(8, 0.1);
+            var before = observers(views);
+            var joiner = member();
+            var id = joiner.getId();
+            var join = joinOf(joiner, views.getFirst());
+            views.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+            views.forEach(this::vote);
+            deliver(before, views);
+            finish(views, views);
+            var observer = observers(views).getFirst();
+            var member = observer.getContext().getMember(id);
+            if (givenUpOn) {
+                observer.stable(() -> observer.gc(member));
+                member.clearAccusations(); // its own one, which it has on some rings only
+                assertEquals(Set.of(id), observer.getShunnedMembers());
+            } else {
+                accuse(views, observer, member);
+                assertTrue(member.isAccused());
+            }
+
+            observer.stable(() -> observer.takeBack(member, new NoteWrapper(join.getNote(), DigestAlgorithm.DEFAULT)));
+            assertFalse(member.isAccused());
+            assertEquals(Set.of(), observer.getShunnedMembers());
+            ticks(observer, 1_000);
+            assertEquals(Set.of(id), observer.getShunnedMembers(), "given up on before: " + givenUpOn);
+        }
+    }
+
     /** Only a note that it made after its last call shows that it came, and one from between the calls may still be around */
     @Test
     public void aMemberThatAsksAgainIsNotInByANoteFromBeforeThatCall() {

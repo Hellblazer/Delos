@@ -77,15 +77,16 @@ class DomainProcess implements AutoCloseable {
      * @param directory - of the files of the member
      * @param index     - the number of the member
      * @param endpoints - of all the founders
+     * @param epochs    - that a view of the chain lasts for
      * @param log       - what the process prints
      */
-    DomainProcess(Path directory, int index, List<String> endpoints, File log) throws IOException {
+    DomainProcess(Path directory, int index, List<String> endpoints, int epochs, File log) throws IOException {
         var java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
         process = new ProcessBuilder(java, "-Xmx512m", "--enable-native-access=ALL-UNNAMED", "-cp",
                                      System.getProperty("java.class.path"), DomainProcess.class.getName(),
                                      directory.toAbsolutePath().toString(), Integer.toString(index),
-                                     String.join(",", endpoints)).redirectError(ProcessBuilder.Redirect.appendTo(log))
-                                                                 .start();
+                                     String.join(",", endpoints), Integer.toString(epochs)).redirectError(
+        ProcessBuilder.Redirect.appendTo(log)).start();
         commands = new PrintStream(process.getOutputStream(), true, UTF_8);
         Thread.ofVirtual().start(() -> {
             try (var output = new PrintStream(new FileOutputStream(log, true), true, UTF_8);
@@ -106,7 +107,8 @@ class DomainProcess implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
-        var member = new Member(Path.of(args[0]), Integer.parseInt(args[1]), List.of(args[2].split(",")));
+        var member = new Member(Path.of(args[0]), Integer.parseInt(args[1]), List.of(args[2].split(",")),
+                                Integer.parseInt(args[3]));
         var reader = new BufferedReader(new InputStreamReader(System.in, UTF_8));
         for (var command = reader.readLine(); command != null; command = reader.readLine()) {
             var words = command.split(" ", 2);
@@ -128,6 +130,7 @@ class DomainProcess implements AutoCloseable {
                     case "view" -> String.valueOf(Observers.view(member.domain.getFoundation()));
                     case "observers" -> member.numbers(Observers.of(member.domain.getFoundation()));
                     case "majority" -> String.valueOf(Observers.majority(member.domain.getFoundation()));
+                    case "chain" -> String.valueOf(member.domain.choam.getViewId());
                     case "missing" -> member.numbers(member.domain.getFoundation().getMissingVoters());
                     default -> throw new IllegalArgumentException(command);
                 };
@@ -164,7 +167,7 @@ class DomainProcess implements AutoCloseable {
         private final List<String>                     endpoints;
         private final List<ControlledIdentifierMember> founders = new ArrayList<>();
 
-        private Member(Path directory, int index, List<String> endpoints) throws Exception {
+        private Member(Path directory, int index, List<String> endpoints, int epochs) throws Exception {
             this.endpoints = endpoints;
             for (int i = 0; i < endpoints.size(); i++) {
                 var entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -181,7 +184,7 @@ class DomainProcess implements AutoCloseable {
                                                                              .setGossipDuration(Duration.ofMillis(10))
                                                                              .setBatchInterval(Duration.ofMillis(50))
                                                                              .setEthereal(Config.newBuilder()
-                                                                                                .setNumberOfEpochs(6)
+                                                                                                .setNumberOfEpochs(epochs)
                                                                                                 .setEpochLength(33))
                                                                              .build());
             params.setFounding(new Founding(founders.stream().map(ControlledIdentifierMember::getId).toList(),

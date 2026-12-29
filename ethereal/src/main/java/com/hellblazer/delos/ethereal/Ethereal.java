@@ -27,6 +27,7 @@ import com.hellblazer.delos.ethereal.proto.OrderedEpoch;
 import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,7 +67,8 @@ public class Ethereal {
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
-    private final        ThreadPoolExecutor              consumer;
+    private final        String                          consumerName;
+    private volatile     ThreadPoolExecutor              consumer;
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
@@ -197,14 +199,17 @@ public class Ethereal {
         this.lost = new LostEpochs(conf.toleranceLevel() + 1, conf.nProc() * (conf.lastLevel() + 1), maxSerializedSize,
                                    conf.digestAlgorithm(), order::lacking, this::giveOwn, this::give, this::lost,
                                    System::nanoTime, conf.logLabel());
-        this.consumer = consumer(label, conf.consumerThreadCount());
+        this.consumerName = "Ethereal Consumer[" + label + "]";
+        this.consumer = new ThreadPoolExecutor(conf.consumerThreadCount(), conf.consumerThreadCount(), 0,
+                                               TimeUnit.NANOSECONDS, new PriorityBlockingQueue<>(),
+                                               Thread.ofVirtual().name(consumerName).factory(), Ethereal::refused);
 
         creator = new Creator(config, ds, lastTiming, u -> {
             assert u.creator() == config.pid();
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
-                              this::mayEnter, order::reachable, carrying::containsValue, System::nanoTime);
+                              this::mayEnter, order::reachable, carrying::containsValue, this::arePast, System::nanoTime);
         if (config.slowestPaceMs() > 0 && ds != null) {
             ds.whenFilled(wake::release);
         }
@@ -213,10 +218,8 @@ public class Ethereal {
                   config.logLabel());
     }
 
-    private static ThreadPoolExecutor consumer(String label, int threadCount) {
-        return new ThreadPoolExecutor(threadCount, threadCount, 10, TimeUnit.MINUTES, new PriorityBlockingQueue<>(),
-                                      Thread.ofVirtual().name("Ethereal Consumer[" + label + "]").factory(),
-                                      (r, t) -> log.trace("Shutdown, cannot consume unit"));
+    private static void refused(Runnable task, ThreadPoolExecutor consumer) {
+        log.trace("Shutdown, cannot consume unit");
     }
 
     /**
@@ -432,6 +435,16 @@ public class Ethereal {
             }
 
             @Override
+            public boolean isAhead(Update update) {
+                return open.isAhead(update);
+            }
+
+            @Override
+            public long progress() {
+                return open.progress();
+            }
+
+            @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
             }
@@ -593,6 +606,19 @@ public class Ethereal {
             @Override
             public void updateFrom(Update update) {
                 updateFrom(update, null);
+            }
+
+            @Override
+            public boolean isAhead(Update update) {
+                return !isSilent() && update.getMissingsList().stream().anyMatch(missing -> {
+                    final var epoch = retreiveEpoch(missing.getEpoch());
+                    return epoch != null && epoch.adder().isPassedBy(missing.getHaves().getOutputList());
+                });
+            }
+
+            @Override
+            public long progress() {
+                return epochs.values().stream().mapToLong(e -> e.adder().outputs()).sum();
             }
 
             @Override
@@ -824,10 +850,14 @@ public class Ethereal {
         }
     }
 
-    /** To be told before the start: what makes the threads that handle units, so that their owner can wait for them */
-    public void startThreadsWith(ThreadFactory factory) {
-        consumer.setThreadFactory(factory);
-        threads = factory;
+    /**
+     * To be told before the start: the threads that handle units count among those of the component whose scheduler this is,
+     * so that it can wait for them. See {@link Threads}
+     */
+    public void startThreadsWith(ScheduledExecutorService scheduler) {
+        consumer = Threads.pool(scheduler, consumerName, config.consumerThreadCount(), new PriorityBlockingQueue<>(),
+                                Ethereal::refused);
+        threads = Threads.factory(scheduler, consumerName);
     }
 
     public void stop() {
@@ -1001,6 +1031,11 @@ public class Ethereal {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
         }
+    }
+
+    private boolean arePast(int epoch, int level) {
+        final var in = epochs.get(epoch);
+        return in != null && in.adder().arePast(level);
     }
 
     /** Have the creator look at the units of the epoch which have been output */

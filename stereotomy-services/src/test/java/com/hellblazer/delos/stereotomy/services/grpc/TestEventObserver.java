@@ -93,7 +93,7 @@ public class TestEventObserver {
 
         var clientComms = clientRouter.create(clientMember, context, protoService, protoService.getClass().toString(),
                                               r -> new EventObserverServer(r, identity, null),
-                                              EventObserverClient.getCreate(null), null);
+                                              EventObserverClient.getCreate(Duration.ofSeconds(10), null), null);
 
         var client = clientComms.connect(serverMember);
 

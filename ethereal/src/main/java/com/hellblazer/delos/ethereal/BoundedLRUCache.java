@@ -9,6 +9,7 @@ package com.hellblazer.delos.ethereal;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 /**
@@ -33,6 +34,7 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
     private static final long serialVersionUID = 1L;
     private final int maxSize;
     private final transient Predicate<V> kept;
+    private final transient BiConsumer<K, V> gone;
 
     /**
      * Create a bounded LRU cache with the specified maximum size.
@@ -52,6 +54,14 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
      * @throws IllegalArgumentException if maxSize <= 0
      */
     BoundedLRUCache(int maxSize, Predicate<V> kept) {
+        this(maxSize, kept, (_, _) -> {
+        });
+    }
+
+    /**
+     * @param gone Told of each entry that is evicted. Not of those that are removed by others
+     */
+    BoundedLRUCache(int maxSize, Predicate<V> kept, BiConsumer<K, V> gone) {
         // Use access-order (true) for LRU eviction
         // Initial capacity = maxSize, load factor = 0.75, access-order = true
         super(maxSize + 1, 0.75f, true);
@@ -60,16 +70,21 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
         }
         this.maxSize = maxSize;
         this.kept = kept;
+        this.gone = gone;
     }
 
     @Override
     protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
         // Evict the eldest entry which may go when size exceeds maxSize
         if (size() > maxSize) {
-            var entries = values().iterator();
+            var entries = entrySet().iterator();
             while (entries.hasNext()) {
-                if (!kept.test(entries.next())) {
+                var entry = entries.next();
+                if (!kept.test(entry.getValue())) {
+                    var key = entry.getKey();
+                    var value = entry.getValue();
                     entries.remove();
+                    gone.accept(key, value);
                     break;
                 }
             }

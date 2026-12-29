@@ -1108,7 +1108,9 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
             Digest predHash = hash(predecessor);
             Digest memberHash = hash(item);
             Digest succHash = hash(successor);
-            return predHash.compareTo(memberHash) < 0 & memberHash.compareTo(succHash) < 0;
+            return predHash.compareTo(succHash) < 0
+                   ? predHash.compareTo(memberHash) < 0 && memberHash.compareTo(succHash) < 0
+                   : predHash.compareTo(memberHash) < 0 || memberHash.compareTo(succHash) < 0; // over the top of the ring
         }
 
         @Override

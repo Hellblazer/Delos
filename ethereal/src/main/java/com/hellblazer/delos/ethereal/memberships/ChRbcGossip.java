@@ -36,7 +36,9 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import static com.hellblazer.delos.ethereal.memberships.comm.GossiperClient.getCreate;
 
@@ -61,6 +64,12 @@ public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
     // how long a member goes on asking for what it lost before it lets the partner gossip again
     private static final long     ASKING   = TimeUnit.MILLISECONDS.toNanos(200);
+    // how many units a member that is behind outputs before it begins again to ask all that are ahead. It is what an exchange
+    // brings of one creator, as the others can lack the units of a single one
+    private static final int      PROGRESS = 3;
+    // how long after it asked one does it ask that again, each time without having output so many
+    private static final long[]   PAUSES   = LongStream.of(5, 15, 45).map(TimeUnit.MILLISECONDS::toNanos).toArray();
+    private static final Asked    NEVER    = new Asked(0, 0);
     // the first round, each after it takes twice as long until that is the interval
     private static final Duration FIRST_ROUND = Duration.ofMillis(20);
 
@@ -86,6 +95,13 @@ public class ChRbcGossip {
     private          Sleeper                                         sleeper  = Thread::sleep;
     private final    long                                            slowest; // round, in nanoseconds
     private final    AtomicBoolean                                   lacking  = new AtomicBoolean(true); // something, in this round
+    private final    Set<Digest>                                     ahead    = ConcurrentHashMap.newKeySet(); // by their last answer
+    private final    List<Member>                                    members; // the others, in an order of its own
+    // those asked out of turn, how often and when, since the progress below. It guards the next three
+    private final    Map<Digest, Asked>                              unanswered = new HashMap<>();
+    private          int                                             asking; // how many threads do
+    private          int                                             lastAsked; // of the members
+    private          long                                            progress; // when this was last cleared
     private volatile long                                            round; // how long it takes, in nanoseconds
     private volatile ScheduledFuture<?>                              scheduled;
     private volatile int                                             asked; // how many of the others had their turn in this round
@@ -148,6 +164,9 @@ public class ChRbcGossip {
                                      getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
         // A turn with itself brings nothing
         others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
+        final var shuffled = new ArrayList<>(others);
+        Entropy.secureShuffle(shuffled);
+        members = List.copyOf(shuffled);
         committee = others.stream().map(Member::getId).collect(Collectors.toUnmodifiableSet());
         push = new Push(id, member.getId(), others, this::send, processor::sync, this::lacking,
                         scheduler);
@@ -340,12 +359,8 @@ public class ChRbcGossip {
         final long start = System.nanoTime();
         Threads.start(scheduler, Utils.wrapped(() -> {
             try (var link = comm.connect(partner)) {
-                if (link != null) {
-                    var update = Optional.ofNullable(gossipRound(link));
-                    handle(update, link);
-                    if (update.isPresent()) { // it answers
-                        askForLost(partner.getId(), link);
-                    }
+                if (exchange(partner, link)) {
+                    askForLost(partner.getId(), link);
                 }
             } catch (IOException e) {
                 log.debug("Error closing", e);
@@ -355,7 +370,120 @@ public class ChRbcGossip {
                     metrics.recordGossipRoundDuration(System.nanoTime() - start);
                 }
             }
+            catchUp();
         }, log));
+    }
+
+    /**
+     * Go on with those that are ahead, without waiting for their next turns. One exchange brings only the next few units of
+     * each creator, so with one in a turn it would take many rounds to get there, and the others may wait for it. That is so
+     * for a member that was away, and then for the others: it makes a unit on each level it missed, faster than they take them.
+     * <p>
+     * They are asked one after the other, as it can take the votes of a quorum to output a unit, and one that has output it
+     * long ago may have only its own left. If this member has not output {@link #PROGRESS} units since it asked one, it asks
+     * that one again a little later, as others may be fetching the same and vote on it, and after {@link #PAUSES} leaves it at
+     * the turns until it has. So one that only says it is ahead is asked less often than there are votes for these units.
+     * <p>
+     * One more than can be faulty are asked at a time, so that those cannot hold it up by being slow. More would mostly
+     * bring the same.
+     */
+    void catchUp() {
+        if (!started.get() || ahead.isEmpty()) {
+            return;
+        }
+        synchronized (unanswered) {
+            if (asking > members.size() / 3) {
+                return;
+            }
+            asking++;
+        }
+        try {
+            while (started.get()) {
+                final var wait = askNext();
+                if (wait < 0) {
+                    return;
+                }
+                if (wait > 0) {
+                    sleeper.sleep(Math.max(1, TimeUnit.NANOSECONDS.toMillis(wait)));
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (unanswered) {
+                asking--;
+            }
+        }
+    }
+
+    /** @return 0 if one was asked, how long to wait until one can be, in nanoseconds, or -1 if there is none */
+    private long askNext() {
+        Member next = null;
+        synchronized (unanswered) {
+            final var reached = processor.progress();
+            if (reached < progress || reached - progress >= PROGRESS) { // it falls when an epoch is dropped
+                progress = reached;
+                unanswered.clear();
+            }
+            final var now = System.nanoTime();
+            var wait = Long.MAX_VALUE;
+            for (int i = 0; i < members.size() && next == null; i++) {
+                final var candidate = members.get((lastAsked + 1 + i) % members.size());
+                final var so = unanswered.getOrDefault(candidate.getId(), NEVER);
+                if (!ahead.contains(candidate.getId()) || so.times() > PAUSES.length || busy.contains(candidate.getId())) {
+                    continue;
+                }
+                final var left = so.times() == 0 ? 0 : so.last() + PAUSES[so.times() - 1] - now;
+                if (left > 0) {
+                    wait = Math.min(wait, left);
+                } else {
+                    next = candidate;
+                    lastAsked = (lastAsked + 1 + i) % members.size();
+                    unanswered.put(candidate.getId(), new Asked(so.times() + 1, now));
+                }
+            }
+            if (next == null) {
+                return wait == Long.MAX_VALUE ? -1 : wait;
+            }
+        }
+        exchange(next);
+        return 0;
+    }
+
+    /** One exchange, out of turn */
+    private void exchange(Member partner) {
+        if (!busy.add(partner.getId())) {
+            return;
+        }
+        try (var link = comm.connect(partner)) {
+            exchange(partner, link);
+        } catch (IOException e) {
+            log.debug("Error closing", e);
+        } finally {
+            busy.remove(partner.getId());
+        }
+    }
+
+    /** @return whether the partner answers */
+    private boolean exchange(Member partner, Gossiper link) {
+        final var update = link == null ? null : gossipRound(link);
+        if (update == null) {
+            ahead.remove(partner.getId());
+            return false;
+        }
+        handle(Optional.of(update), link);
+        if (processor.isAhead(update)) {
+            ahead.add(partner.getId());
+        } else {
+            ahead.remove(partner.getId());
+        }
+        return true;
+    }
+
+    private static boolean hasContent(Update update) {
+        return update.getMissingsList()
+                     .stream()
+                     .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0);
     }
 
     /**
@@ -476,9 +604,7 @@ public class ChRbcGossip {
             if (!Update.getDefaultInstance().equals(u)) {
                 log.trace("Gossip update with: {} on: {}", link.getMember().getId(), member.getId());
                 link.update(ContextUpdate.newBuilder().setUpdate(u).build());
-                if (u.getMissingsList()
-                     .stream()
-                     .anyMatch(m -> m.getUnitsCount() + m.getPrevotesCount() + m.getCommitsCount() > 0)) {
+                if (hasContent(u)) {
                     lacking(); // there, and so perhaps at others
                 }
             }
@@ -489,6 +615,9 @@ public class ChRbcGossip {
             log.warn("gossiping[{}] failed: {} with: {} with {} on: {}", id, e.getMessage(), member.getId(),
                      link.getMember().getId(), member.getId(), e);
         }
+    }
+
+    private record Asked(int times, long last) {
     }
 
     @FunctionalInterface

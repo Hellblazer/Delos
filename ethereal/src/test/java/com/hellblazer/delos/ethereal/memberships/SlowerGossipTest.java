@@ -34,9 +34,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -69,6 +72,10 @@ public class SlowerGossipTest {
     };
     private final List<Member>                asked     = new CopyOnWriteArrayList<>();
     private       ChRbcGossip                 gossip;
+    private       Gossiper                    link;
+    private final List<Member>                members   = new ArrayList<>(); // this one first
+
+    private CommonCommunications<Gossiper, GossiperService> comm;
     private       int                         others    = 1;
     private       Duration                    slowest   = Duration.ofMillis(16);
 
@@ -148,6 +155,135 @@ public class SlowerGossipTest {
         verify(processor).whenNews(any());
     }
 
+    /** One that is behind does not wait for its next turn while it gets on, also if an exchange came too soon */
+    @Test
+    public void goesOnWithOneThatIsAhead() {
+        create(HAVES, false);
+        when(processor.isAhead(any())).thenReturn(true, true, true, true, false);
+        when(processor.progress()).thenReturn(3L, 6L, 6L, 6L, 9L);
+        gossip.start(Duration.ofSeconds(10));
+        // one of the rounds is the wait before the first, so that turns alone are always fewer
+        assertTrue(Utils.waitForCondition(5_000, 1, () -> exchanges(link) >= rounds.size() + 2),
+                   "exchanges: " + exchanges(link) + " turns: " + rounds.size());
+        verify(processor, atLeast(4)).update(any(), any());
+    }
+
+    @Test
+    public void doesNotGoOnWithOneThatIsNotAhead() {
+        create(HAVES, false);
+        when(link.gossip(any())).thenReturn(VOTES);
+        gossip.start(Duration.ofMillis(2));
+        eventually(6);
+        assertTrue(exchanges(link) <= rounds.size(), "exchanges: " + exchanges(link) + " turns: " + rounds.size());
+    }
+
+    /** One that only says it is ahead is asked a few times out of turn, and not again after each turn */
+    @Test
+    public void givesUpWithoutProgress() {
+        others = 3;
+        create(HAVES, false);
+        when(link.gossip(any())).thenReturn(VOTES);
+        when(processor.isAhead(any())).thenReturn(true);
+        gossip.start(Duration.ofMillis(16));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() >= rounds.size() + 8), "none out of turn");
+        eventually(200);
+        assertTrue(outOfTurn() <= 3 * 4, "asked out of turn: " + outOfTurn());
+    }
+
+    /** Whoever brought the units, so that one that merely says it is ahead costs no more than that for them */
+    @Test
+    public void asksAgainAfterThreeMoreUnits() {
+        others = 3;
+        create(HAVES, false);
+        var progress = new AtomicLong();
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> progress.get());
+        gossip.start(Duration.ofMillis(16));
+        eventually(60);
+        var before = outOfTurn();
+        progress.set(2);
+        eventually(rounds.size() + 60);
+        assertTrue(outOfTurn() <= before + 1, "asked after two units: " + before + " then: " + outOfTurn());
+        progress.set(3);
+        eventually(rounds.size() + 60);
+        assertTrue(outOfTurn() >= before + 8, "not asked after three units: " + before + " then: " + outOfTurn());
+        assertTrue(outOfTurn() <= before + 3 * 4 + 1, "asked too often: " + before + " then: " + outOfTurn());
+    }
+
+    /** Each turn begins once the one after it is scheduled, and the first of the rounds is the wait before all */
+    private int outOfTurn() {
+        var so = asked.size();
+        return so - (rounds.size() - 1);
+    }
+
+    /** One that is slow and brings nothing does not take the time of the others, also while this member gets on */
+    @Test
+    public void aSlowOneDoesNotHoldItUp() {
+        others = 3;
+        create(HAVES, false);
+        var slow = mock(Gossiper.class);
+        when(slow.getMember()).thenReturn(members.get(1));
+        when(slow.gossip(any())).thenAnswer(_ -> {
+            Thread.sleep(50);
+            return HAVES;
+        });
+        when(comm.connect(members.get(1))).thenReturn(slow);
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> System.nanoTime() / 10_000_000);
+        slowest = Duration.ofSeconds(1);
+        gossip.start(Duration.ofSeconds(1));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> exchanges(slow) >= 20));
+        assertTrue(exchanges(link) >= 2 * exchanges(slow), "others: " + exchanges(link) + " slow: " + exchanges(slow));
+    }
+
+    /** It can take the votes of more than one to get on, when each has only its own left */
+    @Test
+    public void takesTurnsWithThoseThatAreAhead() {
+        others = 2;
+        create(HAVES, false);
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> {
+            var turns = List.copyOf(asked);
+            return IntStream.range(1, turns.size()).filter(i -> turns.get(i) != turns.get(i - 1)).count();
+        });
+        gossip.start(Duration.ofMillis(2_000));
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> asked.size() > 300), "turns: " + asked.size());
+    }
+
+    /** One that does not answer holds up its own exchange, and not those with the others */
+    @Test
+    public void goesOnWhileOneDoesNotAnswer() {
+        others = 3;
+        create(HAVES, false);
+        var silent = mock(Gossiper.class);
+        when(silent.getMember()).thenReturn(members.get(1));
+        var ends = new CountDownLatch(1);
+        when(silent.gossip(any())).thenReturn(HAVES).thenAnswer(_ -> {
+            ends.await();
+            return HAVES;
+        });
+        when(comm.connect(members.get(1))).thenReturn(silent);
+        var progress = new AtomicLong();
+        when(processor.isAhead(any())).thenReturn(true);
+        when(processor.progress()).thenAnswer(_ -> progress.get());
+        when(link.gossip(any())).thenAnswer(_ -> {
+            if (exchanges(silent) > 1) {
+                progress.incrementAndGet();
+            }
+            return HAVES;
+        });
+        gossip.start(Duration.ofMillis(100));
+        try {
+            assertTrue(Utils.waitForCondition(20_000, 1, () -> progress.get() > 500), "progress: " + progress);
+        } finally {
+            ends.countDown();
+        }
+    }
+
+    private static long exchanges(Gossiper link) {
+        return mockingDetails(link).getInvocations().stream().filter(i -> i.getMethod().getName().equals("gossip")).count();
+    }
+
     private void start(Update toSend, boolean down) {
         create(toSend, down);
         gossip.start(Duration.ofMillis(2));
@@ -159,17 +295,17 @@ public class SlowerGossipTest {
         when(processor.update(any(), any())).thenReturn(toSend);
         var self = mock(SigningMember.class);
         when(self.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("self"));
-        var members = new ArrayList<Member>();
+        members.clear();
         members.add(self);
         for (int i = 0; i < others; i++) {
             var other = mock(Member.class);
             when(other.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("other " + i));
             members.add(other);
         }
-        var link = mock(Gossiper.class);
+        link = mock(Gossiper.class);
         when(link.getMember()).thenReturn(members.getLast());
         when(link.gossip(any())).thenReturn(HAVES);
-        CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);
+        comm = mock(CommonCommunications.class);
         when(comm.connect(any())).thenAnswer(connect -> {
             asked.add(connect.getArgument(0, Member.class));
             return down ? null : link;

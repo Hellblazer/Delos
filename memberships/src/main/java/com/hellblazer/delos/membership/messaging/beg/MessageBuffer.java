@@ -75,6 +75,8 @@ public class MessageBuffer {
     private final Semaphore          tickGate          = new Semaphore(1);
     // Per-source message count for rate limiting (Delos-d1an Byzantine defense)
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
+    /** How many messages each member has brought in this round that were not genuine, and those not verified yet */
+    private final Map<Digest, AtomicInteger> unverified         = new ConcurrentHashMap<>();
 
     /**
      * Immutable message state with thread-safe age tracking.
@@ -135,6 +137,7 @@ public class MessageBuffer {
         state.clear();
         evicted.clear();
         sourceMessageCount.clear();
+        unverified.clear();
     }
 
     /**
@@ -211,20 +214,16 @@ public class MessageBuffer {
                             }
                             return true;
                         })
-                        // Per-source rate limiting (Delos-d1an Byzantine defense)
+                        // Per-source rate limiting (Delos-d1an Byzantine defense). A message counts once it is verified
                         .filter(am -> {
                             List<Digest> sources = read(adapter.source(), am.getContent());
                             if (sources == null) {
                                 return false;
                             }
                             for (Digest source : sources) {
-                                var counter = sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger(0));
-                                if (counter.incrementAndGet() > MAX_MESSAGES_PER_SOURCE) {
-                                    log.debug("Byzantine defense: rate limiting source {} (>{} msgs/round) on: {}",
-                                              source, MAX_MESSAGES_PER_SOURCE, memberId);
-                                    if (metrics != null) {
-                                        metrics.incrementRateLimitRejection();
-                                    }
+                                var counter = sourceMessageCount.get(source);
+                                if (counter != null && counter.get() >= MAX_MESSAGES_PER_SOURCE) {
+                                    limited(source);
                                     return false;
                                 }
                             }
@@ -301,21 +300,65 @@ public class MessageBuffer {
      * On failure, removes the entry from state that was added during dedup.
      */
     private boolean verifyAndTrack(State s) {
+        // Counted before the check, as one can bring many at the same time, and taken back if the message is genuine
+        final var brought = unverified.computeIfAbsent(s.from, _ -> new AtomicInteger());
+        if (brought.incrementAndGet() > maxMessages) {
+            brought.decrementAndGet();
+            drop(s);
+            log.debug("Byzantine defense: not verified, as too many from: {} were not genuine this round on: {}", s.from,
+                      memberId);
+            return false;
+        }
         long verifyStart = metrics != null ? System.nanoTime() : 0;
         boolean verified = Boolean.TRUE.equals(read(adapter.verifier()::test, s.msg.getContent()));
         if (metrics != null) {
             metrics.recordVerificationDuration(System.nanoTime() - verifyStart);
         }
         if (!verified) {
-            state.remove(s.hash, s);
-            evicted.remove(s.hash); // dropped before it was verified: the genuine one may have the same hash
+            drop(s);
             if (metrics != null) {
                 metrics.incrementVerificationFailure();
             }
             log.debug("Signature verification failed for: {} on: {}", s.hash, memberId);
             return false;
         }
+        brought.decrementAndGet();
+        return isWithinLimit(s);
+    }
+
+    /**
+     * Count a verified message for those that made it. Anyone can name another as the source of one that is not, and would
+     * use up its limit. One that is over the limit is not kept: the others bring it again
+     */
+    private boolean isWithinLimit(State s) {
+        var sources = read(adapter.source(), s.msg.getContent());
+        if (sources == null) {
+            drop(s);
+            return false;
+        }
+        for (Digest source : sources) {
+            if (sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger()).incrementAndGet()
+            > MAX_MESSAGES_PER_SOURCE) {
+                limited(source);
+                drop(s);
+                return false;
+            }
+        }
         return true;
+    }
+
+    /** As if it had never come. A full buffer may have dropped it before it was verified, and would not take it again */
+    private void drop(State s) {
+        state.remove(s.hash, s);
+        evicted.remove(s.hash);
+    }
+
+    private void limited(Digest source) {
+        log.debug("Byzantine defense: rate limiting source {} (>{} msgs/round) on: {}", source, MAX_MESSAGES_PER_SOURCE,
+                  memberId);
+        if (metrics != null) {
+            metrics.incrementRateLimitRejection();
+        }
     }
 
     /** @return what the handlers get, or null if the message cannot be read. It is not kept then */
@@ -454,6 +497,7 @@ public class MessageBuffer {
         round.incrementAndGet();
         // Reset per-source rate limits each round (Delos-d1an)
         sourceMessageCount.clear();
+        unverified.clear();
         if (!tickGate.tryAcquire()) {
             log.trace("Unable to acquire tick gate for: {} tick already in progress on: {}", contextId,
                       memberId);
@@ -529,7 +573,9 @@ public class MessageBuffer {
             }
             var s = most.state;
             evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
-            state.remove(s.hash, s);
+            if (!state.remove(s.hash, s)) {
+                evicted.remove(s.hash); // refused meanwhile, and it can come again
+            }
         }
         var excess = evicted.size() - bufferSize;
         if (excess > 0) {

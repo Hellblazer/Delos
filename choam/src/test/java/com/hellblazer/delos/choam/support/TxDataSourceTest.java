@@ -111,6 +111,18 @@ public class TxDataSourceTest {
         assertTrue(ds.hasData());
     }
 
+    /** A member that is behind makes up for many units in a row. What there is to say goes with them */
+    @Test
+    public void doesNotWaitForOneThatIsBehind() {
+        var ds = new TxDataSource(mock(Member.class), 100, null, 1024, Duration.ofSeconds(30), 100);
+        assertTimeout(Duration.ofSeconds(10), () -> {
+            assertTrue(ds.getDataAtOnce().isEmpty());
+            assertTrue(ds.offer(Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build()));
+            assertFalse(ds.getDataAtOnce().isEmpty());
+            assertTrue(ds.getDataAtOnce().isEmpty());
+        });
+    }
+
     @Test
     public void func() throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");

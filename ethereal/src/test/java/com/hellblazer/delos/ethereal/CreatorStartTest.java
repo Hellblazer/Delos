@@ -39,7 +39,8 @@ public class CreatorStartTest {
         creator = new Creator(config, null, new ArrayDeque<>(), sent::add,
                               e -> new EpochProofBuilder.epochProofImpl(config, e, new EpochProofBuilder.sharesDB(config,
                                                                                                                   new ConcurrentHashMap<>())),
-                              members.toArray(Verifier[]::new), _ -> true, () -> 0, _ -> false, System::nanoTime);
+                              members.toArray(Verifier[]::new), _ -> true, () -> 0, _ -> false, (_, _) -> false,
+                              System::nanoTime);
     }
 
     private Unit first(int creator) {

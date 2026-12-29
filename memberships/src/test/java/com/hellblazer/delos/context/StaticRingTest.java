@@ -191,4 +191,23 @@ public class StaticRingTest {
             assertEquals(members.size() - 1, traversed, "every member but the start");
         }
     }
+
+    /** Also where the way from the one to the other goes over the top of the ring */
+    @Test
+    public void isBetween() {
+        for (int r = 0; r < context.getRingCount(); r++) {
+            var ring = List.copyOf(prototype.rings().toList().get(r).members());
+            var size = ring.size();
+            for (int p = 0; p < size; p++) {
+                for (int i = 0; i < size; i++) {
+                    for (int s = 0; s < size; s++) {
+                        var expected = i == p || i == s || p == s
+                        || Math.floorMod(i - p, size) < Math.floorMod(s - p, size);
+                        assertEquals(expected, context.isBetween(r, ring.get(p), ring.get(i), ring.get(s)),
+                                     "ring: %s predecessor: %s item: %s successor: %s".formatted(r, p, i, s));
+                    }
+                }
+            }
+        }
+    }
 }

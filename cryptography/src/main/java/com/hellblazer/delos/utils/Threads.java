@@ -8,10 +8,13 @@
 package com.hellblazer.delos.utils;
 
 import java.time.Duration;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -36,7 +39,22 @@ public final class Threads implements ThreadFactory, Executor {
         return scheduler instanceof Scheduler s ? s.threads.start(action) : Thread.ofVirtual().start(action);
     }
 
-    /** @return the factory of threads with this name, which count as those of {@link #start} do */
+    /**
+     * A pool of this many threads with this name, which count as those of {@link #start} do. The pool has to be shut down
+     * before one can wait for them.
+     */
+    public static ThreadPoolExecutor pool(ScheduledExecutorService scheduler, String name, int size,
+                                          BlockingQueue<Runnable> queue, RejectedExecutionHandler rejected) {
+        return scheduler instanceof Scheduler s ? new Pool(size, queue, new Made(s.threads, name), rejected)
+                                                : new ThreadPoolExecutor(size, size, 0, TimeUnit.NANOSECONDS, queue,
+                                                                         Thread.ofVirtual().name(name).factory(),
+                                                                         rejected);
+    }
+
+    /**
+     * @return the factory of threads with this name, which count as those of {@link #start} do. One that is made and never
+     * started counts for ever, so this is not for a pool: see {@link #pool}
+     */
     public static ThreadFactory factory(ScheduledExecutorService scheduler, String name) {
         return scheduler instanceof Scheduler s ? s.threads.named(name) : Thread.ofVirtual().name(name).factory();
     }
@@ -67,7 +85,7 @@ public final class Threads implements ThreadFactory, Executor {
         start(action);
     }
 
-    /** @return the factory of threads with this name, which count too */
+    /** @return the factory of threads with this name, which count too, also before they are started */
     public ThreadFactory named(String name) {
         return action -> newThread(Thread.ofVirtual().name(name), action);
     }
@@ -106,21 +124,89 @@ public final class Threads implements ThreadFactory, Executor {
             try {
                 action.run();
             } finally {
-                synchronized (lock) {
-                    if (--alive <= 1) {
-                        lock.notifyAll();
-                    }
-                }
+                ended(1);
             }
         });
+    }
+
+    private void ended(int count) {
+        synchronized (lock) {
+            alive -= count;
+            if (alive <= 1) {
+                lock.notifyAll();
+            }
+        }
     }
 
     private static final class Scheduler extends ScheduledThreadPoolExecutor {
         private final Threads threads;
 
         private Scheduler(Threads threads) {
-            super(1, threads);
+            super(1, new Made(threads, null));
             this.threads = threads;
+        }
+
+        @Override
+        protected void terminated() {
+            ((Made) getThreadFactory()).terminated();
+            super.terminated();
+        }
+    }
+
+    private static final class Pool extends ThreadPoolExecutor {
+        private Pool(int size, BlockingQueue<Runnable> queue, Made made, RejectedExecutionHandler rejected) {
+            super(size, size, 0, TimeUnit.NANOSECONDS, queue, made, rejected);
+        }
+
+        @Override
+        protected void terminated() {
+            ((Made) getThreadFactory()).terminated();
+            super.terminated();
+        }
+    }
+
+    /**
+     * The threads that a pool has made. It makes one before it looks whether it was shut down meanwhile, and does not start
+     * it then. That one would count for ever, so none counts once the pool has terminated: nothing that it was given runs
+     * any more, and it makes no other.
+     */
+    private static final class Made implements ThreadFactory {
+        private final Threads threads;
+        private final String  name; // or null
+        private       int     count; // guarded by the lock of the threads
+
+        private Made(Threads threads, String name) {
+            this.threads = threads;
+            this.name = name;
+        }
+
+        @Override
+        public Thread newThread(Runnable action) {
+            synchronized (threads.lock) {
+                threads.alive++;
+                count++;
+            }
+            var builder = Thread.ofVirtual();
+            return (name == null ? builder : builder.name(name)).unstarted(() -> {
+                CURRENT.set(threads);
+                try {
+                    action.run();
+                } finally {
+                    synchronized (threads.lock) {
+                        if (count > 0) { // or the pool has terminated
+                            count--;
+                            threads.ended(1);
+                        }
+                    }
+                }
+            });
+        }
+
+        private void terminated() {
+            synchronized (threads.lock) {
+                threads.ended(count);
+                count = 0;
+            }
         }
     }
 }
