@@ -26,6 +26,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import deterministic.org.h2.jdbc.JdbcConnection;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.h2.mvstore.MVStore;
@@ -43,6 +44,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +65,7 @@ public class DomainStopTest {
     private ExecutorService executor;
     private Router          router;
     private ProcessDomain   domain;
+    private Duration        patience = Domain.STOP_PATIENCE;
 
     @TempDir
     private Path directory;
@@ -92,7 +95,11 @@ public class DomainStopTest {
                                        .setCommunications(router);
         domain = new ProcessDomain(DigestAlgorithm.DEFAULT.getOrigin(), member, pdParams, choam, runtime,
                                    EndpointProvider.allocatePort(),
-                                   com.hellblazer.delos.fireflies.Parameters.newBuilder(), null);
+                                   com.hellblazer.delos.fireflies.Parameters.newBuilder(), null) {
+            Duration stopPatience() {
+                return patience;
+            }
+        };
         router.start();
     }
 
@@ -102,6 +109,86 @@ public class DomainStopTest {
             router.close(Duration.ofSeconds(0));
         }
         executor.shutdown();
+    }
+
+    @Test
+    public void choamTimeoutKeepsSqlOpenForRetry() throws Exception {
+        var connection = stateConnection();
+        var release = new CompletableFuture<Void>();
+        var worker = Threads.start(domain.choam.getScheduler(), release::join);
+        try {
+            patience = Duration.ZERO;
+            assertThrows(IllegalStateException.class, domain::stop);
+            assertFalse(connection.isClosed());
+            assertThrows(MVStoreException.class, () -> MVStore.open(blocks.getPath()));
+            assertThrows(IllegalStateException.class, domain::start);
+        } finally {
+            release.complete(null);
+            worker.join();
+            patience = Domain.STOP_PATIENCE;
+            domain.stop();
+        }
+        assertTrue(connection.isClosed());
+        MVStore.open(blocks.getPath()).close();
+    }
+
+    @Test
+    public void interruptedChoamWaitKeepsSqlOpenForRetry() throws Exception {
+        var connection = stateConnection();
+        var release = new CompletableFuture<Void>();
+        var worker = Threads.start(domain.choam.getScheduler(), release::join);
+        try {
+            Thread.currentThread().interrupt();
+            var failure = assertThrows(IllegalStateException.class, domain::stop);
+            assertTrue(Thread.interrupted());
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertFalse(connection.isClosed());
+        } finally {
+            Thread.interrupted();
+            release.complete(null);
+            worker.join();
+            domain.stop();
+        }
+        assertTrue(connection.isClosed());
+    }
+
+    @Test
+    public void viewTimeoutKeepsBothPoolsOpenForRetry() throws Exception {
+        domain.startServices();
+        var pool = (JdbcConnectionPool) get(ProcessDomain.class, "connectionPool");
+        var keys = (JdbcConnectionPool) get(ProcessDomain.class, "keysPool");
+        var release = new CompletableFuture<Void>();
+        var worker = viewThreads().start(release::join);
+        try {
+            patience = Duration.ZERO;
+            assertThrows(IllegalStateException.class, domain::stop);
+            assertTrue(stateConnection().isClosed(), "CHOAM should have finished");
+            pool.getConnection().close();
+            keys.getConnection().close();
+
+            // Only the view is left to wait for. Interrupt a retry before releasing its worker.
+            patience = Domain.STOP_PATIENCE;
+            Thread.currentThread().interrupt();
+            var failure = assertThrows(IllegalStateException.class, domain::stop);
+            assertTrue(Thread.interrupted());
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            pool.getConnection().close();
+            keys.getConnection().close();
+        } finally {
+            Thread.interrupted();
+            release.complete(null);
+            worker.join();
+            patience = Domain.STOP_PATIENCE;
+            domain.stop();
+        }
+        assertThrows(IllegalStateException.class, () -> pool.getConnection().close());
+        assertThrows(IllegalStateException.class, () -> keys.getConnection().close());
+    }
+
+    private Threads viewThreads() throws Exception {
+        Field field = com.hellblazer.delos.fireflies.View.class.getDeclaredField("threads");
+        field.setAccessible(true);
+        return (Threads) field.get(domain.getFoundation());
     }
 
     @Test
@@ -145,11 +232,9 @@ public class DomainStopTest {
     @Test
     public void whatTheViewStillDoesHasItsDatabase() throws Exception {
         var pool = (JdbcConnectionPool) get(ProcessDomain.class, "keysPool");
-        Field field = com.hellblazer.delos.fireflies.View.class.getDeclaredField("threads");
-        field.setAccessible(true);
         var stopping = new java.util.concurrent.CountDownLatch(1);
         var read = new java.util.concurrent.CompletableFuture<Boolean>();
-        ((com.hellblazer.delos.utils.Threads) field.get(domain.getFoundation())).start(() -> {
+        viewThreads().start(() -> {
             try {
                 stopping.await();
                 Thread.sleep(1_000);

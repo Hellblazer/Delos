@@ -154,13 +154,18 @@ public class DelegatedDomain extends Domain {
     public void stop() {
         started.set(false);
         synchronized (stopped) {
-            if (stopped.getCount() == 0) {
-                return;
-            }
+            // The latch ends gossip even if the wait for CHOAM must be retried.
             stopped.countDown();
+            if (!store.isClosed()) {
+                super.stop();
+            }
         }
+    }
+
+    @Override
+    void closeResources() {
         try {
-            super.stop();
+            super.closeResources();
         } finally {
             comms.deregister(params.context().getId());
             // Shutdown scheduler to prevent thread pool leak

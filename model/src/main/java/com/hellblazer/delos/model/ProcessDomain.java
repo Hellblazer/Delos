@@ -36,7 +36,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -150,21 +149,24 @@ public class ProcessDomain extends Domain {
     /**
      * Stop the domain and its View, and dispose its connection pool. Stopping is final, also for a domain that was never
      * started, unlike {@link View#stop()}: the constructor has already acquired the pool, and this releases it.
+     *
+     * @throws IllegalStateException if CHOAM or the View has not finished. Call stop again to release the pools.
      */
     @Override
     public void stop() {
         synchronized (this) {
             stopped = true;
         }
-        try {
-            super.stop();
-        } finally {
-            foundation.deregister(listener);
-            try {
-                stopServices();
-            } catch (RejectedExecutionException e) {
+        foundation.deregister(listener);
+        super.stop();
+    }
 
-            }
+    @Override
+    void closeResources() {
+        try {
+            super.closeResources();
+        } finally {
+            stopServices();
         }
     }
 
@@ -233,17 +235,18 @@ public class ProcessDomain extends Domain {
                 publisher.interrupt();
             }
         }
-        dht.stop();
         foundation.stop();
         try { // what it still does reads the logs of the members
-            if (!foundation.awaitTermination(STOP_PATIENCE)) {
-                log.warn("The view is still at work after: {} on: {}", STOP_PATIENCE, member.getId());
+            if (!foundation.awaitTermination(stopPatience())) {
+                throw new IllegalStateException("Timed out waiting for the view to stop on: " + member.getId());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for the view to stop on: " + member.getId(), e);
         }
 
-        // Dispose connection pool to prevent JDBC connection leak
+        // A started DHT disposes the shared connection pool itself.
+        dht.stop();
         if (connectionPool != null) {
             connectionPool.dispose();
         }
