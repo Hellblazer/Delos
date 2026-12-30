@@ -120,6 +120,14 @@ public class CheckpointRestoreTest {
         assertEquals(8, rows(full).size());
     }
 
+    /** The script of a checkpoint has them as text */
+    @Test
+    public void timesAreRestored() throws Exception {
+        checkpointsAreEqual(List.of("create table a(id int primary key, t time(9), z time with time zone, d time default time '04:05:06')",
+                                    "insert into a(id, t, z) values (1, localtime, current_time), (2, '01:02:03.000000004', '01:02:03+05:30')"),
+                            List.of("insert into a(id, t) select id + 2, dateadd(hour, 1, t) from a"));
+    }
+
     /** The members compare the hashes of their checkpoints, and what the JDK compresses to depends on the platform */
     @Test
     public void aCheckpointIsCompressedTheSameEverywhere() throws Exception {
