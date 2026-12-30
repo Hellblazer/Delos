@@ -103,6 +103,23 @@ public class PackagedDatabaseTest {
         assertEquals(Set.of(), missing);
     }
 
+    /** The last digit of what these methods return may depend on the processor. That of StrictMath does not */
+    @Test
+    public void noResultDependsOnTheProcessor() throws Exception {
+        var inexact = Set.of("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp",
+                             "expm1", "log", "log10", "log1p", "pow", "cbrt", "hypot");
+        var users = new TreeSet<String>();
+        for (var user : classes().values()) {
+            for (var constant : user.constantPool()) {
+                if (constant instanceof MemberRefEntry used && used.owner().asInternalName().equals("java/lang/Math")
+                    && inexact.contains(used.name().stringValue())) {
+                    users.add(user.thisClass().asInternalName() + " uses " + used.name());
+                }
+            }
+        }
+        assertEquals(Set.of(), users);
+    }
+
     private static Map<String, ClassModel> classes() throws Exception {
         var classes = new HashMap<String, ClassModel>();
         try (var jar = new JarFile(new File(Driver.class.getProtectionDomain().getCodeSource().getLocation().toURI()))) {
