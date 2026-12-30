@@ -21,15 +21,18 @@ have the same algorithm.
 Classes of H2 are replaced by changed copies, so another version means making these changes again and looking for new
 sources of difference. Fixes of H2, for security too, do not arrive by themselves.
 
+The [README](README.md#moving-to-another-version-of-h2) says how to do it, with `upstream.sh`.
+
 ## RISK-003: What has not been looked at
 
 What is known to differ was changed: time, random numbers, generated identifiers, the search for a query plan by the clock, the
-size at which a result goes to disk. Most of the code of H2 has not been read for this. Its less usual features have been looked at
-least.
+size at which a result goes to disk, and hashes that are of the Java process. Most of the code of H2 has not been read for this.
+Its less usual features have been looked at least.
 
 The tests compare several copies of the state machine for the basics, migrations, random numbers and query plans:
 `MultiReplicaSqlConsensusTest`, `LiquibaseMigrationDeterminismTest`, `RandomDeterminismIntegrationTest` and `QueryPlanTest` in
-`sql-state`. The copies run in one process, on one runtime.
+`sql-state`. The copies run in one process, on one runtime, so they do not show what differs between processes. For the hashes,
+`SameOnAllMembersTest` compares with fixed numbers.
 
 ## RISK-004: Java code in the database
 

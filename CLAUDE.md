@@ -398,7 +398,7 @@ Use 3f+1 members to tolerate f faulty ones.
 ## CI Configuration
 
 **`maven.yml`** runs on every push, except those that change only decision records, research papers or formal models. After `compile`, four
-jobs run at the same time: `test-units`, `test-choam` (choam, sql-state), `test-consensus` (fireflies, ethereal) and
+jobs run at the same time: `test-units` (with h2-deterministic, liquibase-modified), `test-choam` (choam, sql-state), `test-consensus` (fireflies, ethereal) and
 `test-identity` (the identity modules, delphinius, witness-service, model, examples). `build-status` fails if one of them does. All of
 them have to pass before a merge.
 
