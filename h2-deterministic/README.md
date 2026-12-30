@@ -4,14 +4,16 @@ Deterministic H2 SQL database implementation for replicated state machines.
 
 ## Overview
 
-`h2-deterministic` provides a modified H2 database that executes SQL deterministically across all replicas. This is essential for Byzantine fault-tolerant state machines where all nodes must produce identical results from the same sequence of operations.
+`h2-deterministic` is H2 2.2.224 with changes, so that all members of a group that execute the same SQL store the same. The
+types are renamed to `deterministic.org.h2`, next to which an application can have H2 itself.
 
-## Key Features
+* **Random numbers** come from a generator that is seeded with the hash of the block. A reader has its own
+* **Time** is the height of the block in seconds and the count of transactions in it in microseconds. It never goes back
+* **Time zone and language** are UTC and the same for all, whatever the machine has
+* **Plans** are searched for with a count of steps, not by the clock
+* **Senders** may not use what reaches one member only
 
-* **Deterministic execution**: Guaranteed identical results on all replicas for the same SQL sequence
-* **Package shading**: Self-contained dependencies to avoid conflicts with application H2 versions
-* **Byzantine-safe**: No randomization, consistent ordering, reproducible behavior
-* **Full H2 compatibility**: Standard SQL, views, DDL/DML, stored procedures
+What is not sure is in [RISKS.md](RISKS.md).
 
 ## Important Notes
 
@@ -25,8 +27,6 @@ This module is a required dependency for the `sql-state` module and other replic
 
 ## Technical Details
 
-See [RISKS.md](RISKS.md) for determinism guarantees, known limitations, and Byzantine safety considerations.
-
 `com.hellblazer.delos.h2.SenderSql` holds what the SQL of a transaction may not do. The commands `SHUTDOWN`,
 `DROP ALL OBJECTS`, `ALTER USER`, `DROP USER`, `SET`, `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`,
 `CREATE LINKED TABLE`, `CREATE TABLE`, `BACKUP`, `SCRIPT` and `RUNSCRIPT`, the functions `ABORT_SESSION`,
@@ -34,6 +34,8 @@ See [RISKS.md](RISKS.md) for determinism guarantees, known limitations, and Byza
 schema, and `JdbcUtils` for reading Java objects, are copies of H2 2.2.224 that ask it.
 `JdbcConnection` is a copy because the driver itself asks for the name of the database, whether it is read only, and the
 query timeout. It takes them from the session, without SQL that a transaction may not use.
+`ValueStringBase`, `ValueBytesBase`, `ValueNumeric` and `ValueDecfloat` have a hash that is not of the Java process: `ANALYZE`
+counts the distinct values of a column by it, and its result is in the checkpoint.
 `Optimizer` and `QueryExpressionIndex` are copies because H2 looks for a plan for a limited time. Here it tries a limited
 count of plans, and a statement keeps the cost it has found for a view, so all members read the rows in the same order.
 `Database` keeps up to 40,000 rows of a result in memory, whatever memory the member has. Rows that are equal in the order
@@ -58,6 +60,30 @@ of other schemas that need something of the schema before it removes anything. A
 default or the check of a domain names, can't be dropped. The synonyms of a schema go with it. The columns of a table with
 synonyms can be changed, by the name of the table and not by a synonym, and no table or view takes the name of a synonym.
 A view knows each table that its text names, also in the queries inside of it, and is compiled again when one of them changes.
+
+## Moving to Another Version of H2
+
+The changes are kept as copies of whole classes in `src/main/java/org/h2`, with the package and name that they have in H2. What
+Delos changed in them is not marked everywhere, so `upstream.sh` compares them with the sources of H2:
+
+```bash
+./upstream.sh diff DropTable     # what Delos changed in a class, or in all without a name
+./upstream.sh stat               # how much, for each class
+./upstream.sh merge 2.4.240      # puts the changes on the classes of that version
+./upstream.sh review 2.4.240     # new lines of that version that can differ between members
+```
+
+1. Read `review`, and the changelog of H2. It finds words like `nanoTime` and `HashSet` only, so it is a start
+2. Run `merge`, set `h2.version` in the pom of the repository, and resolve the conflicts
+3. A class that H2 changed and that has no copy is not merged. If the new code needs a change, copy it
+4. Run the tests of this module, `liquibase-modified`, `schemas`, `sql-state` and `delphinius`, and see that jOOQ knows the version
+5. Name the version here and in `RISKS.md`. All members have to change at once
+
+To keep this easy:
+
+* Take a class from the version of H2 in the pom, not from another one, and change as few lines as possible
+* Put longer code into a class of its own, in `com.hellblazer.delos.h2`, or in `org.h2` if it needs what is private to a package
+* Say why in a comment that starts with `Delos:`, and don't format or tidy the rest
 
 ## Related Modules
 

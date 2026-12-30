@@ -10,6 +10,7 @@ package org.h2.util;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
@@ -28,82 +29,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * Race Condition Example:
  * Thread A: incrementHeight() - increments height to 10, but hasn't reset txn yet
  * Thread B: instant() - reads height=10 (new), txn=old_value (not yet reset)
- * Result: Thread B gets (10, old_txn) instead of (10, TXN_INCREMENT)
+ * Result: Thread B gets (10, old_txn) instead of (10, 0)
  * <p>
  * This test creates a high-contention scenario to expose the race condition.
  */
 public class BlockClockAtomicityTest {
-
-    private static final long TXN_INCREMENT = (1L << 31) - 1;
-
-    /**
-     * Demonstrate the race condition in current implementation.
-     * This test SHOULD FAIL with current code, proving the bug exists.
-     * After fix (packed AtomicLong), this test SHOULD PASS.
-     */
-    @Test
-    public void testIncrementHeightAtomicity() throws InterruptedException {
-        BlockClock clock = new BlockClock();
-        int numThreads = 8;
-        int iterations = 10000;
-
-        AtomicBoolean raceDetected = new AtomicBoolean(false);
-        AtomicInteger raceCount = new AtomicInteger(0);
-
-        ExecutorService executor = Executors.newFixedThreadPool(numThreads);
-        CountDownLatch startLatch = new CountDownLatch(1);
-        CountDownLatch doneLatch = new CountDownLatch(numThreads);
-
-        // Threads alternate between incrementHeight and reading instant
-        for (int i = 0; i < numThreads; i++) {
-            final int threadId = i;
-            executor.submit(() -> {
-                try {
-                    startLatch.await(); // Synchronize start for maximum contention
-
-                    for (int iter = 0; iter < iterations; iter++) {
-                        if (threadId % 2 == 0) {
-                            // Incrementer threads
-                            clock.incrementHeight();
-                        } else {
-                            // Reader threads - check for inconsistent state
-                            Instant instant = clock.instant();
-                            long height = clock.getHeight();
-                            long txn = clock.getTxn();
-
-                            // After incrementHeight(), txn MUST be TXN_INCREMENT
-                            // If we observe height > 0 but txn != TXN_INCREMENT, race occurred
-                            if (height > 0 && txn != TXN_INCREMENT) {
-                                raceDetected.set(true);
-                                raceCount.incrementAndGet();
-                            }
-
-                            // Verify instant() returns same values as getHeight()/getTxn()
-                            assertEquals(height, instant.getEpochSecond(),
-                                        "instant() height must match getHeight()");
-                            assertEquals(txn, instant.getNano(),
-                                        "instant() txn must match getTxn()");
-                        }
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                } finally {
-                    doneLatch.countDown();
-                }
-            });
-        }
-
-        startLatch.countDown(); // Start all threads simultaneously
-        assertTrue(doneLatch.await(30, TimeUnit.SECONDS), "Test threads did not complete");
-        executor.shutdown();
-        assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Executor did not terminate");
-
-        // With current implementation, race condition SHOULD be detected
-        // After fix (packed AtomicLong), race condition SHOULD NOT occur
-        assertFalse(raceDetected.get(),
-                   String.format("Race condition detected %d times: instant() returned inconsistent (height, txn) during incrementHeight()",
-                                 raceCount.get()));
-    }
 
     /**
      * Verify that incrementTxn() advances txn without affecting height.
@@ -113,13 +43,13 @@ public class BlockClockAtomicityTest {
         BlockClock clock = new BlockClock();
 
         // Set initial state
-        clock.incrementHeight(); // height=1, txn=TXN_INCREMENT
+        clock.incrementHeight(); // height=1, txn=0
 
         long initialHeight = clock.getHeight();
         long initialTxn = clock.getTxn();
 
         assertEquals(1, initialHeight, "Height should be 1 after first increment");
-        assertEquals(TXN_INCREMENT, initialTxn, "Txn should be TXN_INCREMENT after incrementHeight");
+        assertEquals(0, initialTxn, "Txn should be 0 after incrementHeight");
 
         // Increment txn 5 times
         for (int i = 0; i < 5; i++) {
@@ -130,45 +60,42 @@ public class BlockClockAtomicityTest {
         long finalTxn = clock.getTxn();
 
         assertEquals(initialHeight, finalHeight, "Height should not change during incrementTxn()");
-        // With 32-bit txn field, values wrap at 2^32
-        long expected = (initialTxn + 5L * TXN_INCREMENT) & 0xFFFFFFFFL;
+        long expected = initialTxn + 5L;
         assertEquals(expected, finalTxn,
-                    String.format("Txn should advance by (TXN_INCREMENT * 5) & 0xFFFFFFFF = %d", expected));
+                    String.format("Txn should advance by 5 to %d", expected));
     }
 
     /**
-     * Verify that incrementHeight() resets txn to TXN_INCREMENT.
+     * Verify that incrementHeight() resets txn to 0.
      */
     @Test
     public void testIncrementHeightResetsTxn() {
         BlockClock clock = new BlockClock();
 
         // Advance to block 1
-        clock.incrementHeight(); // height=1, txn=TXN_INCREMENT
+        clock.incrementHeight(); // height=1, txn=0
 
         // Advance txn within block 1
         long initialTxn = clock.getTxn();
-        assertEquals(TXN_INCREMENT, initialTxn, "Initial txn should be TXN_INCREMENT");
+        assertEquals(0, initialTxn, "Initial txn should be 0");
 
         clock.incrementTxn();
         clock.incrementTxn();
         clock.incrementTxn();
 
         long block1Txn = clock.getTxn();
-        // With 32-bit txn field, values wrap at 2^32
-        // TXN_INCREMENT * 4 = 8589934588, which wraps to 4294967292 in 32 bits
-        long expected = (initialTxn + 3L * TXN_INCREMENT) & 0xFFFFFFFFL;
+        long expected = initialTxn + 3L;
         assertEquals(expected, block1Txn,
-                    String.format("Txn should be (TXN_INCREMENT * 4) & 0xFFFFFFFF = %d", expected));
+                    String.format("Txn should be %d", expected));
 
         // Advance to block 2 - should reset txn
-        clock.incrementHeight(); // height=2, txn=TXN_INCREMENT (reset)
+        clock.incrementHeight(); // height=2, txn=0
 
         long block2Height = clock.getHeight();
         long block2Txn = clock.getTxn();
 
         assertEquals(2, block2Height, "Height should be 2");
-        assertEquals(TXN_INCREMENT, block2Txn, "Txn should reset to TXN_INCREMENT");
+        assertEquals(0, block2Txn, "Txn should reset to 0");
     }
 
     /**
@@ -209,8 +136,8 @@ public class BlockClockAtomicityTest {
         assertEquals(expectedHeight, finalHeight,
                     String.format("Height should be %d after %d concurrent increments",
                                   expectedHeight, expectedHeight));
-        assertEquals(TXN_INCREMENT, clock.getTxn(),
-                    "Txn should be TXN_INCREMENT after final incrementHeight()");
+        assertEquals(0, clock.getTxn(),
+                    "Txn should be 0 after final incrementHeight()");
     }
 
     /**
@@ -315,5 +242,41 @@ public class BlockClockAtomicityTest {
 
         assertFalse(inconsistencyDetected.get(),
                    "Validity violations detected:\n" + String.join("\n", inconsistencies));
+    }
+
+    /** A transaction has a later time than the ones before it, in its block and in the blocks before */
+    @Test
+    public void timeNeverGoesBack() {
+        var clock = new BlockClock();
+        var before = clock.instant();
+        for (var block = 0; block < 5; block++) {
+            clock.incrementHeight();
+            for (var txn = 0; txn < 10; txn++) {
+                clock.incrementTxn();
+                var now = clock.instant();
+                assertTrue(now.isAfter(before), now + " after " + before);
+                before = now;
+            }
+        }
+        assertEquals(Instant.ofEpochSecond(5, 10_000), before);
+    }
+
+    @Test
+    public void aLargeBlockDoesNotReachTheNextOne() {
+        var clock = new BlockClock();
+        for (var txn = 0; txn < 1_100_000; txn++) {
+            clock.incrementTxn();
+        }
+        assertEquals(Instant.ofEpochSecond(0, 999_999_000), clock.instant());
+        clock.incrementHeight();
+        assertEquals(Instant.ofEpochSecond(1), clock.instant());
+    }
+
+    @Test
+    public void aClockOfAnotherZoneGoesOnWithThisOne() {
+        var clock = new BlockClock();
+        var other = clock.withZone(ZoneId.of("Asia/Kolkata"));
+        clock.incrementHeight();
+        assertEquals(clock.instant(), other.instant());
     }
 }

@@ -164,7 +164,8 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (table == null || name == null) {
             return 0;
         }
-        return table.getId() ^ name.hashCode();
+        // Delos: not of the id of the table, which another one can have after a restore
+        return name.hashCode();
     }
 
     public Column getClone() {

@@ -12,10 +12,14 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 
+import org.h2.engine.SessionLocal;
+
 /**
  * This is a utility class with mathematical helper functions.
  */
-public class MathUtils {  
+public class MathUtils {
+
+    /** Delos: the random numbers of the current block, that all members have. Without it, nothing is drawn */
     public static final ThreadLocal<SecureRandom> SECURE_RANDOM = new ThreadLocal<>();
 
     private MathUtils() {
@@ -52,18 +56,15 @@ public class MathUtils {
     }
 
     private static synchronized SecureRandom getSecureRandom() {
-        return SECURE_RANDOM.get();
+        // Delos: a reader takes none of the numbers that all members draw alike
+        SecureRandom reader = SessionLocal.readerRandom();
+        return reader != null ? reader : SECURE_RANDOM.get();
     }
 
     /**
      * Generate a seed value, using as much unpredictable data as possible.
      *
-     * @deprecated This method generates non-deterministic seeds using timestamps, memory state,
-     * and system properties, which violates the determinism requirement for Byzantine fault tolerance.
-     * MUST NOT be used in replicated state machines. Use explicitly seeded SECURE_RANDOM ThreadLocal
-     * via SqlStateMachine.withContext() instead.
-     *
-     * Related: Delos-qkh6 (MathUtils determinism fix), Delos-3nsd (proof that java.util.Random is non-deterministic)
+     * @deprecated Delos: it differs between members, and nothing here may use it
      *
      * @return the seed
      */
@@ -214,7 +215,6 @@ public class MathUtils {
 
     /**
      * Get a number of pseudo random bytes.
-     * Uses deterministic SECURE_RANDOM ThreadLocal seeded by SqlStateMachine.withContext().
      *
      * @param bytes the target array
      */
@@ -239,7 +239,7 @@ public class MathUtils {
 
     /**
      * Get a pseudo random int value between 0 (including and the given value
-     * (excluding). Uses deterministic SECURE_RANDOM ThreadLocal seeded by SqlStateMachine.withContext().
+     * (excluding). The value is not cryptographically secure.
      *
      * @param lowerThan the value returned will be lower than this value
      * @return the random long value

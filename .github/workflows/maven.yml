@@ -57,6 +57,11 @@ jobs:
           sudo modprobe vsock_loopback
       - name: Test Units (Infrastructure + Platform)
         run: CI=true ./mvnw -batch-mode test -pl cryptography,java-noise,protocols,memberships,grpc,tron,schemas,vm-socket,leyden --file pom.xml
+      # On its own: a module that is built with it would get its classes before they are renamed
+      - name: Test the packaged H2 and Liquibase
+        run: |
+          CI=true ./mvnw -batch-mode test -pl h2-deterministic --file pom.xml
+          CI=true ./mvnw -batch-mode test -pl liquibase-modified --file pom.xml
 
   test-choam:
     needs: compile

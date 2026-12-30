@@ -14,52 +14,33 @@ import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A deterministic clock for block-based time in replicated state machines.
+ * The clock of a replicated state machine: the height of the block and the count of transactions in it, which all members
+ * have alike. As an {@link Instant}, a block is a second, and a transaction in it a microsecond, the precision that
+ * CURRENT_TIMESTAMP has. It never goes back while the height grows by one with each block.
  * <p>
- * Time is represented as (block height, transaction index within block).
- * Height advances with each block, and transaction index advances within a block.
- * <p>
- * Thread-safe: all operations use atomic updates via packed AtomicLong.
- * <p>
- * <strong>Atomicity Fix (Delos-96xs):</strong>
- * Previous implementation used two separate AtomicLong fields (height, txn), which created
- * a race condition in incrementHeight():
- * <pre>
- *   height.incrementAndGet();  // Step 1
- *   txn.set(TXN_INCREMENT);    // Step 2
- * </pre>
- * Between steps 1 and 2, another thread calling instant() could read the new height but
- * old txn value, returning inconsistent state (newHeight, oldTxn).
- * <p>
- * <strong>Solution:</strong> Pack both height and txn into a single AtomicLong:
- * <ul>
- *   <li>Upper 32 bits [63..32]: height (supports 4 billion blocks)</li>
- *   <li>Lower 32 bits [31..0]: txn (supports 4 billion transactions per block)</li>
- * </ul>
- * All updates use atomic read-modify-write operations (updateAndGet, addAndGet),
- * ensuring instant() always observes consistent (height, txn) pairs.
+ * Both are in one atomic value, so that a reader never sees the count of one block with the height of another.
  *
  * @author hal.hildebrand
  */
 public class BlockClock extends Clock {
-    private static final long TXN_INCREMENT = (1L << 31) - 1;
-    private static final long TXN_MASK      = 0xFFFFFFFFL;  // Lower 32 bits
+    private static final long TXN_MASK   = 0xFFFFFFFFL;
+    private static final long LAST_MICRO = 999_999L;
 
-    /**
-     * Packed state: [63..32] = height (32 bits), [31..0] = txn (32 bits)
-     */
+    /** the height in the upper 32 bits, the count of transactions in the lower ones */
     private final AtomicLong state;
-
-    private final ZoneId zoneId;
+    private final ZoneId     zoneId;
 
     public BlockClock() {
         this(ZoneOffset.UTC);
     }
 
     public BlockClock(ZoneId zoneId) {
+        this(zoneId, new AtomicLong());
+    }
+
+    private BlockClock(ZoneId zoneId, AtomicLong state) {
         this.zoneId = zoneId;
-        // Initial state: height=0, txn=TXN_INCREMENT
-        this.state = new AtomicLong(TXN_INCREMENT);
+        this.state = state;
     }
 
     @Override
@@ -67,88 +48,40 @@ public class BlockClock extends Clock {
         return zoneId;
     }
 
-    /**
-     * Advance to the next block height and reset transaction counter.
-     * <p>
-     * This operation is atomic: height increment and txn reset happen as a single
-     * indivisible update, preventing race conditions.
-     */
+    /** The next block starts, and has no transactions yet */
     public void incrementHeight() {
-        state.updateAndGet(s -> {
-            long height = (s >>> 32) + 1;  // Unsigned right shift: extract upper 32 bits, increment
-            return (height << 32) | TXN_INCREMENT;  // Pack: height in upper 32, txn reset to TXN_INCREMENT
-        });
+        state.updateAndGet(s -> ((s >>> 32) + 1) << 32);
     }
 
-    /**
-     * Advance to the next transaction within the current block.
-     * <p>
-     * This operation atomically adds TXN_INCREMENT to the lower 32 bits (txn),
-     * leaving the upper 32 bits (height) unchanged.
-     */
+    /** The next transaction of the block starts */
     public void incrementTxn() {
-        state.updateAndGet(s -> {
-            long height = s >>> 32;                   // Unsigned right shift: extract height
-            long txn = (s & TXN_MASK) + TXN_INCREMENT;  // Extract and increment txn
-            return (height << 32) | (txn & TXN_MASK);   // Pack: preserve height, update txn
-        });
+        state.updateAndGet(s -> (s & TXN_MASK) == TXN_MASK ? s : s + 1);
     }
 
-    /**
-     * Get the current block time as a semantically correct BlockTime record.
-     * <p>
-     * This method performs a single atomic read of the packed state, guaranteeing
-     * that height and txn are consistent (from the same snapshot).
-     *
-     * @return immutable BlockTime with current (height, txn)
-     */
+    /** The height and the count of transactions, read at once */
     public BlockTime blockTime() {
-        long s = state.get();  // Single atomic read
-        long height = s >>> 32;         // Unsigned right shift: extract upper 32 bits
-        long txn = s & TXN_MASK;        // Extract lower 32 bits
-        return new BlockTime(height, txn);
+        long s = state.get();
+        return new BlockTime(s >>> 32, s & TXN_MASK);
     }
 
-    /**
-     * Get the current block time as an Instant (for Clock interface compatibility).
-     * <p>
-     * <strong>WARNING:</strong> This method is semantically incorrect as it represents
-     * height as seconds and txn as nanoseconds. Use {@link #blockTime()} instead for
-     * semantically correct block time representation.
-     * <p>
-     * Kept for backward compatibility with java.time.Clock API.
-     *
-     * @return Instant with height as epochSecond and txn as nano
-     * @deprecated Use {@link #blockTime()} for semantically correct representation
-     */
+    /** The time that SQL sees. Transactions after the first 999,999 of a block have the time of that one */
     @Override
-    @Deprecated
     public Instant instant() {
-        long s = state.get();  // Single atomic read
-        long height = s >>> 32;  // Unsigned right shift: extract height
-        long txn = s & TXN_MASK;
-        return Instant.ofEpochSecond(height, txn);
+        var time = blockTime();
+        return Instant.ofEpochSecond(time.height(), Math.min(time.txn(), LAST_MICRO) * 1_000L);
     }
 
-    /**
-     * @return the current block height
-     */
     public long getHeight() {
-        return state.get() >>> 32;  // Unsigned right shift: extract upper 32 bits
+        return blockTime().height();
     }
 
-    /**
-     * @return the current transaction index
-     */
     public long getTxn() {
-        return state.get() & TXN_MASK;  // Extract lower 32 bits
+        return blockTime().txn();
     }
 
+    /** The same clock in another zone: it goes on with this one */
     @Override
     public Clock withZone(ZoneId zone) {
-        if (zone == null || zoneId.equals(zone)) {
-            return this;
-        }
-        return new BlockClock(zone);
+        return zoneId.equals(zone) ? this : new BlockClock(zone, state);
     }
 }

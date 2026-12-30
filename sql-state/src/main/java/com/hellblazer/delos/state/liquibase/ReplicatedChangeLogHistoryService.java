@@ -42,8 +42,9 @@ public class ReplicatedChangeLogHistoryService extends StandardChangeLogHistoryS
     public void generateDeploymentId() {
         if (this.deploymentId == null) {
             final var now = DateTimeUtils.now();
-            String dateString = String.format("%s.%s", now.getEpochSecond(), now.getNano());
-            this.deploymentId = dateString.substring(dateString.length() - 10);
+            // The column has 10 characters: in base 36, the microseconds of all blocks that the clock can count fit into them
+            var micros = now.getEpochSecond() * 1_000_000 + now.getNano() / 1_000;
+            this.deploymentId = String.format("%10s", Long.toString(micros, 36)).replace(' ', '0');
         }
     }
 

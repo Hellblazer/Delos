@@ -317,7 +317,8 @@ public final class ValueDecfloat extends ValueBigDecimalBase {
 
     @Override
     public int hashCode() {
-        return value != null ? getClass().hashCode() * 31 + value.hashCode() : System.identityHashCode(this);
+        // Delos: the hash of a class differs between processes, and ANALYZE counts distinct values by their hash
+        return DECFLOAT * 31 + (value != null ? value.hashCode() : this == NAN ? 1 : this == POSITIVE_INFINITY ? 2 : 3);
     }
 
     @Override

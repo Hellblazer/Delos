@@ -64,7 +64,8 @@ abstract class ValueBytesBase extends Value {
     public final int hashCode() {
         int h = hash;
         if (h == 0) {
-            h = getClass().hashCode() ^ Utils.getByteArrayHash(value);
+            // Delos: the hash of a class differs between processes, and ANALYZE counts distinct values by their hash
+            h = getValueType() ^ Utils.getByteArrayHash(value);
             if (h == 0) {
                 h = 1_234_570_417;
             }
