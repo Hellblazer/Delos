@@ -41,7 +41,8 @@ public class CheckpointAssemblerTest {
                                                             .mapToObj(i -> ByteString.copyFromUtf8("segment: " + i))
                                                             .toList();
 
-    private final BlockStore   store = new MVBlockStore(ALGO, new MVStore.Builder().open());
+    private final MVStore      mvStore = new MVStore.Builder().open();
+    private final BlockStore   store = new MVBlockStore(ALGO, mvStore);
     private final List<Member> members = IntStream.range(0, 4)
                                                   .mapToObj(i -> (Member) new MockMember(ALGO.digest("member: " + i)))
                                                   .toList();
@@ -112,6 +113,19 @@ public class CheckpointAssemblerTest {
         }
         assertTrue(assembler.assembled.isCompletedExceptionally());
         assertEquals(0, store.createCheckpoint(HEIGHT).size());
+    }
+
+    /** H2 would write segments that pile up in several commits at once, and a kill can damage the store then */
+    @Test
+    public void leavesNothingOfAReplyUnwritten() {
+        mvStore.setAutoCommitDelay(0);
+        var assembler = assembler();
+
+        assertFalse(assembler.process(reply(genuine(0), genuine(1)), members.get(1)));
+        assertFalse(mvStore.hasUnsavedChanges());
+
+        assertTrue(assembler.process(genuineFrom(2), members.get(2)));
+        assertFalse(mvStore.hasUnsavedChanges());
     }
 
     /** The disk is full, or the store has been closed. The attempt to join ends, and does not wait for more segments */

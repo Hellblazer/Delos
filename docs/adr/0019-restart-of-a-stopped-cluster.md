@@ -69,6 +69,7 @@ Beside the block store there is a directory named after it with the suffix `.con
 - Never restore one of them alone from a backup. An older log does not know the member's later votes.
 - A node with a block store in memory has no log and cannot be restarted into its chain.
 - H2 moves blocks within the file in the background to close its gaps, and nothing can be stored meanwhile. Each move waits for the disk several times, so `ShortMoves` limits one round to 128 KB. With the limit of H2, 38 MB, a member could apply no block for half a minute. The file is somewhat larger than without the limit.
+- A member that joins commits the segments of a checkpoint after each reply, and waits until they are written (`CheckpointAssembler`). Without that wait H2 has several commits under way when segments come faster than the disk takes them. It then counts pages as removed that are in use, and if the process is killed at such a moment, the store may not open again after the member has rejoined. The remedy then is to delete the block store and join anew.
 - Rebuilding the SQL state executes the stored blocks again. Side effects of event handlers happen again too.
 - When single nodes are replaced in a running cluster, do it one at a time and wait until each is seated.
 
