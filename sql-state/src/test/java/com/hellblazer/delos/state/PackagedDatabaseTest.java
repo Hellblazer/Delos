@@ -13,10 +13,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.FieldModel;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.constantpool.MemberRefEntry;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.AccessFlag;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -63,6 +75,117 @@ public class PackagedDatabaseTest {
     @ValueSource(strings = { "CredentialsValidator", "TableEngine", "UserToRolesMapper" })
     public void aTypeThatNamesOursHasOurName(String name) throws Exception {
         assertTrue(Class.forName("deterministic.org.h2.api." + name).isInterface());
+    }
+
+    /**
+     * Some classes come from H2 as it is and some are changed here, and those can be of an older H2 than the others. This
+     * looks for the fields and methods that they use of each other
+     */
+    @Test
+    public void whatAClassUsesOfAnotherIsThere() throws Exception {
+        var classes = classes();
+        var missing = new TreeSet<String>();
+        var checked = 0;
+        for (var user : classes.values()) {
+            for (var constant : user.constantPool()) {
+                // the servers are left out of the jar
+                if (constant instanceof MemberRefEntry used && used.owner().asInternalName().matches("[^\\[]*(org|delos)/h2/.*")
+                    && !used.owner().asInternalName().startsWith("deterministic/org/h2/server/")) {
+                    checked++;
+                    if (!isThere(used.owner().asInternalName(), used, user, classes)) {
+                        missing.add(used.owner().asInternalName() + "." + used.name() + used.type() + " for "
+                                    + user.thisClass().asInternalName());
+                    }
+                }
+            }
+        }
+        assertTrue(checked > 10_000, "only " + checked);
+        assertEquals(Set.of(), missing);
+    }
+
+    /** The last digit of what these methods return may depend on the processor. That of StrictMath does not */
+    @Test
+    public void noResultDependsOnTheProcessor() throws Exception {
+        var inexact = Set.of("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp",
+                             "expm1", "log", "log10", "log1p", "pow", "cbrt", "hypot");
+        var users = new TreeSet<String>();
+        for (var user : classes().values()) {
+            for (var constant : user.constantPool()) {
+                if (constant instanceof MemberRefEntry used && used.owner().asInternalName().equals("java/lang/Math")
+                    && inexact.contains(used.name().stringValue())) {
+                    users.add(user.thisClass().asInternalName() + " uses " + used.name());
+                }
+            }
+        }
+        assertEquals(Set.of(), users);
+    }
+
+    private static Map<String, ClassModel> classes() throws Exception {
+        var classes = new HashMap<String, ClassModel>();
+        try (var jar = new JarFile(new File(Driver.class.getProtectionDomain().getCodeSource().getLocation().toURI()))) {
+            for (var entry : Collections.list(jar.entries())) {
+                if (entry.getName().endsWith(".class") && !entry.getName().startsWith("META-INF/")) {
+                    var type = ClassFile.of().parse(jar.getInputStream(entry).readAllBytes());
+                    classes.put(type.thisClass().asInternalName(), type);
+                }
+            }
+        }
+        return classes;
+    }
+
+    private static boolean isThere(String owner, MemberRefEntry used, ClassModel user, Map<String, ClassModel> classes)
+    throws ClassNotFoundException {
+        var type = classes.get(owner);
+        if (type == null) {
+            return !owner.contains("/h2/") && isThere(Class.forName(owner.replace('/', '.')), used);
+        }
+        for (var element : type) {
+            var found = switch (element) {
+                case FieldModel field when field.fieldName().equals(used.name()) && field.fieldType()
+                                                                                         .equals(used.type()) ->
+                field.flags();
+                case MethodModel method when method.methodName().equals(used.name()) && method.methodType()
+                                                                                              .equals(used.type()) ->
+                method.flags();
+                default -> null;
+            };
+            if (found != null) {
+                return !found.has(AccessFlag.PRIVATE) || outermost(owner).equals(
+                outermost(user.thisClass().asInternalName()));
+            }
+        }
+        if (used.name().equalsString("<init>")) {
+            return false; // that of a parent is not its own
+        }
+        for (var parent : Stream.concat(type.superclass().stream(), type.interfaces().stream()).toList()) {
+            if (isThere(parent.asInternalName(), used, user, classes)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** What one of our classes has from the JDK */
+    private static boolean isThere(Class<?> type, MemberRefEntry used) {
+        if (type == null) {
+            return false;
+        }
+        return Stream.of(type.getDeclaredMethods())
+                     .anyMatch(m -> used.name().equalsString(m.getName()) && used.type()
+                                                                                 .equalsString(MethodType.methodType(
+                                                                                 m.getReturnType(),
+                                                                                 m.getParameterTypes())
+                                                                                                         .descriptorString()))
+               || Stream.of(type.getDeclaredFields())
+                        .anyMatch(f -> used.name().equalsString(f.getName()) && used.type()
+                                                                                    .equalsString(f.getType()
+                                                                                                   .descriptorString()))
+               || isThere(type.getSuperclass(), used) || Stream.of(type.getInterfaces()).anyMatch(i -> isThere(i, used));
+    }
+
+    private static String outermost(String type) {
+        var nested = type.indexOf('$');
+        return nested < 0 ? type : type.substring(0, nested);
     }
 
     @Test

@@ -828,7 +828,7 @@ public final class ToCharFunction extends FunctionN {
             } else if (containsAt(format, i, "FF1", "FF2",
                     "FF3", "FF4", "FF5", "FF6", "FF7", "FF8", "FF9") != null) {
                 int x = format.charAt(i + 2) - '0';
-                int ff = (int) (nanos * Math.pow(10, x - 9));
+                int ff = (int) (nanos * StrictMath.pow(10, x - 9));
                 StringUtils.appendZeroPadded(output, x, ff);
                 i += 3;
             } else if (containsAt(format, i, "FF") != null) {

@@ -6,11 +6,13 @@
 package org.h2.expression.function;
 
 import com.hellblazer.delos.h2.Work;
+import org.h2.api.ErrorCode;
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
 import org.h2.expression.TypedValueExpression;
 import org.h2.message.DbException;
 import org.h2.tools.CompressTool;
+import org.h2.util.StringUtils;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
 import org.h2.value.ValueVarbinary;
@@ -46,6 +48,10 @@ public final class CompressFunction extends Function1_2 {
         Work.steps(10); // Delos: the tables that it makes, however short the value is
         switch (function) {
         case COMPRESS:
+            if (v2 != null && StringUtils.toUpperEnglish(v2.getString()).startsWith("DEFLATE")) {
+                // Delos: this is the zlib of the platform, and what it writes depends on its version
+                throw DbException.get(ErrorCode.UNSUPPORTED_COMPRESSION_ALGORITHM_1, v2.getString());
+            }
             v1 = ValueVarbinary.getNoCopy(
                     CompressTool.getInstance().compress(v1.getBytesNoCopy(), v2 != null ? v2.getString() : null));
             break;
