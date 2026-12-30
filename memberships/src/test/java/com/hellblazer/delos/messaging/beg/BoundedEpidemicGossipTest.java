@@ -11,6 +11,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
@@ -275,6 +276,53 @@ class BoundedEpidemicGossipUnitTest {
         var rounds = broadcasters.stream().mapToInt(BoundedEpidemicGossip::getRound).max().orElseThrow();
         Utils.waitForCondition(20_000, () -> broadcasters.stream().allMatch(b -> b.getRound() > rounds + 5));
         assertThat(received).isEqualTo(expected);
+    }
+
+    /** The first round is over by then, and the next one begins after the test. A message may be too large to be sent unasked */
+    @Test
+    void aNewMessageDoesNotWaitForARound() throws Exception {
+        var received = new ConcurrentLinkedQueue<String>();
+        var prefix = UUID.randomUUID().toString();
+        var four = members.subList(0, 4); // each gossips with three others at most, and passes a message on to these
+        var group = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, new ArrayList<Member>(four), 3);
+        for (int i = 0; i < four.size(); i++) {
+            var router = new LocalServer(prefix, four.get(i)).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var to = i;
+            var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
+                                                                   _ -> List.of(), (_, any) -> any,
+                                                                   AgedMessageOrBuilder::getContent, null,
+                                                                   any -> Long.valueOf(textOf(any).trim()));
+            var gossip = new BoundedEpidemicGossip(group, four.get(i), Parameters.newBuilder().build(), router, null,
+                                                   adapter, () -> 10L);
+            gossip.registerHandler(
+            (_, messages) -> messages.forEach(m -> received.add(to + "<" + textOf(m.content()).trim())));
+            broadcasters.add(gossip);
+        }
+        broadcasters.forEach(b -> b.start(Duration.ofMinutes(10)));
+        assertThat(Utils.waitForCondition(20_000, () -> broadcasters.stream()
+                                                                    .allMatch(b -> !b.recentContacts().isEmpty()))).isTrue();
+
+        var publisher = broadcasters.getFirst();
+        publisher.publish(numbered(10, 0)); // none needs it any more
+        var expected = new ArrayList<String>();
+        for (int n = 11; n < 31; n++) {
+            publisher.publish(numbered(n, n % 5 == 0 ? 100_000 : 10));
+            for (int to = 1; to < 4; to++) {
+                expected.add(to + "<" + n);
+            }
+        }
+        Utils.waitForCondition(20_000, () -> received.containsAll(expected));
+        assertThat(received).containsAll(expected).doesNotContain("1<10", "2<10", "3<10");
+        assertThat(broadcasters).allMatch(b -> b.getRound() == 0);
+        publisher.publish(numbered(40, 0));
+        Utils.waitForCondition(20_000, () -> received.contains("1<40"));
+        assertThat(received).contains("1<40");
+    }
+
+    private static ByteMessage numbered(int number, int spaces) {
+        return ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8(number + " ".repeat(spaces))).build();
     }
 
     private static String textOf(ByteString message) {

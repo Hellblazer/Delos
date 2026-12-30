@@ -79,6 +79,15 @@ public class BoundedEpidemicGossip {
     /** An exchange in one of this many rounds past counts as recent */
     private static final int RECENT_ROUNDS             = 3;
 
+    /** To how many others a member passes on a message at once, if messages have an order */
+    private static final int PUSHED_TO      = 3;
+    /** So many wait at most for one that is slow. It gets the others in the rounds */
+    private static final int PUSHED_WAITING = 100;
+    /** Messages up to this size are sent as they are. For larger ones it costs less to ask first who lacks them */
+    private static final int PUSHED_BYTES   = 16 * 1024;
+    /** Of so many positions a member knows whether it has passed on a message */
+    private static final int PUSHED_BEFORE  = 1000;
+
     /** A round waits so long for the slower half of the members before it goes on without them, an exchange is two calls */
     private static final Duration FOR_THE_SLOWER = Duration.ofSeconds(2);
 
@@ -106,6 +115,10 @@ public class BoundedEpidemicGossip {
     private final Map<Digest, Integer>                             contacts      = new ConcurrentHashMap<>();
     /** The exchanges that have not ended */
     private final Map<Exchange, CompletableFuture<Void>>           underWay      = new ConcurrentHashMap<>();
+    /** The positions of the messages that this member has passed on at once */
+    private final ConcurrentSkipListSet<Long>                      pushed        = new ConcurrentSkipListSet<>(Long::compareUnsigned);
+    /** What has come up while a member is being sent such messages. It is sent after them */
+    private final Map<Digest, List<MessageBuffer.State>>           pushing       = new ConcurrentHashMap<>();
     /** The exchanges that took longer than a round waits */
     private final Map<Exchange, Late>                              late          = new ConcurrentHashMap<>();
     /** How long the last round would wait, in nanoseconds */
@@ -149,6 +162,7 @@ public class BoundedEpidemicGossip {
             context.getId(),
             this::deliver
         );
+        buffer.onGenuine(this::push);
         this.comm = communications.create(member, context.getId(), new Service(),
                                           r -> new BegServer(communications.getClientIdentityProvider(), metrics, r),
                                           getCreate(metrics), Gossip.getLocalLoopback(member));
@@ -438,6 +452,7 @@ public class BoundedEpidemicGossip {
         }
         try {
             buffer.clear();
+            pushed.clear();
         } finally {
             if (alone) {
                 receiving.writeLock().unlock();
@@ -500,6 +515,22 @@ public class BoundedEpidemicGossip {
         }
     }
 
+    /** @return without those that this member is past. One that passes on a message at once does not know who is */
+    private List<AgedMessage> needed(List<AgedMessage> messages) {
+        var upTo = reached.get();
+        if (upTo == null || adapter.position() == null) {
+            return messages;
+        }
+        return messages.stream().filter(m -> {
+            try {
+                var position = adapter.position().apply(m.getContent());
+                return position == null || Long.compareUnsigned(position, upTo) > 0;
+            } catch (RuntimeException e) {
+                return true; // the buffer finds out that it cannot be read
+            }
+        }).toList();
+    }
+
     private void handle(Reconcile gossip, Gossip link, int ring, long startNanos) {
         try {
             receiving.readLock().lock();
@@ -507,7 +538,7 @@ public class BoundedEpidemicGossip {
                 if (!started.get()) {
                     return;
                 }
-                buffer.receive(gossip.getUpdatesList(), link.getMember().getId());
+                buffer.receive(needed(gossip.getUpdatesList()), link.getMember().getId());
             } finally {
                 receiving.readLock().unlock();
             }
@@ -565,6 +596,91 @@ public class BoundedEpidemicGossip {
             }
         }, log));
         return ended;
+    }
+
+    /**
+     * Pass on a message that has come up at once, to a few of the members that this one gossips with. Most of the others
+     * then have it within a few steps, and need not wait for a round. Those that are left out get it in the rounds. Only
+     * the first message at a position is passed on this way, and none that this member no longer needs itself: whoever
+     * sends old ones again is not to have them sent all around.
+     */
+    private void push(MessageBuffer.State state) {
+        var position = state.position().get();
+        if (position == null || !started.get()) {
+            return;
+        }
+        var upTo = reached.get();
+        if (upTo != null && Long.compareUnsigned(position, upTo) <= 0 || !pushed.add(position)) {
+            return;
+        }
+        while (pushed.size() > PUSHED_BEFORE) {
+            pushed.pollFirst();
+        }
+        var successors = context.successors(member.getId(), _ -> true, member);
+        Collections.shuffle(successors);
+        var chosen = new HashSet<Digest>();
+        for (var successor : successors) {
+            var with = successor.m();
+            if (chosen.size() == PUSHED_TO) {
+                return;
+            }
+            if (with != null && !with.equals(member) && chosen.add(with.getId())) {
+                pushTo(with, successor.ring(), state);
+            }
+        }
+    }
+
+    private void pushTo(Member with, int ring, MessageBuffer.State state) {
+        var idle = new AtomicBoolean();
+        pushing.compute(with.getId(), (_, waiting) -> {
+            if (waiting == null) {
+                idle.set(true);
+                waiting = new ArrayList<>();
+            }
+            if (waiting.size() < PUSHED_WAITING) {
+                waiting.add(state);
+            }
+            return waiting;
+        });
+        if (!idle.get()) {
+            return;
+        }
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            for (var next = nextFor(with); !next.isEmpty(); next = nextFor(with)) {
+                if (next.stream().mapToLong(MessageBuffer.State::size).sum() > PUSHED_BYTES) {
+                    exchange(with, ring).join();
+                } else {
+                    send(next.stream().map(MessageBuffer.State::buildWithCurrentAge).toList(), with, ring);
+                }
+            }
+        }, log));
+    }
+
+    /** @return what waits for the member. If that is nothing, the next message to it finds none under way */
+    private List<MessageBuffer.State> nextFor(Member with) {
+        var next = new ArrayList<MessageBuffer.State>();
+        pushing.computeIfPresent(with.getId(), (_, waiting) -> {
+            next.addAll(waiting);
+            waiting.clear();
+            return next.isEmpty() ? null : waiting;
+        });
+        return next;
+    }
+
+    private void send(List<AgedMessage> messages, Member to, int ring) {
+        Gossip link = null;
+        try {
+            link = comm.connect(to);
+            if (link != null && started.get()) {
+                link.update(ReconcileContext.newBuilder().setRing(ring).addAllUpdates(messages).build());
+            }
+        } catch (Throwable t) {
+            log.debug("Cannot pass on messages to: {} on: {}", to.getId(), member.getId(), t);
+        } finally {
+            if (link != null) {
+                close(link);
+            }
+        }
     }
 
     private boolean gossipWith(Member with, int ring) {
@@ -978,7 +1094,7 @@ public class BoundedEpidemicGossip {
             receiving.readLock().lock();
             try {
                 if (started.get()) {
-                    buffer.receive(reconcile.getUpdatesList(), from);
+                    buffer.receive(needed(reconcile.getUpdatesList()), from);
                 }
             } finally {
                 receiving.readLock().unlock();

@@ -71,6 +71,10 @@ public class MessageBuffer {
     private final Digest           contextId;
     private final Consumer<List<Msg>> deliveryCallback;
 
+    /** Told of each message that is new and genuine, before it is delivered */
+    private volatile Consumer<State> genuine = _ -> {
+    };
+
     private final Semaphore          garbageCollecting = new Semaphore(1);
     private final AtomicInteger      round             = new AtomicInteger();
     private final Map<Digest, State> state             = new ConcurrentHashMap<>();
@@ -155,6 +159,10 @@ public class MessageBuffer {
         this.deliveryCallback = deliveryCallback;
         // Ensure highWaterMark is at least 1 for tiny buffer sizes
         this.highWaterMark = Math.max(1, (int) (bufferSize * 0.9));
+    }
+
+    void onGenuine(Consumer<State> genuine) {
+        this.genuine = genuine;
     }
 
     public void clear() {
@@ -329,6 +337,7 @@ public class MessageBuffer {
                 refuse(s);
             } else if (verdict == Verdict.GENUINE && isWithinLimit(s)
             && s.verdict.compareAndSet(Verdict.UNKNOWN, Verdict.GENUINE)) {
+                genuine.accept(s);
                 var msg = toDeliver(s);
                 if (msg != null) {
                     found.add(msg);
@@ -386,6 +395,7 @@ public class MessageBuffer {
             return false;
         }
         s.verdict.set(verdict);
+        genuine.accept(s);
         return true;
     }
 
@@ -561,6 +571,7 @@ public class MessageBuffer {
         var hash = s.hash;
         s.verdict.set(Verdict.GENUINE);
         state.put(hash, s);
+        genuine.accept(s);
         log.trace("Send message:{} on: {}", hash, member.getId());
         return message;
     }
