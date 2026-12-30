@@ -18,6 +18,7 @@ import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.SubmitResult.Result;
+import com.hellblazer.delos.choam.support.ExponentialBackoffPolicy;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.choam.support.SubmittedTransaction;
@@ -152,12 +153,42 @@ public class SessionTest {
                                                           ? answerLost(stx)
                                                           : SubmitResult.newBuilder()
                                                                         .setResult(Result.UNAVAILABLE)
-                                                                        .build());
+                                                                        .build(), Duration.ofSeconds(3));
+        assertTrue(offers.get() > 1);
+    }
+
+    /** The sender gets a result to wait for, not the exception, as the transaction is offered again */
+    @Test
+    public void aCallThatThrowsIsOneWithoutAnAnswer() throws Exception {
+        var failing = session(_ -> {
+            throw new IllegalStateException("on purpose");
+        }).submit(TXN, Duration.ofSeconds(3));
+        var failure = assertThrows(ExecutionException.class, () -> failing.get(60, TimeUnit.SECONDS));
+        assertInstanceOf(TimeoutException.class, failure.getCause());
+        assertEquals("on purpose", failure.getCause().getCause().getMessage());
+
+        var offers = new AtomicInteger();
+        var session = session(stx -> {
+            if (offers.incrementAndGet() < 3) {
+                throw new IllegalStateException("on purpose");
+            }
+            stx.onCompletion().complete(null);
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        });
+        session.submit(TXN, Duration.ofMinutes(1)).get(60, TimeUnit.SECONDS);
+        assertEquals(3, offers.get());
+        assertTrue(Utils.waitForCondition(2_000, 5, () -> session.submitted() == 0));
     }
 
     private String assertTimesOutWith(Class<? extends Exception> expected,
                                       Function<SubmittedTransaction, SubmitResult> service) throws Exception {
-        var result = session(service).submit(TXN, Duration.ofMillis(50));
+        return assertTimesOutWith(expected, service, Duration.ofMillis(50));
+    }
+
+    private String assertTimesOutWith(Class<? extends Exception> expected,
+                                      Function<SubmittedTransaction, SubmitResult> service, Duration timeout)
+    throws Exception {
+        var result = session(service).submit(TXN, timeout);
         var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
         assertInstanceOf(expected, failure.getCause());
         return failure.getCause().getMessage();
@@ -772,6 +803,10 @@ public class SessionTest {
         new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
         var params = Parameters.newBuilder()
                                .setTxnLimiterBuilder(limiter)
+                               // up to 2.4 s, so that Clockless never takes a pause for OFFER_AGAIN
+                               .setSubmitPolicy(ExponentialBackoffPolicy.newBuilder()
+                                                                        .setInitialBackoff(Duration.ofMillis(500))
+                                                                        .setMaxBackoff(Duration.ofSeconds(2)))
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
                                                        .setMember(member)
