@@ -213,6 +213,90 @@ public class MissedBlocksTest {
         assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
     }
 
+    /** Calls from the time this node was cut off can last long after it is back */
+    @Test
+    public void doesNotWaitForThoseAskedWhileCutOff() throws Exception {
+        var later = chain.userBlocks(3).getLastBlock();
+        var asked = new CountDownLatch(1);
+        var never = new CountDownLatch(1);
+        serve = _ -> {
+            asked.countDown();
+            await(never);
+            return Blocks.getDefaultInstance();
+        };
+        missed.ask();
+        assertTrue(asked.await(10, TimeUnit.SECONDS));
+        serve = this::held;
+        missed.askInContact();
+        for (int i = 0; i < 3; i++) {
+            take();
+        }
+        assertEquals(later.hash, head.get().hash);
+        never.countDown();
+    }
+
+    /** One that is still out of reach does not keep the others from answering */
+    @Test
+    public void asksAtOnceInContact() {
+        var first = chain.userBlocks(1).getLastBlock();
+        var never = new CountDownLatch(1);
+        others.stream().skip(1).forEach(m -> by.put(m, _ -> {
+            await(never);
+            return Blocks.getDefaultInstance();
+        }));
+        missed.askInContact();
+        assertEquals(first.hash, take().hash);
+        never.countDown();
+    }
+
+    /** Anybody can send a block for which there are none below */
+    @Test
+    public void asksLessOftenWhileNobodyHasTheBlock() throws Exception {
+        var never = new CountDownLatch(1);
+        var asked = new AtomicInteger();
+        serve = _ -> {
+            asked.incrementAndGet();
+            await(never);
+            return Blocks.getDefaultInstance();
+        };
+        var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_500);
+        while (System.nanoTime() < end) {
+            missed.askInContact();
+            Thread.sleep(5);
+        }
+        never.countDown();
+        // at first, and after one second. The next is after two more
+        assertTrue(asked.get() <= 2 * others.size(), "asked: " + asked);
+        assertTrue(asked.get() > others.size(), "asked: " + asked);
+    }
+
+    /** What the round before it comes to does not count, and does not end the one that has replaced it */
+    @Test
+    public void aRoundThatWasReplacedDoesNotCount() throws Exception {
+        var height = head.get().height();
+        var first = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        var waiting = new AtomicInteger();
+        serve = _ -> {
+            waiting.incrementAndGet();
+            await(first);
+            return Blocks.getDefaultInstance();
+        };
+        missed.ask();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> waiting.get() == 1));
+        serve = _ -> {
+            waiting.incrementAndGet();
+            await(second);
+            return Blocks.getDefaultInstance();
+        };
+        missed.askInContact();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> waiting.get() == 1 + others.size()));
+        first.countDown();
+        assertFalse(Utils.waitForCondition(500, 5, () -> missed.cameUpEmpty(height)));
+        second.countDown();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
+    }
+
     @Test
     public void anIdleNodeGoesOnAskingUntilThereIsABlock() {
         var height = head.get().height();

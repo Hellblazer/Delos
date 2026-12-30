@@ -50,6 +50,8 @@ The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4
 
 With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. A selected member that does not return keeps its seat until a later rotation. Only a next committee that cannot form, because too few of it have joined, is chosen again (see below). Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
 
+Once a quorum of the seats has keys, the assembly waits for the others for 12 epochs (`ViewAssembly.KEYS_WAIT`) and then 4 more, and ends at once when it has them all. The present committee goes on with transactions meanwhile. A selected member outside of the present committee hears of the choice by gossip of the blocks, up to a second or two later, and one that was cut off for a moment has to get the blocks it missed first. Until December 2026 the first of the two waits was 2 epochs. Members that had come back, and now and then others that were never away, were then seated without a key, and the next loss of a member stopped the group until that one was back. The members of a committee have to wait equally long, so all of them run the same version.
+
 ### Choosing the next committee again
 
 The next committee is picked by a cut of the rings, and any of its picks can be dead. With fewer keys than a quorum of its seats there is no next view, and the assembly would wait for good. So the current committee chooses again.

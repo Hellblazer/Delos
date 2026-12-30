@@ -128,4 +128,10 @@ public interface BlockProcessor {
      * @param replay answers the block after the head, or null if there is none
      */
     void setReplay(Supplier<HashedCertifiedBlock> replay);
+
+    /**
+     * @param gap is run while the pending blocks are all above the next height: once that has been so for a moment, and
+     *            then again and again until a block advances the head. Whoever sent those is in contact with this node now.
+     */
+    void setGapListener(Runnable gap);
 }

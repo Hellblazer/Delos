@@ -93,6 +93,33 @@ public class BlockProcessorStallTest {
         assertTrue(Utils.waitForCondition(60_000, 1, () -> state.getPendingSize() == 1), "the waiting block is kept");
     }
 
+    /** Whoever sent the later block is in contact now, so there is no need to wait until this counts as a stall */
+    @Test
+    public void tellsOfAGapBeforeItIsAStall() throws Exception {
+        var gap = new CompletableFuture<Boolean>();
+        processor.setGapListener(() -> gap.complete(stalled.isDone()));
+        state.addPending(block(2));
+        state.addPending(block(4));
+
+        processor.start();
+
+        assertFalse(gap.get(60, TimeUnit.SECONDS));
+        assertEquals(ULong.valueOf(2), state.getHead().height());
+    }
+
+    /** Without a block above the next one nothing shows that anybody is in contact */
+    @Test
+    public void tellsOfNoGapWhileNothingComes() throws Exception {
+        var gap = new AtomicBoolean();
+        processor.setGapListener(() -> gap.set(true));
+        state.addPending(block(2));
+
+        processor.start();
+
+        stalled.get(60, TimeUnit.SECONDS);
+        assertFalse(gap.get());
+    }
+
     /** An idle node is reported once. A block it cannot reach is reported again, however long it was idle before */
     @Test
     public void reportsGapAfterIdle() throws Exception {

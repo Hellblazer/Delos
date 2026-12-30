@@ -61,6 +61,8 @@ public class MissedBlocks {
     /** As many as a member looks through for one request */
     static final         int      MAX_WINDOW = 100;
     private static final Duration MAX_DELAY  = Duration.ofSeconds(10);
+    /** How long a round has before {@link #askInContact()} begins another, the first time for a block. Doubles each time */
+    private static final Duration PATIENCE = Duration.ofSeconds(1);
     /** Between a block refused and the next question, so that members are not asked without pause */
     private static final Duration REFUSED_DELAY = Duration.ofMillis(500);
     private static final Logger   log        = LoggerFactory.getLogger(MissedBlocks.class);
@@ -90,6 +92,10 @@ public class MissedBlocks {
     private       boolean                                   everyone; // whether the present round asks all others
     private       int                                       tolerance; // of the members asked in the present round
     private       Behind                                    behind;
+    private       int                                       round; // the last one begun. What came of those before it does not count
+    private       long                                      begun; // when, by System.nanoTime()
+    private       ULong                                     hurriedFor; // the height of the head at the last askInContact()
+    private       int                                       hurried; // how many rounds it has begun for that
     private final Set<Digest>                               apart  = new HashSet<>(); // see adopt(Terminal, Blocks)
 
     /**
@@ -141,6 +147,40 @@ public class MissedBlocks {
         quiet = true;
         log.debug("Idle, asking for the blocks after: {} on: {}", height, params.member().getId());
         askAfter(height);
+    }
+
+    /**
+     * As {@link #ask()}, for a node that holds blocks above the one it lacks. It is in contact with somebody who sent them,
+     * which it may not have been when it last asked: the members it called while it was cut off can take as long as a call
+     * lasts not to answer, or longer, as the connection has to recover. So this does not wait for a round under way but
+     * begins another, and asks those sampled at once, so that one that cannot be reached does not keep the others from
+     * answering. It does so again if none has the block, after a time that doubles, as anybody can send a block for which
+     * there are none below.
+     */
+    public synchronized void askInContact() {
+        var height = head.get().height();
+        if (height == null || !found.isEmpty()) {
+            return;
+        }
+        if (!height.equals(hurriedFor)) {
+            hurriedFor = height;
+            hurried = 0;
+        }
+        var patience = hurried == 0 ? 0 : PATIENCE.toNanos() << Math.min(hurried - 1, 10);
+        if (hurried > 0 && System.nanoTime() - begun < patience) {
+            return;
+        }
+        hurried++;
+        log.debug("Later blocks came, asking for those after: {} on: {}", height, params.member().getId());
+        asking = false;
+        outdated = false;
+        if (!height.equals(missing)) {
+            missing = height;
+            emptyRounds = 0;
+            window = MAX_WINDOW;
+        }
+        quiet = false;
+        round(true);
     }
 
     private void askAfter(ULong height) {
@@ -206,6 +246,10 @@ public class MissedBlocks {
     }
 
     private synchronized void round() {
+        round(false);
+    }
+
+    private synchronized void round(boolean atOnce) {
         var height = head.get().height();
         if (asking || !found.isEmpty() || height == null || !running.getAsBoolean()) {
             return;
@@ -225,6 +269,8 @@ public class MissedBlocks {
             nothingFound(height); // others may come back
             return;
         }
+        final var current = ++round;
+        begun = System.nanoTime();
         asking = true;
         var request = BlockReplication.newBuilder()
                                       .setFrom(height.longValue() + (everyone ? 1 : window))
@@ -233,15 +279,18 @@ public class MissedBlocks {
                                       .setLowestFirst(true) // the block after the head is of use without the rest
                                       .build();
         var slice = new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler);
-        if (everyone) {
+        if (everyone || atOnce) {
             slice.atOnce(); // one after another would take so long that those behind have the block by the end
         }
-        slice.iterate(link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
-        params.gossipDuration());
+        slice.iterate(link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(current, reply, link),
+                      () -> nothingFound(current, height), params.gossipDuration());
     }
 
-    /** @return whether the reply has the block after the head */
-    private synchronized boolean adopt(Optional<Blocks> reply, Terminal from) {
+    /** @return whether the reply has the block after the head, or comes from a round that another has replaced */
+    private synchronized boolean adopt(int asked, Optional<Blocks> reply, Terminal from) {
+        if (asked != round) {
+            return true;
+        }
         try {
             reply.ifPresent(blocks -> adopt(from, blocks));
         } catch (Throwable t) {
@@ -323,6 +372,12 @@ public class MissedBlocks {
         }
     }
 
+    private synchronized void nothingFound(int round, ULong asked) {
+        if (round == this.round) {
+            nothingFound(asked);
+        }
+    }
+
     /** None of the members sampled had the block after this height, or none answered */
     private synchronized void nothingFound(ULong asked) {
         asking = false;
@@ -392,7 +447,7 @@ public class MissedBlocks {
             retry.cancel(false);
         }
         try {
-            retry = scheduler.schedule(this::round, delay.toNanos(), TimeUnit.NANOSECONDS);
+            retry = scheduler.schedule(() -> round(false), delay.toNanos(), TimeUnit.NANOSECONDS);
         } catch (RejectedExecutionException e) {
             log.trace("Stopped on: {}", params.member().getId());
         }

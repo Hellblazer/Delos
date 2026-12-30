@@ -12,9 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.utils.Utils;
-import io.grpc.CallCredentials;
-import io.grpc.ConnectivityState;
-import io.grpc.ManagedChannel;
+import io.grpc.*;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
@@ -205,6 +203,68 @@ public class ServerConnectionCacheTest {
         cache.borrow(contextDigest, to).release();
         verify(channel, times(4)).resetConnectBackoff();
         verify(mockFactory, times(1)).connectTo(to);
+    }
+
+    /** TCP would leave it silent for a while after the member is back. A connection that answers other calls is not */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aSilentConnectionIsReplaced() {
+        var to = testMembers.getFirst();
+        var clock = mock(Clock.class);
+        var start = Instant.parse("2026-02-15T10:00:00Z");
+        when(clock.instant()).thenReturn(start);
+        var channel = mock(ManagedChannel.class);
+        when(channel.getState(false)).thenReturn(ConnectivityState.READY);
+        var listeners = new ArrayList<ClientCall.Listener<Object>>();
+        when(channel.newCall(any(), any())).thenAnswer(_ -> {
+            var call = mock(ClientCall.class);
+            doAnswer(i -> listeners.add(i.getArgument(0))).when(call).start(any(), any());
+            return call;
+        });
+        doReturn(channel).when(mockFactory).connectTo(to);
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(clock)
+                                     .setMetrics(mockMetrics)
+                                     .build();
+        var silence = ServerConnectionCache.SILENCE;
+        var busy = cache.borrow(contextDigest, to);
+        MethodDescriptor<Object, Object> method = null; // the channel does not look at it
+
+        // Nobody has called, or the call was answered
+        when(clock.instant()).thenReturn(start.plus(silence.multipliedBy(2)));
+        cache.borrow(contextDigest, to).release();
+        busy.newCall(method, CallOptions.DEFAULT).start(mock(ClientCall.Listener.class), new Metadata());
+        listeners.getLast().onClose(Status.OK, new Metadata());
+        when(clock.instant()).thenReturn(start.plus(silence.multipliedBy(4)));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        // One waits, while another is answered
+        busy.newCall(method, CallOptions.DEFAULT).start(mock(ClientCall.Listener.class), new Metadata());
+        var slow = listeners.getLast();
+        busy.newCall(method, CallOptions.DEFAULT).start(mock(ClientCall.Listener.class), new Metadata());
+        when(clock.instant()).thenReturn(start.plus(silence.multipliedBy(5)).minusMillis(1));
+        listeners.getLast().onHeaders(new Metadata());
+        listeners.getLast().onClose(Status.OK, new Metadata());
+        when(clock.instant()).thenReturn(start.plus(silence.multipliedBy(6)).minusMillis(2));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        // No answer to any, also after the call has given up. Not while there is no connection yet
+        slow.onClose(Status.DEADLINE_EXCEEDED, new Metadata());
+        when(clock.instant()).thenReturn(start.plus(silence.multipliedBy(6)));
+        when(channel.getState(false)).thenReturn(ConnectivityState.CONNECTING);
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+        when(channel.getState(false)).thenReturn(ConnectivityState.READY);
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+        verify(channel, never()).shutdown();
+        busy.release();
+        verify(channel, times(1)).shutdown();
     }
 
     /** The members know this one by what it showed when it connected */

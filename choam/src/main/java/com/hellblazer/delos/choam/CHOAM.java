@@ -165,6 +165,7 @@ public class CHOAM implements ConsensusEngine {
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue, this::idleAsLongAsAStall);
         blockProcessor.setReplay(this::nextHeld);
+        blockProcessor.setGapListener(this::blockIsMissing);
 
         this.consensusRecords = new ConsensusRecords(params.mvBuilder().getFileName());
         var kept = store.getLastBlock() == null ? Optional.<NextView>empty() : consensusRecords.newest();
@@ -319,6 +320,11 @@ public class CHOAM implements ConsensusEngine {
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
         && combine.recentContacts().size() > params.context().toleranceLevel();
+    }
+
+    /** This node holds later blocks, so those who have the one it needs can be asked without waiting for a stall */
+    private void blockIsMissing() {
+        missedBlocks.askInContact();
     }
 
     private void idleAsLongAsAStall() {

@@ -60,6 +60,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     private volatile Runnable idleAsLong = () -> { };
     private int pollsSinceProgress; // or since idleAsLong was called. Of the consumer
     private volatile Supplier<HashedCertifiedBlock> replay = () -> null;
+    private volatile Runnable gap = () -> { };
 
     public BlockProcessorImpl(BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending,
                              AtomicBoolean started, Parameters params,
@@ -94,6 +95,11 @@ public class BlockProcessorImpl implements BlockProcessor {
     @Override
     public void setReplay(Supplier<HashedCertifiedBlock> replay) {
         this.replay = Objects.requireNonNull(replay);
+    }
+
+    @Override
+    public void setGapListener(Runnable gap) {
+        this.gap = Objects.requireNonNull(gap);
     }
 
     @Override
@@ -225,6 +231,9 @@ public class BlockProcessorImpl implements BlockProcessor {
                     if (System.nanoTime() - counted >= TimeUnit.MILLISECONDS.toNanos(EMPTY_POLL_MS)) {
                         counted = System.nanoTime();
                         noProgress();
+                        if (before.height() != null && next.height().compareTo(before.height().add(1)) > 0) {
+                            tellOfGap();
+                        }
                     }
                     if (!pause(WAIT_MS)) {
                         return;
@@ -307,6 +316,14 @@ public class BlockProcessorImpl implements BlockProcessor {
             }
         } else if (count > MAX_EMPTY_POLLS && count % 5 == 0) {
             log.warn("Consumer still stalled: {} empty polls on: {}", count, params.member().getId());
+        }
+    }
+
+    private void tellOfGap() {
+        try {
+            gap.run();
+        } catch (Throwable t) {
+            log.error("Error while a block is missing on: {}", params.member().getId(), t);
         }
     }
 

@@ -1483,7 +1483,10 @@ public class JoinFromCheckpointTest {
         }
     }
 
-    /** The same block with the certifications of its committee is a sign that the joiner has missed some */
+    /**
+     * The same block with the certifications of its committee is a sign that the joiner has missed some. It asks for them at
+     * once, and is stalled if no member gives it any.
+     */
     @Test
     public void memberThatHasMissedABlockIsStalled() {
         IntStream.range(0, committee.size()).forEach(this::gossipFrom);
@@ -1492,8 +1495,14 @@ public class JoinFromCheckpointTest {
         transaction();
         var missed = head;
         transaction();
+        var asked = new AtomicInteger();
+        voters.values().forEach(v -> v.requested = _ -> {
+            asked.incrementAndGet();
+            throw new IllegalStateException("has none");
+        });
         assertTrue(joiner.blockChainState().addPending(head));
         assertStalls("CONSENSUS_SLOW");
+        assertTrue(asked.get() > 0, "has not asked");
         assertTrue(joiner.blockChainState().addPending(missed));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 2L)), joiner.logState());
         assertEquals(ledger, List.copyOf(replica));
