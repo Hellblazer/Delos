@@ -21,12 +21,22 @@ import io.netty.channel.ChannelOption;
 import io.netty.handler.ssl.ClientAuth;
 
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.List;
 
 /**
  * @author hal.hildebrand
  */
 public class MtlsClient {
+
+    /**
+     * To a host that is cut off a system tries again after 1, 3, 7 and 15 seconds. If the host comes back right after one of
+     * these, all calls wait for the next, so the try is given up before the pauses get longer than a few seconds. Calls then
+     * fail at once, and the next one connects again, see {@link ServerConnectionCache}. This is without the handshake, which
+     * comes after. It is as long as a call of Fireflies waits, and not shorter: a member to which calls fail is accused at
+     * once, so the members would remove one that is cut off sooner.
+     */
+    static final  Duration       CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
     private final ManagedChannel channel;
 
@@ -44,6 +54,8 @@ public class MtlsClient {
         channel = NettyChannelBuilder.forAddress(address)
                                      //                                     .executor(executor)
                                      .withOption(ChannelOption.TCP_NODELAY, true)
+                                     .withOption(ChannelOption.CONNECT_TIMEOUT_MILLIS,
+                                                 (int) CONNECT_TIMEOUT.toMillis())
                                      .sslContext(supplier.forClient(clientAuth, alias, validator, MtlsServer.TL_SV1_3))
                                      .intercept(interceptors)
                                      .intercept(new ConcurrencyLimitClientInterceptor(limiter,

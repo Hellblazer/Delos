@@ -80,7 +80,10 @@ that for the committee a member is in, and for the next one as soon as the membe
 
 A connection to a member that is gone stays in the cache. gRPC waits longer after each time that it cannot connect, and
 fails all calls at once until then. So the cache has it try again when it is borrowed, at most once a second, and a member
-that is back can be called again within about a second.
+that is back can be called again within about a second. A try to connect to a host that is cut off is given up after five
+seconds, as the system would try the host again only after longer and longer pauses while all calls wait. For the same
+reason a connection is replaced once calls on it have waited for five seconds and nothing at all has come: TCP can leave it
+silent for up to two minutes after the member is back.
 
 ## Distributed Bloom Filter-Based Set Reconciliation
 

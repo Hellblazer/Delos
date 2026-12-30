@@ -65,6 +65,13 @@ public class ViewAssembly {
     /* Epochs to wait for the keys of the first committee chosen, and the most to wait for those of a later one */
     static final         int                           FIRST_WAIT    = 8;
     static final         int                           LONGEST_WAIT  = 64;
+    /*
+     * Epochs to wait for the keys still lacking once there are enough, as a seat without a key is a fault less that the next
+     * committee tolerates. A member outside of this one gets the block that tells of the choice by gossip, or after it was
+     * cut off for a moment with others that it missed, and then sends its key: about 2 seconds. This committee goes on with
+     * transactions meanwhile. If the member is gone, it is only that much later that the next one takes over
+     */
+    static final         int                           KEYS_WAIT     = 12;
     /* New attempts, without news of the membership, after which more of them in haste are of little use */
     static final         int                           LAST_IN_HASTE = 6;
     protected final      Transitions                   transitions;
@@ -613,7 +620,7 @@ public class ViewAssembly {
         public void chill() {
             countdown.set(-1);
             if (!ViewAssembly.this.checkAssembly()) {
-                countdown.set(2);
+                countdown.set(KEYS_WAIT);
             }
         }
 

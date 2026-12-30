@@ -33,6 +33,10 @@ import java.util.function.Supplier;
  * it calls more members than the target. Connections to the members in {@link #keep(Digest, Collection)} stay open
  * however long they are idle, and do not count.
  * <p>
+ * After a member was cut off for a moment, TCP can leave an old connection to it silent for about as long again, up to two
+ * minutes, though the member is back. So one on which calls have waited for {@link #SILENCE} without any answer is not lent
+ * again.
+ * <p>
  * To make a connection here is to make the object. gRPC connects at the first call, or for {@link #keep}, and goes on
  * trying by itself. So a member that cannot be reached shows in the calls, not here.
  *
@@ -43,6 +47,8 @@ public class ServerConnectionCache {
     private final static Logger log = LoggerFactory.getLogger(ServerConnectionCache.class);
     /** The least time between two tries to reach a member again that could not be reached, see reconnect */
     private final static Duration RECONNECT = Duration.ofSeconds(1);
+    /** As long as a call of Fireflies waits, which also has a silent connection replaced */
+    final static         Duration SILENCE   = Duration.ofSeconds(5);
 
     private final Map<Member, Connection>      cache   = new HashMap<>();
     private final Clock                        clock;
@@ -317,6 +323,10 @@ public class ServerConnectionCache {
             log.info("The keys were replaced of: {} so a new connection on: {}", to, member);
             return true;
         }
+        if (cached.isSilent()) {
+            log.info("Silent, so a new connection to: {} on: {}", to, member);
+            return true;
+        }
         return false;
     }
 
@@ -519,6 +529,8 @@ public class ServerConnectionCache {
         private volatile ManagedChannel           channel;
         private          Instant                  lastUsed; // guarded by the lock of the cache
         private          int                      lent;     // guarded by the lock of the cache
+        private          Instant                  silent;   // since when, or null. Guarded by this
+        private          int                      waiting;  // calls. Guarded by this
         private volatile boolean                  shut;
         private          boolean                  tried;    // guarded by connecting
 
@@ -527,6 +539,43 @@ public class ServerConnectionCache {
             this.member = member;
             this.endpoint = endpoint;
             this.identity = identity;
+        }
+
+        @Override
+        public synchronized void begins() {
+            waiting++;
+            if (silent == null) {
+                silent = Instant.now(clock);
+            }
+        }
+
+        @Override
+        public synchronized void hears() {
+            silent = waiting > 0 ? Instant.now(clock) : null;
+        }
+
+        /** After a call without an answer in time it stays silent until there is one to another */
+        @Override
+        public synchronized void ends(boolean inTime) {
+            waiting--;
+            if (inTime && waiting == 0) {
+                silent = null;
+            }
+        }
+
+        /** One that is just being made, or cannot be, is left to gRPC, see {@link #reconnect()} */
+        private boolean isSilent() {
+            synchronized (this) {
+                if (silent == null || Instant.now(clock).isBefore(silent.plus(SILENCE))) {
+                    return false;
+                }
+            }
+            var made = channel;
+            try {
+                return made != null && made.getState(false) == ConnectivityState.READY;
+            } catch (UnsupportedOperationException e) {
+                return false; // not all channels tell
+            }
         }
 
         @Override

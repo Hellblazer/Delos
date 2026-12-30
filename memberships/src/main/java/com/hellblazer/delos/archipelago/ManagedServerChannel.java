@@ -11,6 +11,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import io.grpc.*;
 import io.grpc.ForwardingClientCall.SimpleForwardingClientCall;
+import io.grpc.ForwardingClientCallListener.SimpleForwardingClientCallListener;
 import io.grpc.stub.AbstractStub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,7 +82,26 @@ public class ManagedServerChannel extends ManagedChannel {
             public void start(Listener<ResponseT> responseListener, Metadata headers) {
                 headers.put(Constants.METADATA_CONTEXT_KEY, qb64(context));
                 headers.put(Constants.METADATA_TARGET_KEY, qb64(delegate.getMember().getId()));
-                super.start(responseListener, headers);
+                delegate.begins();
+                super.start(new SimpleForwardingClientCallListener<>(responseListener) {
+                    @Override
+                    public void onHeaders(Metadata headers) {
+                        delegate.hears();
+                        super.onHeaders(headers);
+                    }
+
+                    @Override
+                    public void onMessage(ResponseT message) {
+                        delegate.hears();
+                        super.onMessage(message);
+                    }
+
+                    @Override
+                    public void onClose(Status status, Metadata trailers) {
+                        delegate.ends(status.getCode() != Status.Code.DEADLINE_EXCEEDED);
+                        super.onClose(status, trailers);
+                    }
+                }, headers);
             }
         };
     }

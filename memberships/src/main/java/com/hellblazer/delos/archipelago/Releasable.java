@@ -11,6 +11,19 @@ public interface Releasable {
 
     Member getMember();
 
+    /** A call on the connection begins */
+    void begins();
+
+    /** The member has answered on the connection, or said that it won't */
+    void hears();
+
+    /**
+     * A call on the connection is over
+     *
+     * @param inTime whether it was before its deadline
+     */
+    void ends(boolean inTime);
+
     void release();
 
     /** The next one to borrow gets another connection. Those that have this one keep it until they release it */

@@ -110,6 +110,21 @@ public class ViewAssemblyReselectionTest {
         assertEquals(first, one.getSlate().keySet());
     }
 
+    /** It was cut off, or got the block that tells of the choice by gossip. Without its key the committee tolerates less */
+    @Test
+    public void waitsForAMemberThatIsLate() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var first = one.chosen.getFirst().assembly().stream().sorted().toList();
+        first.stream().limit(3).forEach(id -> join(id, one));
+        epochs(ViewAssembly.KEYS_WAIT - 1, one);
+        assertFalse(one.completed, "did not wait");
+
+        join(first.getLast(), one);
+        assertTrue(one.completed, "waits for nobody");
+        assertTrue(one.getSlate().get(first.getLast()).getMember().getVm().hasConsensusKey());
+    }
+
     /** Slow and not dead: the last key comes while the members vote again */
     @Test
     public void theFirstCommitteeCanCompleteUntilThereIsAnother() {
@@ -123,7 +138,7 @@ public class ViewAssemblyReselectionTest {
 
         first.stream().sorted().skip(2).limit(1).forEach(id -> join(id, one));
         everyMemberProposes(again, one);
-        epochs(10, one);
+        epochs(ViewAssembly.KEYS_WAIT + 4, one);
 
         assertTrue(one.completed);
         assertEquals(1, one.chosen.size());
@@ -188,7 +203,7 @@ public class ViewAssemblyReselectionTest {
         var has = both;
         last.stream().filter(id -> !has.contains(id)).sorted().limit(3 - Math.min(3, has.size())).forEach(
         id -> join(id, one));
-        epochs(10, one);
+        epochs(ViewAssembly.KEYS_WAIT + 4, one);
 
         assertTrue(one.completed);
         has.forEach(id -> assertTrue(one.getSlate().get(id).getMember().getVm().hasConsensusKey()));
@@ -301,7 +316,7 @@ public class ViewAssemblyReselectionTest {
         // One more is dead. The change still takes some epochs, and is not to be made at rest
         one.chosen.getLast().assembly().stream().sorted().limit(3).forEach(id -> join(id, one));
         assertFalse(one.isWaitingLong());
-        epochs(10, one);
+        epochs(ViewAssembly.KEYS_WAIT + 4, one);
         assertTrue(one.completed);
     }
 
