@@ -191,19 +191,26 @@ public class BlockChainStateHolder {
      * Add a block to the pending queue (non-blocking). A full queue first gives up the blocks this node already has, or
      * is about to join from, then the blocks of later views, and then the highest. The lowest are those needed next, and
      * anyone can make up a block of a later view, as this node does not know the committee that would certify it. These
-     * get half of the queue at most.
+     * get half of the queue at most. A block that waits already is not added again.
      *
      * @param block the block to add
-     * @return true if added, false if there is no room for it
+     * @return true if it waits now, false if there is no room for it
      */
     public boolean addPending(HashedCertifiedBlock block) {
         var applied = head.get();
         var height = applied == null || applied.height() == null ? joiningFrom : applied.height();
         var began = view.get();
         var present = began == null ? null : began.height();
-        return pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0,
+        return pending.contains(b -> isCopy(b, block)) || pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0,
                                                b -> present != null && ULong.valueOf(b.block.getHeader().getLastReconfig())
                                                                             .compareTo(present) > 0);
+    }
+
+    /** A block with other certifications is no copy: those of one can be made up */
+    private static boolean isCopy(HashedCertifiedBlock a, HashedCertifiedBlock b) {
+        return a.height().equals(b.height()) && a.hash.equals(b.hash) && a.certifiedBlock.getCertificationsList()
+                                                                                       .equals(
+                                                                                       b.certifiedBlock.getCertificationsList());
     }
 
     /**

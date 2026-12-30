@@ -126,7 +126,7 @@ The naming reflects what the protocol provides:
 - Message deduplication via content-addressed hashing
 - Age-based message expiry and garbage collection
 - Verification by the adapter of whoever uses it. A message is passed on only once it is found genuine. One of which that
-  cannot be told yet is delivered, but not passed on, and is judged again in each round
+  cannot be told yet is delivered, but not passed on, and is judged again when the adapter has learned more
 - A limit on the messages of one source in a round, if the adapter names sources
 - Bloom filter-based set reconciliation for efficient synchronization
 - A buffer limited in the number of messages and in their bytes. When it is full, the member that brought the most gives
@@ -138,7 +138,7 @@ The naming reflects what the protocol provides:
 - Where messages have an order, a member can say up to which position it needs none, and is not sent those. It passes on
   only what it was sent
 - Where messages have an order, the first at a position is passed on to three others as it comes in, and does not wait for
-  the next round
+  the next round. A member keeps five genuine messages of a position at most, besides its own
 
 ### Implementation
 

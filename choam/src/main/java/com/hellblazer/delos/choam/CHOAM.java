@@ -1036,14 +1036,16 @@ public class CHOAM implements ConsensusEngine {
 
     /** The view and its committee are in place: gossip can tell of the blocks of this view whether they are genuine */
     private void present() {
-        presentView = new PresentView(blockChainState.getView(), committeeState.getCommittee());
+        var view = blockChainState.getView();
+        presentView = new PresentView(view, committeeState.getCommittee(), seatsOf(view).size());
         Threads.start(scheduler, combine::recheck);
     }
 
     /**
      * What gossip makes of a block that has the body its header names. Anyone can make one up, so it is passed on only if
      * the committee of its view has certified it, or if this node has it in its chain. That cannot be told of a block of a
-     * later view, nor of any but the genesis before this node is in a view.
+     * later view, nor of any but the genesis before this node is in a view. A block of its chain can come with other
+     * certifications. Such a copy is of no use to others, and there can be any number of them, so it is not passed on.
      */
     Verdict judge(CertifiedBlock certified) {
         var block = new HashedCertifiedBlock(params.digestAlgorithm(), certified);
@@ -1052,7 +1054,11 @@ public class CHOAM implements ConsensusEngine {
         if (present == null || committee == null || committee instanceof GenesisFormation) {
             if (block.height().equals(ULong.MIN) && committee instanceof GenesisFormation formation
             && formation.genesis() != null) {
-                return formation.genesis().hash.equals(block.hash) ? Verdict.GENUINE : Verdict.FALSE;
+                if (!formation.genesis().hash.equals(block.hash)) {
+                    return Verdict.FALSE;
+                }
+                return haveSame(formation.genesis().certifiedBlock.getCertificationsList(), certified)
+                       || isCertifiedByFounders(block) ? Verdict.GENUINE : Verdict.UNKNOWN;
             }
             return Verdict.UNKNOWN;
         }
@@ -1061,18 +1067,50 @@ public class CHOAM implements ConsensusEngine {
         var head = blockChainState.getHead().height();
         if (height.compareTo(began) <= 0 || head != null && height.compareTo(head) <= 0) {
             var known = store.hash(height);
-            if (known != null) {
-                return known.equals(block.hash) ? Verdict.GENUINE : Verdict.FALSE;
+            if (known != null && !known.equals(block.hash)) {
+                return Verdict.FALSE;
             }
             if (height.compareTo(began) <= 0) {
-                return Verdict.UNKNOWN; // not kept here
+                return known != null && (haveSame(store.certifications(height), certified) || isCertifiedByItsView(block))
+                       ? Verdict.GENUINE : Verdict.UNKNOWN;
             }
         }
         var view = ULong.valueOf(block.block.getHeader().getLastReconfig());
         if (view.compareTo(began) > 0) {
             return view.compareTo(height) < 0 ? Verdict.UNKNOWN : Verdict.FALSE;
         }
-        return view.equals(began) && present.committee.validate(block) ? Verdict.GENUINE : Verdict.FALSE;
+        // A signature is checked only for as many certifications as the committee can give
+        return view.equals(began) && certified.getCertificationsCount() <= present.seats
+               && present.committee.validate(block) ? Verdict.GENUINE : Verdict.FALSE;
+    }
+
+    private static boolean haveSame(List<Certification> certifications, CertifiedBlock block) {
+        return certifications != null && certifications.size() == block.getCertificationsCount()
+               && new HashSet<>(certifications).equals(new HashSet<>(block.getCertificationsList()));
+    }
+
+    private boolean isCertifiedByFounders(HashedCertifiedBlock genesis) {
+        // A founder that did not know enough of the others has kept several of one, as it could not tell the good one
+        return genesis.certifiedBlock.getCertificationsCount()
+               <= seatsOf(genesis).size() * BatchVerificationHelper.MAX_ATTEMPTS_PER_WITNESS
+               && Committee.isCertifiedGenesis(genesis, params, log);
+    }
+
+    /** @param block of the chain of this node, at or below the one that began the present view */
+    private boolean isCertifiedByItsView(HashedCertifiedBlock block) {
+        if (block.height().equals(ULong.MIN)) {
+            return isCertifiedByFounders(block);
+        }
+        var stored = store.getCertifiedBlock(ULong.valueOf(block.block.getHeader().getLastReconfig()));
+        if (stored == null) {
+            return false; // this node joined after that view had begun
+        }
+        var view = new HashedCertifiedBlock(params.digestAlgorithm(), stored);
+        var seats = seatsOf(view).size();
+        return block.certifiedBlock.getCertificationsCount() <= seats
+               && StoredChain.certifications(block, view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                                            : view.block.getReconfigure(),
+                                             params.member().getId()) > Committee.toleranceOf(seats);
     }
 
     /** @return the block after the head, if this node got it other than by gossip, or null */
@@ -1868,7 +1906,8 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * How gossip handles blocks. It refuses one without the body that its header names. None has a former hash, since no build that knew blocks by another one takes part. The
+     * How gossip handles blocks. It refuses one without the body that its header names, and one with a certification that
+     * is larger than any can be. None has a former hash, since no build that knew blocks by another one takes part. The
      * function that says so has to stay: gossip looks up the present hash in another way where there is none.
      *
      * @param judge what to make of the others
@@ -1892,6 +1931,9 @@ public class CHOAM implements ConsensusEngine {
                                      Function<CertifiedBlock, Verdict> judge) {
         try {
             var block = CertifiedBlock.parseFrom(any);
+            if (block.getCertificationsList().stream().anyMatch(c -> c.getSerializedSize() > GenesisExchange.MAX_CERTIFICATION)) {
+                return Verdict.FALSE;
+            }
             return HashedBlock.hasOwnBody(block.getBlock(), digestAlgorithm) ? judge.apply(block) : Verdict.FALSE;
         } catch (InvalidProtocolBufferException e) {
             log.debug("Not a block, dropped");
@@ -2049,7 +2091,7 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /** The block that began the view this node is in, and the committee that certifies the blocks after it */
-    private record PresentView(HashedCertifiedBlock view, Committee committee) {
+    private record PresentView(HashedCertifiedBlock view, Committee committee, int seats) {
     }
 
     /** Blocks stored before they are applied, and the committee that certifies them, or null if they are to be validated */

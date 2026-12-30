@@ -290,6 +290,16 @@ public class BoundedPriorityBlockingQueue<T> {
         }
     }
 
+    /** @return true if an element of this queue matches */
+    public boolean contains(Predicate<? super T> matching) {
+        lock.lock();
+        try {
+            return queue.stream().anyMatch(matching);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /**
      * Returns the number of elements in this queue.
      *

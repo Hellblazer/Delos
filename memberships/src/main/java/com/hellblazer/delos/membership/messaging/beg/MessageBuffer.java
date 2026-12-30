@@ -54,6 +54,12 @@ public class MessageBuffer {
      */
     static final int MAX_RECONCILED_BYTES = 3584 * 1024;
 
+    /**
+     * So many genuine messages of one position are taken from others in the time that a message is kept. They say the same,
+     * and whoever passes one on may be able to change it so that it is another one and still genuine
+     */
+    public static final int MAX_VERSIONS = 5;
+
     // With the seed of a filter, what that filter holds if its sender knows messages by their present hash, and not
     // only by the former one
     private static final Digest PRESENT_HASHES = DigestAlgorithm.DEFAULT.digest("beg: present message hashes");
@@ -85,6 +91,12 @@ public class MessageBuffer {
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
     /** How many messages each member has brought in this round that were not genuine, and those not verified yet */
     private final Map<Digest, AtomicInteger> unverified         = new ConcurrentHashMap<>();
+    /** How many messages each member has brought in this round of positions that had enough */
+    private final Map<Digest, AtomicInteger> superfluous        = new ConcurrentHashMap<>();
+    /** The genuine messages that others brought of each position. They count for as long as they could be kept */
+    private final Map<Long, Versions>        versions           = new ConcurrentHashMap<>();
+    /** How often the adapter has learned something by which it can judge more messages */
+    private final AtomicInteger              learned            = new AtomicInteger();
 
     /**
      * Immutable message state with thread-safe age tracking.
@@ -98,11 +110,13 @@ public class MessageBuffer {
      * @param since      the round it came in
      * @param verdict    what the adapter makes of it, or null while it has yet to be judged. Only what is genuine is passed
      *                   on
+     * @param learned    what the count of that name was before the message was judged
      */
     record State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, AtomicInteger age,
-                 Digest from, int since, AtomicReference<Verdict> verdict) {
+                 Digest from, int since, AtomicReference<Verdict> verdict, AtomicInteger learned) {
         State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, Digest from, int since) {
-            this(hash, formerHash, position, msg, new AtomicInteger(msg.getAge()), from, since, new AtomicReference<>());
+            this(hash, formerHash, position, msg, new AtomicInteger(msg.getAge()), from, since, new AtomicReference<>(),
+                 new AtomicInteger());
         }
 
         boolean isGenuine() {
@@ -170,6 +184,8 @@ public class MessageBuffer {
         evicted.clear();
         sourceMessageCount.clear();
         unverified.clear();
+        superfluous.clear();
+        versions.clear();
     }
 
     /**
@@ -325,18 +341,23 @@ public class MessageBuffer {
         }
     }
 
-    /** Judge again what the adapter could not tell of, and deliver what it now finds genuine */
+    /** The adapter has learned something: judge again what it could not tell of, and deliver what it now finds genuine */
     public void recheck() {
+        learned.incrementAndGet();
+        judgeAgain();
+    }
+
+    /** Judge again what was judged before the adapter learned the last it did. It would make the same of the others */
+    public void judgeAgain() {
         var found = new ArrayList<Msg>();
         for (var s : state.values()) {
-            if (s.verdict.get() != Verdict.UNKNOWN) {
+            if (s.verdict.get() != Verdict.UNKNOWN || s.learned.get() == learned.get()) {
                 continue;
             }
             var verdict = judge(s);
             if (verdict == Verdict.FALSE) {
                 refuse(s);
-            } else if (verdict == Verdict.GENUINE && isWithinLimit(s)
-            && s.verdict.compareAndSet(Verdict.UNKNOWN, Verdict.GENUINE)) {
+            } else if (verdict == Verdict.GENUINE && accept(s)) {
                 genuine.accept(s);
                 var msg = toDeliver(s);
                 if (msg != null) {
@@ -350,6 +371,7 @@ public class MessageBuffer {
     }
 
     private Verdict judge(State s) {
+        s.learned.set(learned.get()); // before, as it may learn meanwhile
         var verdict = read(adapter.verifier(), s.msg.getContent());
         return verdict == null ? Verdict.FALSE : verdict;
     }
@@ -367,6 +389,16 @@ public class MessageBuffer {
      * yet. If not, removes the entry from state that was added during dedup.
      */
     private boolean verifyAndTrack(State s) {
+        if (isSuperfluous(s)) {
+            // The others would bring it again if its hash were not kept. But anyone can make up any number of them, and
+            // their hashes are not to displace those of genuine messages
+            if (superfluous.computeIfAbsent(s.from, _ -> new AtomicInteger()).incrementAndGet() <= maxMessages) {
+                forget(s, s.age.get());
+            } else {
+                drop(s);
+            }
+            return false;
+        }
         // Counted before the check, as one can bring many at the same time, and taken back if the message is genuine. One
         // of which that cannot be told yet counts, as it can be made up
         final var brought = unverified.computeIfAbsent(s.from, _ -> new AtomicInteger());
@@ -391,10 +423,9 @@ public class MessageBuffer {
             return true;
         }
         brought.decrementAndGet();
-        if (!isWithinLimit(s)) {
+        if (!accept(s)) {
             return false;
         }
-        s.verdict.set(verdict);
         genuine.accept(s);
         return true;
     }
@@ -418,6 +449,30 @@ public class MessageBuffer {
             }
         }
         return true;
+    }
+
+    /** @return true if the message is genuine from now on, and was not before */
+    private boolean accept(State s) {
+        synchronized (s.verdict) { // two can judge it at the same time
+            if (s.isGenuine() || !isWithinLimit(s)) {
+                return false;
+            }
+            var position = s.position.get();
+            if (position != null
+            && versions.merge(position, new Versions(1, round.get()), (v, _) -> v.another()).count > MAX_VERSIONS) {
+                forget(s, s.age.get());
+                return false;
+            }
+            s.verdict.set(Verdict.GENUINE);
+            return true;
+        }
+    }
+
+    /** Whether as many genuine messages of its position have come as are kept, so that this one need not be judged */
+    private boolean isSuperfluous(State s) {
+        var position = s.position.get();
+        var had = position == null ? null : versions.get(position);
+        return had != null && had.count >= MAX_VERSIONS;
     }
 
     /** As if it had never come. A full buffer may have dropped it before it was verified, and would not take it again */
@@ -572,6 +627,7 @@ public class MessageBuffer {
         s.verdict.set(Verdict.GENUINE);
         state.put(hash, s);
         genuine.accept(s);
+        gc();
         log.trace("Send message:{} on: {}", hash, member.getId());
         return message;
     }
@@ -590,12 +646,14 @@ public class MessageBuffer {
         // Reset per-source rate limits each round (Delos-d1an)
         sourceMessageCount.clear();
         unverified.clear();
+        superfluous.clear();
         if (!tickGate.tryAcquire()) {
             log.trace("Unable to acquire tick gate for: {} tick already in progress on: {}", contextId,
                       memberId);
             return;
         }
         try {
+            trimEvicted();
             final var maxAge = this.maxAge.getAsInt();
             var trav = state.entrySet().iterator();
             int gcd = 0;
@@ -609,6 +667,7 @@ public class MessageBuffer {
                     next.age.incrementAndGet();
                 }
             }
+            versions.values().removeIf(v -> round.get() - v.since > maxAge);
             evicted.values().removeIf(e -> e.age.getAndIncrement() >= maxAge);
             if (gcd != 0)
                 log.trace("GC'ing: {} on: {}", gcd, memberId);
@@ -673,11 +732,23 @@ public class MessageBuffer {
             var s = most.state;
             count--;
             bytes -= s.size();
-            evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
-            if (!state.remove(s.hash, s)) {
-                evicted.remove(s.hash); // refused meanwhile, and it can come again
-            }
+            forget(s, most.age);
         }
+        trimEvicted();
+    }
+
+    /** Keep only the hash */
+    private void forget(State s, int age) {
+        evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(age)));
+        if (!state.remove(s.hash, s)) {
+            evicted.remove(s.hash); // refused meanwhile, and it can come again
+        }
+        if (evicted.size() > 2 * bufferSize) {
+            trimEvicted();
+        }
+    }
+
+    private void trimEvicted() {
         var excess = evicted.size() - bufferSize;
         if (excess > 0) {
             evicted.entrySet()
@@ -686,6 +757,13 @@ public class MessageBuffer {
                    .sorted(Map.Entry.<Digest, Integer>comparingByValue().reversed())
                    .limit(excess)
                    .forEach(e -> evicted.remove(e.getKey()));
+        }
+    }
+
+    /** @param since the round in which the first came. The age that a message is said to have can be made up */
+    private record Versions(int count, int since) {
+        Versions another() {
+            return new Versions(count + 1, since);
         }
     }
 

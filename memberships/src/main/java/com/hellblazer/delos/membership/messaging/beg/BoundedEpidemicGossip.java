@@ -162,7 +162,14 @@ public class BoundedEpidemicGossip {
             context.getId(),
             this::deliver
         );
-        buffer.onGenuine(this::push);
+        buffer.onGenuine(state -> {
+            try {
+                push(state);
+            } catch (RuntimeException e) {
+                // it is delivered here all the same, and the others get it in the rounds
+                log.warn("Cannot pass on a message at once on: {}", member.getId(), e);
+            }
+        });
         this.comm = communications.create(member, context.getId(), new Service(),
                                           r -> new BegServer(communications.getClientIdentityProvider(), metrics, r),
                                           getCreate(metrics), Gossip.getLocalLoopback(member));
@@ -228,14 +235,18 @@ public class BoundedEpidemicGossip {
     }
 
     /**
-     * Judge again the messages of which the adapter could not tell yet whether they are genuine. It is done in each round,
-     * and can be called when the adapter has learned what it lacked.
+     * Judge again the messages of which the adapter could not tell yet whether they are genuine. To be called when the
+     * adapter has learned what it lacked. Nothing is judged again before.
      */
     public void recheck() {
+        whileStarted(buffer::recheck);
+    }
+
+    private void whileStarted(Runnable action) {
         receiving.readLock().lock();
         try {
             if (started.get()) {
-                buffer.recheck();
+                action.run();
             }
         } finally {
             receiving.readLock().unlock();
@@ -648,6 +659,10 @@ public class BoundedEpidemicGossip {
         Thread.ofVirtual().start(Utils.wrapped(() -> {
             for (var next = nextFor(with); !next.isEmpty(); next = nextFor(with)) {
                 if (next.stream().mapToLong(MessageBuffer.State::size).sum() > PUSHED_BYTES) {
+                    var underWay = this.underWay.get(new Exchange(with.getId(), ring));
+                    if (underWay != null) {
+                        underWay.join(); // it may have compared the messages before these came up
+                    }
                     exchange(with, ring).join();
                 } else {
                     send(next.stream().map(MessageBuffer.State::buildWithCurrentAge).toList(), with, ring);
@@ -792,7 +807,7 @@ public class BoundedEpidemicGossip {
             if (started.get()) {
                 buffer.tick();
                 try {
-                    recheck();
+                    whileStarted(buffer::judgeAgain); // what came in while the adapter was learning
                 } catch (Throwable t) {
                     log.error("Error judging messages again on: {}", member.getId(), t);
                 }

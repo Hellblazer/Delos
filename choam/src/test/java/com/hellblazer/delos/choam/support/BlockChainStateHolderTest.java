@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Executions;
 import com.hellblazer.delos.choam.proto.Header;
@@ -204,7 +205,7 @@ public class BlockChainStateHolderTest {
         holder.setHead(createBlock(10));
         holder.setView(createBlock(10));
         for (int i = 0; i < 200; i++) {
-            assertEquals(i < 50, holder.addPending(createBlock(13, 12, 0)), "half of the queue: " + i);
+            assertEquals(i < 50, holder.addPending(createBlock(13, 12, i + 1)), "half of the queue: " + i);
         }
         for (int i = 0; i < 100; i++) {
             assertTrue(holder.addPending(createBlock(20 + i, 10, 0)), "of the present view: " + i);
@@ -281,6 +282,22 @@ public class BlockChainStateHolderTest {
     /**
      * Helper to create a mock HashedCertifiedBlock at given height.
      */
+    /** Gossip delivers some blocks twice */
+    @Test
+    public void aBlockWaitsOnce() {
+        var holder = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 10);
+        assertTrue(holder.addPending(createBlock(1)));
+        assertTrue(holder.addPending(createBlock(1)));
+        assertEquals(1, holder.getPendingSize());
+
+        var other = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, createBlock(1).certifiedBlock.toBuilder()
+                                                                                                    .addCertifications(
+                                                                                                    Certification.getDefaultInstance())
+                                                                                                    .build());
+        assertTrue(holder.addPending(other));
+        assertEquals(2, holder.getPendingSize(), "with other certifications");
+    }
+
     private HashedCertifiedBlock createBlock(long height) {
         return createBlock(height, 0, 0);
     }

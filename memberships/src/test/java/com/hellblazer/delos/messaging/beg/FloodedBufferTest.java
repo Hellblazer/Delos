@@ -10,15 +10,19 @@ package com.hellblazer.delos.messaging.beg;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
 import com.hellblazer.delos.membership.messaging.beg.MessageBuffer;
 import com.hellblazer.delos.messaging.proto.AgedMessage;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
+import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
@@ -95,6 +99,108 @@ public class FloodedBufferTest {
         buffer.recheck();
         assertEquals(List.of("later", "later"), delivered);
         assertEquals(List.of("later"), passedOn(buffer));
+    }
+
+    @Test
+    public void isJudgedAgainOnlyOnceThereIsSomethingNew() {
+        var judged = new AtomicInteger();
+        var buffer = buffer(1024 * 1024, _ -> {
+            judged.incrementAndGet();
+            return Verdict.UNKNOWN;
+        });
+        buffer.receive(List.of(message("later", 10)), CORRECT);
+        buffer.judgeAgain();
+        buffer.judgeAgain();
+        assertEquals(1, judged.get());
+        buffer.recheck();
+        buffer.judgeAgain();
+        assertEquals(2, judged.get());
+    }
+
+    /** The adapter may learn what it lacks while it judges a message, and it can be too late for that one */
+    @Test
+    public void isJudgedAgainIfTheAdapterLearnsMeanwhile() {
+        var own = new MessageBuffer[1];
+        own[0] = buffer(1024 * 1024, _ -> {
+            if (later == Verdict.GENUINE) {
+                return Verdict.GENUINE;
+            }
+            later = Verdict.GENUINE;
+            own[0].recheck();
+            return Verdict.UNKNOWN;
+        });
+        own[0].receive(List.of(message("one", 10)), CORRECT);
+        assertEquals(List.of(), passedOn(own[0]));
+        own[0].judgeAgain();
+        assertEquals(List.of("one"), passedOn(own[0]));
+    }
+
+    /** They all say the same, and one member can make any number of them */
+    @Test
+    public void onlySomeOfTheSamePositionAreKept() {
+        var buffer = new MessageBuffer(100, 0.0000125, 100, 1024, 1024 * 1024, () -> MAX_AGE,
+                                       new MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
+                                                          _ -> List.of(), (_, any) -> any,
+                                                          AgedMessageOrBuilder::getContent, null,
+                                                          any -> nameOf(any).startsWith("same") ? 1L : 2L), null, CORRECT,
+                                       CORRECT, messages -> messages.forEach(m -> delivered.add(nameOf(m.content()))));
+        buffer.receive(messages("same", 50, 20), FLOODING);
+        buffer.receive(messages("same", 50, 20), CORRECT);
+        buffer.receive(messages("next", 2, 20), CORRECT);
+        assertEquals(MessageBuffer.MAX_VERSIONS + 2, buffer.size());
+        assertEquals(MessageBuffer.MAX_VERSIONS + 2, delivered.size());
+
+        IntStream.range(0, MAX_AGE + 1).forEach(_ -> buffer.tick());
+        buffer.receive(messages("same again", 50, 20), FLOODING);
+        assertEquals(MessageBuffer.MAX_VERSIONS, buffer.size(), "once the first are gone");
+    }
+
+    /** The age is what the one that brings a message says. Those above the limit are not even judged */
+    @Test
+    public void copiesThatSayTheyAreOldCountAsLong() {
+        var judged = new AtomicInteger();
+        var buffer = new MessageBuffer(100, 0.0000125, 100, 1024, 1024 * 1024, () -> MAX_AGE,
+                                       new MessageAdapter(_ -> {
+                                           judged.incrementAndGet();
+                                           return Verdict.GENUINE;
+                                       }, DigestAlgorithm.DEFAULT::digest, _ -> List.of(), (_, any) -> any,
+                                                          AgedMessageOrBuilder::getContent, null, _ -> 1L), null, CORRECT,
+                                       CORRECT, messages -> messages.forEach(m -> delivered.add(nameOf(m.content()))));
+        for (int i = 0; i < MAX_AGE; i++) {
+            for (var message : messages("round" + i + "-", 20, 20)) {
+                buffer.receive(List.of(message.toBuilder().setAge(MAX_AGE).build()), FLOODING);
+            }
+            buffer.tick();
+        }
+        assertEquals(MessageBuffer.MAX_VERSIONS, delivered.size());
+        assertEquals(MessageBuffer.MAX_VERSIONS, judged.get());
+    }
+
+    /** A full buffer keeps the hashes of what it dropped, or that would be delivered again */
+    @Test
+    public void copiesDoNotDisplaceTheHashesOfGenuineMessages() {
+        var buffer = new MessageBuffer(100, 0.0000125, 10, 1024, 1024, () -> MAX_AGE,
+                                       new MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
+                                                          _ -> List.of(), (_, any) -> any,
+                                                          AgedMessageOrBuilder::getContent, null,
+                                                          any -> nameOf(any).startsWith("copy") ? 1L : null), null, CORRECT,
+                                       CORRECT, messages -> messages.forEach(m -> delivered.add(nameOf(m.content()))));
+        var genuine = messages("genuine", 10, 500).stream().map(m -> m.toBuilder().setAge(1).build()).toList();
+        buffer.receive(genuine, CORRECT);
+        for (int i = 0; i < 100; i++) {
+            buffer.receive(messages("copy" + i + "-", 10, 20), FLOODING);
+        }
+        buffer.receive(genuine, CORRECT);
+        assertEquals(10, delivered.stream().filter(d -> d.startsWith("genuine")).count());
+    }
+
+    @Test
+    public void theBytesOfItsOwnMessagesAreLimited() {
+        var buffer = buffer(1024 * 1024, _ -> Verdict.GENUINE);
+        for (var message : messages("own", 20, 300 * 1024)) {
+            buffer.send(message.getContent(), new SigningMemberImpl(Utils.getMember(0), ULong.MIN));
+        }
+        assertTrue(buffer.bytes() <= 1024 * 1024, "bytes: " + buffer.bytes());
     }
 
     @Test

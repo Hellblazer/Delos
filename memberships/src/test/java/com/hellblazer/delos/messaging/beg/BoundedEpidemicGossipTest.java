@@ -9,6 +9,7 @@ package com.hellblazer.delos.messaging.beg;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.StaticContext;
@@ -44,6 +45,8 @@ import org.junit.jupiter.api.Timeout;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -319,6 +322,39 @@ class BoundedEpidemicGossipUnitTest {
         publisher.publish(numbered(40, 0));
         Utils.waitForCondition(20_000, () -> received.contains("1<40"));
         assertThat(received).contains("1<40");
+    }
+
+    /** The members may change at that moment */
+    @Test
+    void isDeliveredEvenIfItCannotBePassedOn() throws Exception {
+        var received = new ConcurrentLinkedQueue<String>();
+        var changing = new AtomicBoolean();
+        var group = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1,
+                                              new ArrayList<Member>(members.subList(0, 4)), 3);
+        @SuppressWarnings("unchecked")
+        var context = (Context<Member>) Proxy.newProxyInstance(Context.class.getClassLoader(),
+                                                               new Class<?>[] { Context.class }, (_, method, args) -> {
+            if (changing.get() && method.getName().equals("successors")) {
+                throw new IndexOutOfBoundsException("no such ring");
+            }
+            return method.invoke(group, args);
+        });
+        var router = new LocalServer(UUID.randomUUID().toString(), members.getFirst()).router(
+        ServerConnectionCache.newBuilder(), executor);
+        routers.add(router);
+        router.start();
+        var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
+                                                               _ -> List.of(), (_, any) -> any,
+                                                               AgedMessageOrBuilder::getContent, null,
+                                                               any -> Long.valueOf(textOf(any).trim()));
+        var gossip = new BoundedEpidemicGossip(context, members.getFirst(), Parameters.newBuilder().build(), router, null,
+                                               adapter);
+        gossip.registerHandler((_, messages) -> messages.forEach(m -> received.add(textOf(m.content()).trim())));
+        broadcasters.add(gossip);
+        gossip.start(Duration.ofMinutes(10));
+        changing.set(true);
+        gossip.publish(numbered(1, 0), true);
+        assertThat(received).containsExactly("1");
     }
 
     private static ByteMessage numbered(int number, int spaces) {

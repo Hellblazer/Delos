@@ -15,6 +15,7 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.Executions;
@@ -22,6 +23,7 @@ import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
@@ -187,6 +189,41 @@ public class ForgedBlocksTest {
                      "in the view that it would begin");
         assertEquals(Verdict.UNKNOWN, member.judge(forge(member, height + 9, height + 5, 1, signatures)),
                      "of a later view");
+    }
+
+    /** Else one block could be made into any number of others, each as genuine */
+    @Test
+    public void aGenuineBlockHasNoMadeUpCertifications() throws Exception {
+        start();
+        var member = choams.getFirst();
+        submit(member, "one");
+        var head = member.blockChainState().getHead().certifiedBlock;
+        var genesis = member.blockChainState().getGenesis().certifiedBlock;
+        var made = Certification.newBuilder()
+                                .setId(ALGO.getLast().toDigeste())
+                                .setSignature(head.getCertifications(0).getSignature())
+                                .build();
+
+        var more = head.toBuilder();
+        while (more.getCertificationsCount() <= CARDINALITY) {
+            more.addCertifications(made);
+        }
+        assertEquals(Verdict.FALSE, member.judge(more.build()), "more than the committee can give");
+        assertEquals(Verdict.FALSE, member.judge(head.toBuilder().clearCertifications().addCertifications(made).build()),
+                     "of the head, with a made up one alone");
+        assertEquals(Verdict.UNKNOWN, member.judge(genesis.toBuilder().clearCertifications().addCertifications(made).build()),
+                     "of the block that began the view, with a made up one alone");
+        assertEquals(Verdict.UNKNOWN, member.judge(genesis.toBuilder().clearCertifications().build()),
+                     "of the block that began the view, with none");
+        var reversed = genesis.toBuilder().clearCertifications();
+        genesis.getCertificationsList().reversed().forEach(reversed::addCertifications);
+        assertEquals(Verdict.GENUINE, member.judge(reversed.build()), "in another order");
+
+        var large = made.toBuilder().setSignature(Sig.newBuilder().addSignatures(ByteString.copyFrom(new byte[4096])));
+        var any = CHOAM.gossipAdapter(ALGO, _ -> Verdict.GENUINE).verifier();
+        assertEquals(Verdict.GENUINE, any.apply(head.toByteString()));
+        assertEquals(Verdict.FALSE, any.apply(head.toBuilder().addCertifications(large).build().toByteString()),
+                     "with one that is too large");
     }
 
     /** Before a member is in a view it can only tell which block is the genesis */
