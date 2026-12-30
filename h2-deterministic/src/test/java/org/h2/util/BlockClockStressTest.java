@@ -34,8 +34,6 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class BlockClockStressTest {
 
-    private static final long TXN_INCREMENT = (1L << 31) - 1;
-
     /**
      * Test 1: 100 threads calling incrementHeight() and incrementTxn() concurrently.
      * Verify blockTime() always returns valid (height, txn) pairs with no corruption.
@@ -205,9 +203,9 @@ public class BlockClockStressTest {
                             }
                         }
 
-                        // Verify txn is always TXN_INCREMENT after height changes
+                        // Verify txn is always 0 after height changes
                         if (previousTime != null && currentTime.height() > previousTime.height()) {
-                            // Height increased, txn should be reset to TXN_INCREMENT
+                            // Height increased, txn should be reset to 0
                             // BUT: Due to concurrency, we might observe intermediate states
                             // So we only flag if txn is completely wrong (not a valid value)
                             if (currentTime.txn() < 0 || currentTime.txn() > 0xFFFFFFFFL) {
@@ -355,12 +353,12 @@ public class BlockClockStressTest {
         // Verify initial state
         BlockTime bt0 = clock.blockTime();
         assertEquals(0, bt0.height(), "Initial height should be 0");
-        assertEquals(TXN_INCREMENT, bt0.txn(), "Initial txn should be TXN_INCREMENT");
+        assertEquals(0, bt0.txn(), "Initial txn should be 0");
 
-        clock.incrementHeight();  // height=1, txn=TXN_INCREMENT
+        clock.incrementHeight();  // height=1, txn=0
         BlockTime bt1 = clock.blockTime();
         assertEquals(1, bt1.height(), "Height should be 1");
-        assertEquals(TXN_INCREMENT, bt1.txn(), "Txn should be TXN_INCREMENT");
+        assertEquals(0, bt1.txn(), "Txn should be 0");
 
         clock.incrementTxn();
         BlockTime bt2 = clock.blockTime();
@@ -368,10 +366,10 @@ public class BlockClockStressTest {
         assertTrue(bt2.txn() > bt1.txn(), "Txn should have increased");
         assertTrue(bt1.isBefore(bt2), "bt1 should be before bt2");
 
-        clock.incrementHeight();  // height=2, txn=TXN_INCREMENT
+        clock.incrementHeight();  // height=2, txn=0
         BlockTime bt3 = clock.blockTime();
         assertEquals(2, bt3.height(), "Height should be 2");
-        assertEquals(TXN_INCREMENT, bt3.txn(), "Txn should reset to TXN_INCREMENT");
+        assertEquals(0, bt3.txn(), "Txn should reset to 0");
         assertTrue(bt2.isBefore(bt3), "bt2 should be before bt3");
 
         // Test 3: Instant (deprecated) still works for compatibility

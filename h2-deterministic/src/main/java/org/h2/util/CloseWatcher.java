@@ -51,12 +51,8 @@ public class CloseWatcher extends PhantomReference<Object> {
 
     /**
      * Check for an collected object.
-     * <p>
-     * Polls the reference queue for CloseWatcher instances whose referents have been
-     * garbage collected. If a watcher is found and its closeable is still non-null,
-     * it indicates a resource leak (object was garbage collected without being closed).
      *
-     * @return the first watcher with an unclosed resource, or null if none found
+     * @return the first watcher
      */
     public static CloseWatcher pollUnclosed() {
         while (true) {
@@ -64,8 +60,9 @@ public class CloseWatcher extends PhantomReference<Object> {
             if (cw == null) {
                 return null;
             }
-            // Remove from tracking set. refs is final and non-null, so no null check needed.
-            refs.remove(cw);
+            if (refs != null) {
+                refs.remove(cw);
+            }
             if (cw.closeable != null) {
                 return cw;
             }
@@ -101,7 +98,7 @@ public class CloseWatcher extends PhantomReference<Object> {
      */
     public static void unregister(CloseWatcher w) {
         if (w == null) {
-            return;
+            return; // Delos: a connection that was made from a session has none
         }
         w.closeable = null;
         refs.remove(w);

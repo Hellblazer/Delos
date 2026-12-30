@@ -148,7 +148,8 @@ public final class ValueNumeric extends ValueBigDecimalBase {
 
     @Override
     public int hashCode() {
-        return getClass().hashCode() * 31 + value.hashCode();
+        // Delos: the hash of a class differs between processes, and ANALYZE counts distinct values by their hash
+        return NUMERIC * 31 + value.hashCode();
     }
 
     @Override

@@ -208,6 +208,8 @@ public class ReadOnlyConnectionTest {
             assertEquals("42", single(statement, "select app.answer() from app.items union select 42"));
             assertEquals("1", single(statement, "with t as (select id from app.items) select count(*) from t"));
             assertNotNull(single(statement, "select height from delos_internal.current"));
+            assertEquals("2", single(statement, "select x from system_range(1, 100) order by mod(x, 100) limit 1 offset 2"));
+            assertNotNull(single(statement, "select random_uuid()"));
         }
         try (var statement = reader.prepareStatement("select name from app.items where id = ?")) {
             statement.setInt(1, 1);

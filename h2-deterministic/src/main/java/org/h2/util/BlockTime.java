@@ -11,8 +11,7 @@ package org.h2.util;
  * Immutable representation of deterministic block time in a replicated state machine.
  * <p>
  * Time is represented as (block height, transaction index within block).
- * This is semantically correct for block-based deterministic time, unlike Instant
- * which incorrectly represents height as seconds and transaction index as nanoseconds.
+ * {@link BlockClock#instant()} is the same as a time that SQL can use.
  * <p>
  * Instances are immutable and thread-safe.
  *

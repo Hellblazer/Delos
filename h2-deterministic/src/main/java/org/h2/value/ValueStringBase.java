@@ -57,7 +57,8 @@ abstract class ValueStringBase extends Value {
     public int hashCode() {
         // TODO hash performance: could build a quicker hash
         // by hashing the size and a few characters
-        return getClass().hashCode() ^ value.hashCode();
+        // Delos: the hash of a class differs between processes, and ANALYZE counts distinct values by their hash
+        return getValueType() ^ value.hashCode();
 
         // proposed code:
 //        private int hash = 0;
