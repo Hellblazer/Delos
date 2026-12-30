@@ -111,9 +111,36 @@ public class SessionRateLimitTest {
         var scheduler = Executors.newScheduledThreadPool(2, Thread.ofVirtual().factory());
         try {
             var session = session(service, scheduler);
-            assertThrows(IllegalStateException.class,
-                         () -> session.<String>submit(message("failing"), Duration.ofSeconds(1)));
+            // offered again, which takes the permit once more
+            assertEquals("failing",
+                         session.<String>submit(message("failing"), Duration.ofSeconds(10)).get(10, TimeUnit.SECONDS));
+            assertEquals("next", session.<String>submit(message("next"), Duration.ofSeconds(10)).get(10, TimeUnit.SECONDS));
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
 
+    /** The sender gets an Error at once, and the permit has to come back all the same */
+    @Test
+    public void anErrorGivesThePermitBack() throws Exception {
+        var failing = new AtomicBoolean(true);
+        Function<SubmittedTransaction, SubmitResult> service = stx -> {
+            if (failing.getAndSet(false)) {
+                throw new AssertionError("test");
+            }
+            try {
+                stx.onCompletion()
+                   .complete(ByteMessage.parseFrom(stx.transaction().getContent()).getContents().toStringUtf8());
+            } catch (InvalidProtocolBufferException e) {
+                throw new IllegalStateException(e);
+            }
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        };
+        var scheduler = Executors.newScheduledThreadPool(2, Thread.ofVirtual().factory());
+        try {
+            var session = session(service, scheduler);
+            assertThrows(AssertionError.class,
+                         () -> session.<String>submit(message("failing"), Duration.ofMillis(100)));
             assertEquals("next", session.<String>submit(message("next"), Duration.ofSeconds(10)).get(10, TimeUnit.SECONDS));
         } finally {
             scheduler.shutdownNow();

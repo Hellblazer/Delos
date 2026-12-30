@@ -79,6 +79,14 @@ jobs:
         run: |
           CI=true ./mvnw -batch-mode test -pl choam -DexcludedTestGroups='stress,performance' --file pom.xml
           CI=true ./mvnw -batch-mode test -pl sql-state --file pom.xml
+      - name: Keep the logs of the restart test
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: restart-stall
+          path: sql-state/target/restart-stall
+          if-no-files-found: ignore
+          retention-days: 7
 
   test-consensus:
     needs: compile
@@ -125,6 +133,19 @@ jobs:
           CI=true ./mvnw -batch-mode test -pl examples/simple-kv-store,examples/local-demo,examples/multi-tenant-demo,examples/fsm-workflow --file pom.xml
           CI=true ./mvnw -batch-mode test -pl witness-service -DexcludedTestGroups='stress,performance' --file pom.xml
           CI=true ./mvnw -batch-mode test -pl model -DexcludedTestGroups='stress,performance' --file pom.xml
+      - name: Start four nodes from the packaged jar
+        timeout-minutes: 10
+        run: |
+          ./mvnw -batch-mode package -Pdocker -Ddocker.skip -DskipTests -pl examples/local-demo --file pom.xml
+          examples/local-demo/check-packaged-jar.sh
+      - name: Keep the logs of the packaged nodes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-jar
+          path: examples/local-demo/target/packaged-jar
+          if-no-files-found: ignore
+          retention-days: 7
 
   build-status:
     needs: [test-units, test-choam, test-consensus, test-identity]

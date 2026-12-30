@@ -12,8 +12,7 @@ EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS N, Items, Fast, Slow,
           Gap,     \* the longest time to the turn that is scheduled when something is found
-          Hide,    \* how long an item that came from its maker is not offered, and half of it for what a member made
-          Half,
+          Hide,    \* how long a vote that came from its maker is not offered to others
           Overdue, \* a unit that is not output is a find for whoever holds it that long. 0: never
           Again,   \* TRUE: a find has an effect
           Within
@@ -32,7 +31,7 @@ Offers(p) == {i \in has[p] : hid[p][i] = 0}
 Done == \A m \in M : has[m] = I
 
 Init == /\ has = [m \in M |-> IF m = 1 THEN {1} ELSE {}]
-        /\ hid = [m \in M |-> [i \in I |-> IF m = 1 /\ i = 1 THEN Hide ELSE 0]]
+        /\ hid = [m \in M |-> [i \in I |-> 0]]
         /\ maker = [i \in I |-> IF i = 1 THEN L ELSE 0]
         /\ held = [m \in M |-> 0]
         /\ len = [m \in M |-> Slow]
@@ -57,8 +56,7 @@ Exchange(m, p) ==
            \* one of them has the newest, and the other gets it now
            g == IF n \in toM THEN m ELSE IF n \in toP THEN p ELSE 0
            more == n < Items /\ g # 0 /\ Cardinality({q \in M : n \in has[q]}) = 1
-           Got(q, from, s) == [i \in I |-> IF more /\ q = g /\ i = n + 1 THEN Half
-                                           ELSE IF i \in s THEN IF maker[i] = from THEN Hide ELSE 0
+           Got(q, from, s) == [i \in I |-> IF i \in s THEN IF i > 1 /\ maker[i] = from THEN Hide ELSE 0
                                            ELSE hid[q][i]] IN
        /\ has' = [has EXCEPT ![m] = @ \cup toM \cup (IF more /\ g = m THEN {n + 1} ELSE {}),
                              ![p] = @ \cup toP \cup (IF more /\ g = p THEN {n + 1} ELSE {})]

@@ -362,23 +362,40 @@ public class Session {
                 params.metrics().transactionSubmittedFail();
             }
             // the transaction stays open: the caller schedules another try
-            return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener);
+            return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener, null);
         }
         log.debug("Submitting txn: {} on: {}", stx.hash(), params.member().getId());
         Offer made = null;
         try {
             if (asking.getAsBoolean()) {
-                made = new Offer(service.apply(stx), listener);
+                made = ask(stx, listener);
             }
             return made;
         } finally {
-            if (made == null) { // nobody was asked, or the call threw
+            if (made == null) { // nobody was asked, or an Error was thrown
                 listener.get().onIgnore();
             }
         }
     }
 
-    private record Offer(SubmitResult result, Optional<Limiter.Listener> limiter) {
+    /**
+     * A call that ends in a RuntimeException is one without an answer: the member may have the transaction, and it is
+     * offered again
+     */
+    private Offer ask(SubmittedTransaction stx, Optional<Limiter.Listener> listener) {
+        try {
+            return new Offer(service.apply(stx), listener, null);
+        } catch (RuntimeException e) {
+            log.warn("Unable to submit txn: {} on: {}", stx.hash(), params.member().getId(), e);
+            stx.answerLost().set(true);
+            return new Offer(SubmitResult.newBuilder()
+                                         .setResult(SubmitResult.Result.UNAVAILABLE)
+                                         .setErrorMsg(e.toString())
+                                         .build(), listener, e);
+        }
+    }
+
+    private record Offer(SubmitResult result, Optional<Limiter.Listener> limiter, RuntimeException thrown) {
     }
 
     /**
@@ -404,6 +421,7 @@ public class Session {
         private          ScheduledFuture<?>       next;
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
         private          SubmitResult.Result      refusal; // the last answer with which it was not taken
+        private          RuntimeException         thrown; // by the last call that did, to tell the sender
 
         private Submission(Message content, Entered in) {
             this.content = content;
@@ -454,14 +472,18 @@ public class Session {
         private void timedOut() {
             boolean unknown;
             String offers;
+            var timeout = new TimeoutException("Transaction timeout");
             synchronized (this) {
                 unknown = mayBeTaken || unanswered > 0;
                 offers = "%s offers, the last answer: %s".formatted(turn, refusal);
                 failed = !unknown;
+                if (thrown != null) {
+                    timeout.initCause(thrown);
+                }
             }
             if (taken || unknown) {
                 log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
-                result.completeExceptionally(new TimeoutException("Transaction timeout"));
+                result.completeExceptionally(timeout);
             } else {
                 if (params.metrics() != null) {
                     params.metrics().transactionSubmitRetriesExhausted();
@@ -589,6 +611,9 @@ public class Session {
             var metrics = params.metrics();
             if (offer.limiter.isPresent()) {
                 synchronized (this) {
+                    if (offer.thrown != null) {
+                        thrown = offer.thrown;
+                    }
                     if (transaction == signed) {
                         unanswered--;
                         taken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED;
