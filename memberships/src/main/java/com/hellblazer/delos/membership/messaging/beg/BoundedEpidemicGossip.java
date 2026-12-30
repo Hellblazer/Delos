@@ -53,11 +53,14 @@ import static com.hellblazer.delos.membership.messaging.beg.comms.BegClient.getC
  * This implementation provides best-effort message dissemination with Byzantine fault tolerance
  * through several defensive mechanisms:
  * <ul>
- *   <li><b>Bounded buffer</b> - Fixed capacity with high-water mark GC prevents memory exhaustion</li>
+ *   <li><b>Bounded buffer</b> - Limited in messages and in bytes. When it is full, the member that brought the most
+ *       gives way first</li>
  *   <li><b>Bounded message age</b> - Messages expire after maxAge rounds, preventing stale accumulation</li>
  *   <li><b>Bounded message size</b> - Oversized messages rejected to prevent DoS</li>
- *   <li><b>Per-source rate limiting</b> - Limits messages per source per round to prevent flooding</li>
- *   <li><b>Signature verification</b> - All messages cryptographically verified</li>
+ *   <li><b>Per-source rate limiting</b> - Limits messages per source per round, if the adapter names their sources. For
+ *       the blocks of CHOAM it does not</li>
+ *   <li><b>Verification</b> - A message is passed on only once the adapter has found it genuine. What that takes is up to
+ *       the adapter</li>
  *   <li><b>Predecessor validation</b> - Ring topology enforced on gossip operations</li>
  * </ul>
  * <p>
@@ -138,6 +141,7 @@ public class BoundedEpidemicGossip {
             params.falsePositiveRate,
             params.maxMessages,
             params.maxMessageSize,
+            params.maxBufferBytes,
             () -> params.getMaxAge(context),
             adapter,
             metrics,
@@ -207,6 +211,21 @@ public class BoundedEpidemicGossip {
     public void clearBuffer() {
         log.warn("Clearing message buffer on: {}", member.getId());
         buffer.clear();
+    }
+
+    /**
+     * Judge again the messages of which the adapter could not tell yet whether they are genuine. It is done in each round,
+     * and can be called when the adapter has learned what it lacked.
+     */
+    public void recheck() {
+        receiving.readLock().lock();
+        try {
+            if (started.get()) {
+                buffer.recheck();
+            }
+        } finally {
+            receiving.readLock().unlock();
+        }
     }
 
     public Context<Member> getContext() {
@@ -656,6 +675,11 @@ public class BoundedEpidemicGossip {
             // Tick once per round regardless of gossip success (Delos-tofw)
             if (started.get()) {
                 buffer.tick();
+                try {
+                    recheck();
+                } catch (Throwable t) {
+                    log.error("Error judging messages again on: {}", member.getId(), t);
+                }
                 int gossipRound = buffer.round();
                 roundListeners.values().forEach(l -> {
                     try {
@@ -719,7 +743,25 @@ public class BoundedEpidemicGossip {
         void message(Digest context, List<Msg> messages);
     }
 
+    /** What an adapter makes of a message */
+    public enum Verdict {
+        /** Delivered and passed on */
+        GENUINE,
+        /** Dropped */
+        FALSE,
+        /**
+         * It cannot tell yet. The message is delivered, as it may be needed, and not passed on. It is judged again later,
+         * and is delivered once more if it turns out to be genuine: the handler may not have kept it the first time.
+         */
+        UNKNOWN;
+
+        public static Function<ByteString, Verdict> of(Predicate<ByteString> verifier) {
+            return content -> verifier.test(content) ? GENUINE : FALSE;
+        }
+    }
+
     /**
+     * @param verifier     whether a message is genuine
      * @param formerHasher how builds before the present one hash a message, or null if they do it as {@code hasher} does.
      *                     Members of either build then know which messages the other has, and do not send them again. It
      *                     returns null for a message that such a build cannot hash
@@ -727,7 +769,7 @@ public class BoundedEpidemicGossip {
      *                     none. A member that has got so far is not sent the message. It returns null for a message that is
      *                     sent in any case
      */
-    public record MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
+    public record MessageAdapter(Function<ByteString, Verdict> verifier, Function<ByteString, Digest> hasher,
                                  Function<ByteString, List<Digest>> source,
                                  BiFunction<SigningMember, ByteString, ByteString> wrapper,
                                  Function<AgedMessageOrBuilder, ByteString> extractor,
@@ -744,7 +786,7 @@ public class BoundedEpidemicGossip {
                               BiFunction<SigningMember, ByteString, ByteString> wrapper,
                               Function<AgedMessageOrBuilder, ByteString> extractor,
                               Function<ByteString, Digest> formerHasher) {
-            this(verifier, hasher, source, wrapper, extractor, formerHasher, null);
+            this(Verdict.of(verifier), hasher, source, wrapper, extractor, formerHasher, null);
         }
     }
 
@@ -752,11 +794,17 @@ public class BoundedEpidemicGossip {
     }
 
     public record Parameters(int bufferSize, int maxMessages, DigestAlgorithm digestAlgorithm,
-                             double falsePositiveRate, int maxMessageSize, OptionalInt maxAgeOverride) {
+                             double falsePositiveRate, int maxMessageSize, long maxBufferBytes,
+                             OptionalInt maxAgeOverride) {
         /**
          * Default maximum message size: 10 MB
          */
         public static final int DEFAULT_MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
+
+        /**
+         * Default for the most bytes of messages in the buffer: 128 MB
+         */
+        public static final long DEFAULT_MAX_BUFFER_BYTES = 128L * 1024 * 1024;
 
         /**
          * Get the effective maxAge, using override if set, otherwise default to context TTL + 1
@@ -775,6 +823,7 @@ public class BoundedEpidemicGossip {
             private double          falsePositiveRate = 0.0000125;
             private int             maxMessages       = 500;
             private int             maxMessageSize    = DEFAULT_MAX_MESSAGE_SIZE;
+            private long            maxBufferBytes    = DEFAULT_MAX_BUFFER_BYTES;
             private OptionalInt     maxAgeOverride    = OptionalInt.empty();
 
             public Parameters build() {
@@ -796,6 +845,11 @@ public class BoundedEpidemicGossip {
                 if (maxMessageSize <= 0) {
                     throw new IllegalArgumentException("maxMessageSize must be positive: " + maxMessageSize);
                 }
+                if (maxBufferBytes < maxMessageSize) {
+                    throw new IllegalArgumentException(
+                        "maxBufferBytes (" + maxBufferBytes + ") must hold a message of maxMessageSize (" + maxMessageSize
+                        + ")");
+                }
                 if (digestAlgorithm == null) {
                     throw new IllegalArgumentException("digestAlgorithm cannot be null");
                 }
@@ -805,7 +859,7 @@ public class BoundedEpidemicGossip {
                     }
                 });
                 return new Parameters(bufferSize, maxMessages, digestAlgorithm, falsePositiveRate,
-                                      maxMessageSize, maxAgeOverride);
+                                      maxMessageSize, maxBufferBytes, maxAgeOverride);
             }
 
             @Override
@@ -859,6 +913,16 @@ public class BoundedEpidemicGossip {
 
             public Builder setMaxMessageSize(int maxMessageSize) {
                 this.maxMessageSize = maxMessageSize;
+                return this;
+            }
+
+            public long getMaxBufferBytes() {
+                return maxBufferBytes;
+            }
+
+            /** The most bytes of messages to keep. Beyond that, the member that brought the most gives way first */
+            public Builder setMaxBufferBytes(long maxBufferBytes) {
+                this.maxBufferBytes = maxBufferBytes;
                 return this;
             }
 

@@ -41,6 +41,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
@@ -89,7 +90,7 @@ public class CHOAM implements ConsensusEngine {
 
     private final    CheckpointManager                                    checkpointManager;
     private final    BlockProcessor                                       blockProcessor;
-    private final    BoundedEpidemicGossip                                  combine;
+    final            BoundedEpidemicGossip                                  combine;
     private final    CommonCommunications<Terminal, Concierge>             comm;
     private final    Parameters                                            params;
     private final    CheckedTransactions                                   checked;
@@ -114,6 +115,7 @@ public class CHOAM implements ConsensusEngine {
     private volatile Digest                                                certifiedWaiting;
     // blocks after the head that are in the store already. Used by the thread that consumes blocks
     private volatile StoredAhead                                           storedAhead = StoredAhead.NONE;
+    private volatile PresentView                                           presentView;
     private final    Combine.Transitions                                   transitions;
     private final    TransSubmission                                       txnSubmission         = new TransSubmission(this);
     private final    Threads                                               threads = new Threads();
@@ -149,7 +151,8 @@ public class CHOAM implements ConsensusEngine {
         this.checkpointManager = new CheckpointManagerImpl(store, params);
         this.params = params;
         this.checked = new CheckedTransactions(params.digestAlgorithm());
-        this.blockChainState = new BlockChainStateHolder(params.digestAlgorithm(), params.maxPendingBlocks());
+        this.blockChainState = new BlockChainStateHolder(params.digestAlgorithm(), params.maxPendingBlocks(),
+                                                         params.combine().maxBufferBytes());
         this.headLock = blockChainState.headLock;
 
         // Initialize ViewCoordinator and ViewStateHolder for two-phase reconfigure pattern
@@ -174,7 +177,7 @@ public class CHOAM implements ConsensusEngine {
         var bContext = new DelegatedContext<>(params.context());
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
-                                            gossipAdapter(params.digestAlgorithm()),
+                                            gossipAdapter(params.digestAlgorithm(), this::judge),
                                             new AppliedHeight(blockChainState::getHead));
         combine.registerHandler((_, messages) -> Threads.start(scheduler, () -> {
             if (!controlState.isStarted()) {
@@ -292,6 +295,11 @@ public class CHOAM implements ConsensusEngine {
                 public Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId) {
                     keepConnections(List.of(), List.of());
                     return new Client(CHOAM.this, validators, seats, viewId);
+                }
+
+                @Override
+                public void installed() {
+                    present();
                 }
 
                 @Override
@@ -1026,6 +1034,47 @@ public class CHOAM implements ConsensusEngine {
         return null;
     }
 
+    /** The view and its committee are in place: gossip can tell of the blocks of this view whether they are genuine */
+    private void present() {
+        presentView = new PresentView(blockChainState.getView(), committeeState.getCommittee());
+        Threads.start(scheduler, combine::recheck);
+    }
+
+    /**
+     * What gossip makes of a block that has the body its header names. Anyone can make one up, so it is passed on only if
+     * the committee of its view has certified it, or if this node has it in its chain. That cannot be told of a block of a
+     * later view, nor of any but the genesis before this node is in a view.
+     */
+    Verdict judge(CertifiedBlock certified) {
+        var block = new HashedCertifiedBlock(params.digestAlgorithm(), certified);
+        var committee = committeeState.getCommittee();
+        var present = presentView;
+        if (present == null || committee == null || committee instanceof GenesisFormation) {
+            if (block.height().equals(ULong.MIN) && committee instanceof GenesisFormation formation
+            && formation.genesis() != null) {
+                return formation.genesis().hash.equals(block.hash) ? Verdict.GENUINE : Verdict.FALSE;
+            }
+            return Verdict.UNKNOWN;
+        }
+        var began = present.view.height();
+        var height = block.height();
+        var head = blockChainState.getHead().height();
+        if (height.compareTo(began) <= 0 || head != null && height.compareTo(head) <= 0) {
+            var known = store.hash(height);
+            if (known != null) {
+                return known.equals(block.hash) ? Verdict.GENUINE : Verdict.FALSE;
+            }
+            if (height.compareTo(began) <= 0) {
+                return Verdict.UNKNOWN; // not kept here
+            }
+        }
+        var view = ULong.valueOf(block.block.getHeader().getLastReconfig());
+        if (view.compareTo(began) > 0) {
+            return view.compareTo(height) < 0 ? Verdict.UNKNOWN : Verdict.FALSE;
+        }
+        return view.equals(began) && present.committee.validate(block) ? Verdict.GENUINE : Verdict.FALSE;
+    }
+
     /** @return the block after the head, if this node got it other than by gossip, or null */
     private HashedCertifiedBlock nextHeld() {
         if (blockChainState.getHead().height() == null
@@ -1534,6 +1583,7 @@ public class CHOAM implements ConsensusEngine {
             viewStateLock.unlock();
         }
         session.setView(blockChainState.getView());
+        present();
     }
 
     /**
@@ -1818,11 +1868,13 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * How gossip handles blocks. None has a former hash, since no build that knew blocks by another one takes part. The
+     * How gossip handles blocks. It refuses one without the body that its header names. None has a former hash, since no build that knew blocks by another one takes part. The
      * function that says so has to stay: gossip looks up the present hash in another way where there is none.
+     *
+     * @param judge what to make of the others
      */
-    static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
-        return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
+    static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm, Function<CertifiedBlock, Verdict> judge) {
+        return new MessageAdapter(any -> verdictOf(any, digestAlgorithm, judge), any -> gossipHash(any, digestAlgorithm),
                                   _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
                                   _ -> null, CHOAM::heightOf);
     }
@@ -1836,13 +1888,14 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
-    /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
-    private static boolean hasOwnBody(ByteString any, DigestAlgorithm digestAlgorithm) {
+    private static Verdict verdictOf(ByteString any, DigestAlgorithm digestAlgorithm,
+                                     Function<CertifiedBlock, Verdict> judge) {
         try {
-            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), digestAlgorithm);
+            var block = CertifiedBlock.parseFrom(any);
+            return HashedBlock.hasOwnBody(block.getBlock(), digestAlgorithm) ? judge.apply(block) : Verdict.FALSE;
         } catch (InvalidProtocolBufferException e) {
             log.debug("Not a block, dropped");
-            return false;
+            return Verdict.FALSE;
         }
     }
 
@@ -1993,6 +2046,10 @@ public class CHOAM implements ConsensusEngine {
 
     /** What a member has answered, or null, and when it was asked */
     private record Asked(Initial answer, long at) {
+    }
+
+    /** The block that began the view this node is in, and the committee that certifies the blocks after it */
+    private record PresentView(HashedCertifiedBlock view, Committee committee) {
     }
 
     /** Blocks stored before they are applied, and the committee that certifies them, or null if they are to be validated */

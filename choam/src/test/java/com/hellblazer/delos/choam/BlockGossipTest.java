@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
 import com.hellblazer.delos.membership.messaging.beg.MessageBuffer;
 import com.hellblazer.delos.messaging.proto.AgedMessage;
 import org.joou.ULong;
@@ -74,8 +75,8 @@ public class BlockGossipTest {
     @Test
     public void dropsABlockOfAnotherKind() {
         var genuine = block("genuine");
-        var verifier = CHOAM.gossipAdapter(ALGO).verifier();
-        assertTrue(verifier.test(genuine.toByteString()));
+        var verifier = CHOAM.gossipAdapter(ALGO, _ -> Verdict.GENUINE).verifier();
+        assertEquals(Verdict.GENUINE, verifier.apply(genuine.toByteString()));
         var changed = genuine.toBuilder();
         try {
             changed.getBlockBuilder()
@@ -83,7 +84,7 @@ public class BlockGossipTest {
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalStateException(e);
         }
-        assertFalse(verifier.test(changed.build().toByteString()));
+        assertEquals(Verdict.FALSE, verifier.apply(changed.build().toByteString()));
     }
 
     /** Members look up blocks by the present hash, and find those they hold */
@@ -154,7 +155,7 @@ public class BlockGossipTest {
     }
 
     private static MessageBuffer buffer(List<ByteString> delivered) {
-        return new MessageBuffer(100, 0.0000125, 100, 1024 * 1024, () -> 10, CHOAM.gossipAdapter(ALGO), null,
+        return new MessageBuffer(100, 0.0000125, 100, 1024 * 1024, () -> 10, CHOAM.gossipAdapter(ALGO, _ -> Verdict.GENUINE), null,
                                  ALGO.getOrigin(), ALGO.getOrigin(),
                                  msgs -> msgs.forEach(m -> delivered.add(m.content())));
     }

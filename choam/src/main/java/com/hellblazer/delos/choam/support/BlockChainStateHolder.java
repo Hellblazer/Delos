@@ -90,13 +90,19 @@ public class BlockChainStateHolder {
      * @param maxPendingBlocks maximum number of blocks in pending queue
      */
     public BlockChainStateHolder(DigestAlgorithm digestAlgorithm, int maxPendingBlocks) {
+        this(digestAlgorithm, maxPendingBlocks, Long.MAX_VALUE);
+    }
+
+    /** @param maxPendingBytes the most that the blocks in the pending queue may take, unless it is a single one */
+    public BlockChainStateHolder(DigestAlgorithm digestAlgorithm, int maxPendingBlocks, long maxPendingBytes) {
         // Initialize head and view to NullBlock sentinels (height() returns null)
         this.head.set(new NullBlock(digestAlgorithm));
         this.view.set(new NullBlock(digestAlgorithm));
 
         this.pending = new BoundedPriorityBlockingQueue<>(maxPendingBlocks,
                                                            (a, b) -> Long.compare(a.height().longValue(),
-                                                                                  b.height().longValue()));
+                                                                                  b.height().longValue()),
+                                                           maxPendingBytes, b -> b.certifiedBlock.getSerializedSize());
     }
 
     /**
@@ -183,7 +189,9 @@ public class BlockChainStateHolder {
 
     /**
      * Add a block to the pending queue (non-blocking). A full queue first gives up the blocks this node already has, or
-     * is about to join from, and then the highest. The lowest are those needed next, and anyone can make up a high one.
+     * is about to join from, then the blocks of later views, and then the highest. The lowest are those needed next, and
+     * anyone can make up a block of a later view, as this node does not know the committee that would certify it. These
+     * get half of the queue at most.
      *
      * @param block the block to add
      * @return true if added, false if there is no room for it
@@ -191,7 +199,11 @@ public class BlockChainStateHolder {
     public boolean addPending(HashedCertifiedBlock block) {
         var applied = head.get();
         var height = applied == null || applied.height() == null ? joiningFrom : applied.height();
-        return pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0);
+        var began = view.get();
+        var present = began == null ? null : began.height();
+        return pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0,
+                                               b -> present != null && ULong.valueOf(b.block.getHeader().getLastReconfig())
+                                                                            .compareTo(present) > 0);
     }
 
     /**

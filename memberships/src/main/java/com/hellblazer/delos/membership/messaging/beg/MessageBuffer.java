@@ -16,6 +16,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Parameters;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
 import com.hellblazer.delos.messaging.proto.AgedMessage;
 import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
@@ -24,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -59,6 +62,7 @@ public class MessageBuffer {
     private final double           falsePositiveRate;
     private final int              maxMessages;
     private final int              maxMessageSize;
+    private final long             maxBytes;
     private final IntSupplier      maxAge;
     private final int              highWaterMark;
     private final MessageAdapter   adapter;
@@ -87,11 +91,22 @@ public class MessageBuffer {
      *                   filter needs it, and so not for a duplicate
      * @param position   where the message stands in the order of the messages, or null
      * @param from       the member that brought the message first, which need not be its source
+     * @param since      the round it came in
+     * @param verdict    what the adapter makes of it, or null while it has yet to be judged. Only what is genuine is passed
+     *                   on
      */
     record State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, AtomicInteger age,
-                 Digest from) {
-        State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, Digest from) {
-            this(hash, formerHash, position, msg, new AtomicInteger(msg.getAge()), from);
+                 Digest from, int since, AtomicReference<Verdict> verdict) {
+        State(Digest hash, Supplier<Digest> formerHash, Supplier<Long> position, AgedMessage msg, Digest from, int since) {
+            this(hash, formerHash, position, msg, new AtomicInteger(msg.getAge()), from, since, new AtomicReference<>());
+        }
+
+        boolean isGenuine() {
+            return verdict.get() == Verdict.GENUINE;
+        }
+
+        int size() {
+            return msg.getContent().size();
         }
 
         /**
@@ -102,6 +117,13 @@ public class MessageBuffer {
         }
     }
 
+    public MessageBuffer(int bufferSize, double falsePositiveRate, int maxMessages, int maxMessageSize,
+                         IntSupplier maxAge, MessageAdapter adapter, BegMetrics metrics, Digest memberId,
+                         Digest contextId, Consumer<List<Msg>> deliveryCallback) {
+        this(bufferSize, falsePositiveRate, maxMessages, maxMessageSize, Parameters.DEFAULT_MAX_BUFFER_BYTES, maxAge,
+             adapter, metrics, memberId, contextId, deliveryCallback);
+    }
+
     /**
      * Create a new MessageBuffer.
      *
@@ -109,6 +131,7 @@ public class MessageBuffer {
      * @param falsePositiveRate bloom filter false positive rate
      * @param maxMessages      max messages per receive batch
      * @param maxMessageSize   max message size in bytes
+     * @param maxBytes         the most bytes of messages to keep
      * @param maxAge           max age before expiry (rounds), which grows with the members
      * @param adapter          message adapter for verification/hashing
      * @param metrics          metrics recorder (may be null)
@@ -116,13 +139,14 @@ public class MessageBuffer {
      * @param contextId        context ID for logging
      * @param deliveryCallback callback to deliver verified messages
      */
-    public MessageBuffer(int bufferSize, double falsePositiveRate, int maxMessages, int maxMessageSize,
+    public MessageBuffer(int bufferSize, double falsePositiveRate, int maxMessages, int maxMessageSize, long maxBytes,
                          IntSupplier maxAge, MessageAdapter adapter, BegMetrics metrics,
                          Digest memberId, Digest contextId, Consumer<List<Msg>> deliveryCallback) {
         this.bufferSize = bufferSize;
         this.falsePositiveRate = falsePositiveRate;
         this.maxMessages = maxMessages;
         this.maxMessageSize = maxMessageSize;
+        this.maxBytes = maxBytes;
         this.maxAge = maxAge;
         this.adapter = adapter;
         this.metrics = metrics;
@@ -236,12 +260,10 @@ public class MessageBuffer {
                         .filter(s -> {
                             var existing = state.putIfAbsent(s.hash, s);
                             if (existing != null) {
-                                // Duplicate - update age if incoming is fresher
-                                int previousAge = existing.age.get();
-                                int incomingAge = s.age.get();
-                                if (incomingAge < previousAge) {
-                                    existing.age.updateAndGet(prev -> Math.min(prev, incomingAge));
-                                }
+                                // Duplicate - update age if incoming is fresher. The message is as old as the time it
+                                // has been here at least, or whoever sends it again and again could keep it for ever
+                                int least = Math.max(s.age.get(), round.get() - existing.since);
+                                existing.age.updateAndGet(prev -> Math.min(prev, least));
                                 if (metrics != null) {
                                     metrics.incrementDedupCount();
                                 }
@@ -295,12 +317,49 @@ public class MessageBuffer {
         }
     }
 
+    /** Judge again what the adapter could not tell of, and deliver what it now finds genuine */
+    public void recheck() {
+        var found = new ArrayList<Msg>();
+        for (var s : state.values()) {
+            if (s.verdict.get() != Verdict.UNKNOWN) {
+                continue;
+            }
+            var verdict = judge(s);
+            if (verdict == Verdict.FALSE) {
+                refuse(s);
+            } else if (verdict == Verdict.GENUINE && isWithinLimit(s)
+            && s.verdict.compareAndSet(Verdict.UNKNOWN, Verdict.GENUINE)) {
+                var msg = toDeliver(s);
+                if (msg != null) {
+                    found.add(msg);
+                }
+            }
+        }
+        if (!found.isEmpty()) {
+            deliveryCallback.accept(found);
+        }
+    }
+
+    private Verdict judge(State s) {
+        var verdict = read(adapter.verifier(), s.msg.getContent());
+        return verdict == null ? Verdict.FALSE : verdict;
+    }
+
+    private void refuse(State s) {
+        drop(s);
+        if (metrics != null) {
+            metrics.incrementVerificationFailure();
+        }
+        log.debug("Verification failed for: {} on: {}", s.hash, memberId);
+    }
+
     /**
-     * Verify signature and track metrics. Returns true if verified, false otherwise.
-     * On failure, removes the entry from state that was added during dedup.
+     * Verify the message and track metrics. Returns true if it is to be delivered: it is genuine, or that cannot be told
+     * yet. If not, removes the entry from state that was added during dedup.
      */
     private boolean verifyAndTrack(State s) {
-        // Counted before the check, as one can bring many at the same time, and taken back if the message is genuine
+        // Counted before the check, as one can bring many at the same time, and taken back if the message is genuine. One
+        // of which that cannot be told yet counts, as it can be made up
         final var brought = unverified.computeIfAbsent(s.from, _ -> new AtomicInteger());
         if (brought.incrementAndGet() > maxMessages) {
             brought.decrementAndGet();
@@ -310,20 +369,24 @@ public class MessageBuffer {
             return false;
         }
         long verifyStart = metrics != null ? System.nanoTime() : 0;
-        boolean verified = Boolean.TRUE.equals(read(adapter.verifier()::test, s.msg.getContent()));
+        var verdict = judge(s);
         if (metrics != null) {
             metrics.recordVerificationDuration(System.nanoTime() - verifyStart);
         }
-        if (!verified) {
-            drop(s);
-            if (metrics != null) {
-                metrics.incrementVerificationFailure();
-            }
-            log.debug("Signature verification failed for: {} on: {}", s.hash, memberId);
+        if (verdict == Verdict.FALSE) {
+            refuse(s);
             return false;
         }
+        if (verdict == Verdict.UNKNOWN) {
+            s.verdict.set(verdict);
+            return true;
+        }
         brought.decrementAndGet();
-        return isWithinLimit(s);
+        if (!isWithinLimit(s)) {
+            return false;
+        }
+        s.verdict.set(verdict);
+        return true;
     }
 
     /**
@@ -390,7 +453,7 @@ public class MessageBuffer {
         var hash = read(adapter.hasher(), content);
         return hash == null ? null : new State(hash, Suppliers.memoize(
         () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, Suppliers.memoize(
-        () -> adapter.position() == null ? null : read(adapter.position(), content))::get, message, from);
+        () -> adapter.position() == null ? null : read(adapter.position(), content))::get, message, from, round.get());
     }
 
     /**
@@ -414,14 +477,25 @@ public class MessageBuffer {
     /**
      * All of these if they fit into one gossip message, else those which do, drawn at random, and one at least. gRPC
      * refuses a message over 4 MiB, and would refuse the same ones each time. The others follow in later rounds. As a
-     * member may refuse some of them each time, in a fixed order those could keep out the rest.
+     * member may refuse some of them each time, in a fixed order those could keep out the rest. The members that brought
+     * them take turns, so that one that brings many does not keep out what the others brought.
      */
-    private static List<AgedMessage> fit(List<AgedMessage> messages) {
-        if (messages.stream().mapToLong(MessageBuffer::sizeOf).sum() <= MAX_RECONCILED_BYTES) {
-            return messages;
+    private static List<AgedMessage> fit(List<State> lacked) {
+        var all = lacked.stream().map(State::buildWithCurrentAge).toList();
+        if (all.stream().mapToLong(MessageBuffer::sizeOf).sum() <= MAX_RECONCILED_BYTES) {
+            return all;
         }
-        var drawn = new ArrayList<>(messages);
-        Collections.shuffle(drawn, ThreadLocalRandom.current());
+        var shuffled = new ArrayList<>(lacked);
+        Collections.shuffle(shuffled, ThreadLocalRandom.current());
+        var byMember = new LinkedHashMap<Digest, Deque<State>>();
+        shuffled.forEach(s -> byMember.computeIfAbsent(s.from, _ -> new ArrayDeque<>()).add(s));
+        var turns = new ArrayList<>(byMember.values());
+        Collections.shuffle(turns, ThreadLocalRandom.current());
+        var drawn = new ArrayList<AgedMessage>();
+        while (!turns.isEmpty()) {
+            turns.forEach(t -> drawn.add(t.poll().buildWithCurrentAge()));
+            turns.removeIf(Deque::isEmpty);
+        }
         var fitting = new ArrayList<AgedMessage>();
         var left = (long) MAX_RECONCILED_BYTES;
         for (var message : drawn) {
@@ -458,11 +532,12 @@ public class MessageBuffer {
         Comparator.comparingInt(s -> s.age.get()));
         state.values()
              .stream()
+             .filter(State::isGenuine)
              .filter(s -> s.age.get() < maxAge)
              .filter(lacked)
              .filter(s -> reached == null || !isUpTo(s.position.get(), reached))
              .forEach(mailBox::add);
-        List<AgedMessage> reconciled = fit(mailBox.stream().map(State::buildWithCurrentAge).toList());
+        List<AgedMessage> reconciled = fit(List.copyOf(mailBox));
         if (!reconciled.isEmpty()) {
             log.trace("reconciled: {} for: {} on: {}", reconciled.size(), from, memberId);
         }
@@ -484,6 +559,7 @@ public class MessageBuffer {
             throw new IllegalArgumentException("The adapter cannot read what it has wrapped on: " + memberId);
         }
         var hash = s.hash;
+        s.verdict.set(Verdict.GENUINE);
         state.put(hash, s);
         log.trace("Send message:{} on: {}", hash, member.getId());
         return message;
@@ -491,6 +567,11 @@ public class MessageBuffer {
 
     public int size() {
         return state.size();
+    }
+
+    /** @return the bytes of the messages kept */
+    public long bytes() {
+        return state.values().stream().mapToLong(State::size).sum();
     }
 
     public void tick() {
@@ -526,19 +607,20 @@ public class MessageBuffer {
     }
 
     private void gc() {
-        if ((size() < highWaterMark) || !garbageCollecting.tryAcquire()) {
+        if ((size() < highWaterMark && bytes() <= maxBytes) || !garbageCollecting.tryAcquire()) {
             return;
         }
         try {
             int startSize = state.size();
-            if (startSize < highWaterMark) {
+            if (startSize < highWaterMark && bytes() <= maxBytes) {
                 return;
             }
             log.trace("Compacting buffer: {} size: {} on: {}", contextId, startSize, memberId);
             purgeTheAged();
-            if (size() > bufferSize) {
-                log.warn("Buffer overflow: {} > {} after compact for: {} on: {} ", size(), bufferSize,
-                         contextId, memberId);
+            var bytes = bytes();
+            if (size() > bufferSize || bytes > maxBytes) {
+                log.warn("Buffer overflow: {} > {} or bytes: {} > {} after compact for: {} on: {} ", size(), bufferSize,
+                         bytes, maxBytes, contextId, memberId);
                 evict();
             }
             int freed = startSize - state.size();
@@ -555,23 +637,31 @@ public class MessageBuffer {
     }
 
     /**
-     * Drop messages until the buffer has its size, each time the oldest of the member that brought the most. The source
-     * of a message may not be known, or be made up, so a member that floods another uses up its own share and not that
-     * of the rest. What is dropped has been delivered here; others may no longer get it from this member. Its hash is
-     * kept for as long as the message would have been, or another member would bring it and it would be delivered again.
+     * Drop messages until the buffer has its size, each time the oldest of the member that brought the most: the most
+     * messages if there are too many, else the most bytes. The source of a message may not be known, or be made up, so a
+     * member that floods another uses up its own share and not that of the rest. What is dropped has been delivered here;
+     * others may no longer get it from this member. Its hash is kept for as long as the message would have been, or
+     * another member would bring it and it would be delivered again.
      */
     private void evict() {
-        var byMember = new HashMap<Digest, PriorityQueue<Aged>>();
+        var byMember = new HashMap<Digest, Share>();
+        int count = 0;
+        long bytes = 0;
         for (var s : state.values()) {
-            byMember.computeIfAbsent(s.from, _ -> new PriorityQueue<>(Comparator.comparingInt(Aged::age).reversed()))
-                    .add(new Aged(s, s.age.get()));
+            byMember.computeIfAbsent(s.from, _ -> new Share()).add(new Aged(s, s.age.get()));
+            count++;
+            bytes += s.size();
         }
-        for (int excess = size() - bufferSize; excess > 0; excess--) {
-            var most = Collections.max(byMember.values(), Comparator.comparingInt(PriorityQueue::size)).poll();
+        while (count > bufferSize || bytes > maxBytes) {
+            var most = Collections.max(byMember.values(),
+                                       count > bufferSize ? Comparator.<Share>comparingInt(share -> share.messages.size())
+                                                          : Comparator.<Share>comparingLong(share -> share.bytes)).poll();
             if (most == null) {
                 return;
             }
             var s = most.state;
+            count--;
+            bytes -= s.size();
             evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
             if (!state.remove(s.hash, s)) {
                 evicted.remove(s.hash); // refused meanwhile, and it can come again
@@ -594,6 +684,25 @@ public class MessageBuffer {
 
     /** The age as it was: that of the state changes while they are put in order */
     private record Aged(State state, int age) {
+    }
+
+    /** What one member has brought, the oldest first */
+    private static class Share {
+        private final PriorityQueue<Aged> messages = new PriorityQueue<>(Comparator.comparingInt(Aged::age).reversed());
+        private       long                bytes;
+
+        void add(Aged aged) {
+            messages.add(aged);
+            bytes += aged.state.size();
+        }
+
+        Aged poll() {
+            var oldest = messages.poll();
+            if (oldest != null) {
+                bytes -= oldest.state.size();
+            }
+            return oldest;
+        }
     }
 
     private void purgeTheAged() {

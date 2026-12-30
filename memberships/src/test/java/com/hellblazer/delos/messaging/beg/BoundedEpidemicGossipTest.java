@@ -20,6 +20,7 @@ import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageHandler;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Parameters;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Verdict;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.messaging.beg.comms.BegClient;
 import com.hellblazer.delos.membership.messaging.beg.comms.BegServer;
@@ -247,7 +248,7 @@ class BoundedEpidemicGossipUnitTest {
             routers.add(router);
             router.start();
             var to = i;
-            var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> true, DigestAlgorithm.DEFAULT::digest,
+            var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
                                                                    _ -> List.of(), (_, any) -> any,
                                                                    AgedMessageOrBuilder::getContent, null, any -> {
                 var text = textOf(any);
