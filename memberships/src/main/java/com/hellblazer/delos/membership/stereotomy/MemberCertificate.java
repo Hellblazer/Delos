@@ -56,13 +56,17 @@ public class MemberCertificate implements Supplier<CertificateWithPrivateKey> {
 
     /**
      * Only the first call makes a certificate itself. This is asked in handshakes, and to make one may take reads of the
-     * log and wait for a rotation. So the one before is given out until there is another.
+     * log and wait for a rotation. So the one before is given out until there is another, unless its time is over: others
+     * would refuse it.
      */
     @Override
     public CertificateWithPrivateKey get() {
         var held = current;
         if (held == null) {
             return first();
+        }
+        if (held.isOver() && !clock.instant().isBefore(retry)) {
+            return replace(held);
         }
         if (!held.isCurrent() && !clock.instant().isBefore(retry) && renewing.compareAndSet(false, true)) {
             try {
@@ -82,6 +86,13 @@ public class MemberCertificate implements Supplier<CertificateWithPrivateKey> {
         return current.certificate;
     }
 
+    private synchronized CertificateWithPrivateKey replace(Provisioned over) {
+        if (current == over && !clock.instant().isBefore(retry)) {
+            renewNow();
+        }
+        return current.certificate;
+    }
+
     private Provisioned provision() {
         // read before, so that a rotation meanwhile leads to another one
         var keys = member.getIdentifier().getLastEstablishmentEvent();
@@ -94,14 +105,20 @@ public class MemberCertificate implements Supplier<CertificateWithPrivateKey> {
 
     private void renew() {
         try {
+            renewNow();
+        } finally {
+            renewing.set(false);
+        }
+    }
+
+    private void renewNow() {
+        try {
             if (!current.isCurrent()) {
                 current = provision();
             }
         } catch (RuntimeException e) {
             log.warn("No new certificate of: {}, using the one before", member.getId(), e);
             retry = clock.instant().plus(RETRY);
-        } finally {
-            renewing.set(false);
         }
     }
 
@@ -114,6 +131,10 @@ public class MemberCertificate implements Supplier<CertificateWithPrivateKey> {
             this.certificate = certificate;
             this.keys = keys;
             this.renewal = renewal;
+        }
+
+        private boolean isOver() {
+            return clock.instant().isAfter(certificate.getX509Certificate().getNotAfter().toInstant());
         }
 
         private boolean isCurrent() {

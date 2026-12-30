@@ -20,7 +20,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 
 import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
@@ -29,18 +33,26 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
  * @author hal.hildebrand
  */
 public class StereotomyValidator implements CertificateValidator {
-    private static final Logger log = LoggerFactory.getLogger(StereotomyValidator.class);
-
+    /** By how much the clocks of two members may differ. A certificate counts as valid for so long before and after its time */
+    public static final  Duration CLOCK_SKEW = Duration.ofMinutes(5);
+    private static final Logger   log        = LoggerFactory.getLogger(StereotomyValidator.class);
 
     /** By the certificate itself, which a session returns each time. With the keys that were known when it was last checked */
     private final Cache<X509Certificate, Checked> checked = Caffeine.newBuilder().weakKeys().build();
+    private final Clock                            clock;
     private final Verifiers                        verifiers;
 
     public StereotomyValidator(Verifiers verifiers) {
+        this(verifiers, Clock.systemUTC());
+    }
+
+    public StereotomyValidator(Verifiers verifiers, Clock clock) {
         this.verifiers = verifiers;
+        this.clock = clock;
     }
 
     public void validate(final X509Certificate cert) throws CertificateException {
+        checkTime(cert);
         var publicKey = cert.getPublicKey();
         var basicId = new BasicIdentifier(publicKey);
 
@@ -86,10 +98,12 @@ public class StereotomyValidator implements CertificateValidator {
     }
 
     /**
-     * A key that was replaced stops to count as soon as the rotation is known here, for the connections made with it too
+     * A key that was replaced stops to count as soon as the rotation is known here, for the connections made with it too.
+     * So does a certificate whose time is over
      */
     @Override
     public void validateAgain(X509Certificate cert) throws CertificateException {
+        checkTime(cert);
         var last = checked.getIfPresent(cert);
         var identifier = last != null ? last.identifier : Stereotomy.decode(cert)
                                                                     .map(Decoded::identifier)
@@ -109,6 +123,16 @@ public class StereotomyValidator implements CertificateValidator {
         if (last.refused != null) {
             throw last.refused instanceof UnprovenException ? new UnprovenException(last.refused.getMessage())
                                                             : new CertificateException(last.refused.getMessage());
+        }
+    }
+
+    private void checkTime(X509Certificate cert) throws CertificateException {
+        var now = clock.instant();
+        if (now.plus(CLOCK_SKEW).isBefore(cert.getNotBefore().toInstant())) {
+            throw new CertificateNotYetValidException("Not valid before: " + cert.getNotBefore().toInstant());
+        }
+        if (now.minus(CLOCK_SKEW).isAfter(cert.getNotAfter().toInstant())) {
+            throw new CertificateExpiredException("Not valid after: " + cert.getNotAfter().toInstant());
         }
     }
 

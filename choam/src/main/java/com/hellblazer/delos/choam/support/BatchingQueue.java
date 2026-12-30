@@ -5,14 +5,18 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
 public class BatchingQueue<T> {
+    /** How many times the room left in the last batch a source may have waiting, and still add to it */
+    private static final int                          SHARE      = 4;
     private final static Logger                       log        = LoggerFactory.getLogger(BatchingQueue.class);
     private final        int                          batchSize;
     private final        Batch                        currentBatch;
@@ -21,16 +25,29 @@ public class BatchingQueue<T> {
     private final        int                          maxByteSize;
     private final        LinkedBlockingQueue<List<T>> oldBatches = new LinkedBlockingQueue<>();
     private final        Function<T, Integer>         sizer;
+    private final        Function<T, ?>               sourceOf; // null if they share nothing
+    private final        Map<Object, Waiting>         waiting    = new HashMap<>();
     private              int                          added;
     private              boolean                      last; // period
     private              int                          size;
     private              int                          taken;
 
     public BatchingQueue(int limit, int batchSize, Function<T, Integer> sizer, int maxByteSize) {
+        this(limit, batchSize, sizer, maxByteSize, null);
+    }
+
+    /**
+     * @param sourceOf - who an event is from. The sources share the last batch there is room for: the more of one waits,
+     *                 the earlier it is refused there, so that none can take all the room from the others. One that has
+     *                 nothing waiting is never refused for this
+     */
+    public BatchingQueue(int limit, int batchSize, Function<T, Integer> sizer, int maxByteSize,
+                         Function<T, ?> sourceOf) {
         this.limit = limit;
         this.batchSize = batchSize;
         this.maxByteSize = maxByteSize;
         this.sizer = sizer;
+        this.sourceOf = sourceOf;
         this.currentBatch = createNewBatch();
         lock = new ReentrantLock();
         added = 1;
@@ -74,7 +91,7 @@ public class BatchingQueue<T> {
      * What comes after the last take of a period waits for the next one, if there is one. There is room for as many batches
      * as can be taken in a period.
      *
-     * @return false if there is no room, or the event does not fit into a batch
+     * @return false if there is no room, none for its source, or the event does not fit into a batch
      */
     public boolean offer(T event) {
         lock.lock();
@@ -106,6 +123,7 @@ public class BatchingQueue<T> {
                 batch = new ArrayList<>(currentBatch.events);
                 currentBatch.clear();
                 size -= batch.size();
+                forget(batch);
                 added++;
                 taken++;
                 log.trace("Taking events: {} new size: {} added: {} taken: {}", batch.size(), size, added, taken);
@@ -124,6 +142,7 @@ public class BatchingQueue<T> {
                 return null;
             }
             size -= batch.size();
+            forget(batch);
             log.trace("Taking events: {} new size: {} added: {} taken: {}", batch.size(), size, added, taken);
             return batch;
         } finally {
@@ -159,6 +178,26 @@ public class BatchingQueue<T> {
         return true;
     }
 
+    private void forget(List<T> batch) {
+        if (sourceOf == null) {
+            return;
+        }
+        for (var event : batch) {
+            waiting.computeIfPresent(sourceOf.apply(event), (_, held) -> held.less(sizer.apply(event)));
+        }
+    }
+
+    /** Whether the source has less waiting than its share. The batch is the last there is room for, with that much in it */
+    private boolean mayFill(Object source, int events, int bytes) {
+        var held = waiting.get(source);
+        return held == null || held.batches() < SHARE * (1 - filled(events, bytes));
+    }
+
+    /** In batches, by what fills them first */
+    private double filled(long events, long bytes) {
+        return Math.max((double) events / batchSize, (double) bytes / maxByteSize);
+    }
+
     /** How many batches may wait, the one being filled included */
     private int room() {
         return last ? limit - taken : limit;
@@ -190,23 +229,25 @@ public class BatchingQueue<T> {
                 log.trace("rejecting event of: {} bytes, more than a batch: {}", eventSize, maxByteSize);
                 return false;
             }
-            if (events.size() == batchSize) {
-                if (!reapCurrentBatch()) {
-                    log.trace("rejecting event size: {} added: {} taken: {}", size, added, taken);
-                    return false;
-                }
+            final var full = events.size() == batchSize || byteSize + eventSize > maxByteSize;
+            final var source = sourceOf == null ? null : sourceOf.apply(event);
+            if (source != null && oldBatches.size() + (full ? 2 : 1) == room()
+            && !mayFill(source, full ? 0 : events.size(), full ? 0 : byteSize)) {
+                log.trace("rejecting event, too many wait of its source: {} size: {}", source, size);
+                return false;
             }
-            if (byteSize + eventSize > maxByteSize) {
-                if (!reapCurrentBatch()) {
-                    log.trace("rejecting event size: {} added: {} taken: {}", size, added, taken);
-                    return false;
-                }
+            if (full && !reapCurrentBatch()) {
+                log.trace("rejecting event size: {} added: {} taken: {}", size, added, taken);
+                return false;
             }
 
             final var add = events.add(event);
             if (add) {
                 size = size + 1;
                 byteSize += eventSize;
+                if (source != null) {
+                    waiting.computeIfAbsent(source, _ -> new Waiting()).more(eventSize);
+                }
                 log.trace("adding event: {} size: {} added: {} taken: {}", eventSize, size, added, taken);
             }
             return add;
@@ -216,6 +257,27 @@ public class BatchingQueue<T> {
         private void clear() {
             events.clear();
             byteSize = 0;
+        }
+    }
+
+    /** What waits of one source */
+    private class Waiting {
+        private long bytes;
+        private int  events;
+
+        private double batches() {
+            return filled(events, bytes);
+        }
+
+        private Waiting less(int size) {
+            events--;
+            bytes -= size;
+            return events == 0 ? null : this;
+        }
+
+        private void more(int size) {
+            events++;
+            bytes += size;
         }
     }
 }

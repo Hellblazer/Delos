@@ -94,6 +94,20 @@ public class MemberCertificateTest {
         assertSame(rotated, certificate.get());
     }
 
+    /** A member that nobody has asked for long. With the real time, as no certificate is made outside its own */
+    @Test
+    public void oneWhoseTimeIsOverIsNotGivenOut() throws Exception {
+        var brief = new MemberCertificate(member, Duration.ofSeconds(3), SignatureAlgorithm.DEFAULT, Clock.systemUTC(),
+                                          _ -> fail("in the background"));
+        var first = brief.get().getX509Certificate();
+        while (!Instant.now().isAfter(first.getNotAfter().toInstant())) {
+            Thread.sleep(50);
+        }
+        var next = brief.get().getX509Certificate();
+        assertNotSame(first, next);
+        assertTrue(next.getNotAfter().after(first.getNotAfter()));
+    }
+
     /** Handshakes ask, on the threads that serve all connections */
     @Test
     public void nobodyWaitsForTheNextOne() {

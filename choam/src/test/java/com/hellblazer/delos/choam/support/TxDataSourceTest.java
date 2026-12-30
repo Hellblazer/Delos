@@ -124,6 +124,19 @@ public class TxDataSourceTest {
     }
 
     @Test
+    public void oneSubmitterLeavesRoomForTheOthers() {
+        var ds = new TxDataSource(mock(Member.class), 3, null, 1024, Duration.ofMillis(1), 100);
+        var content = ByteString.copyFrom(new byte[100]);
+        var busy = Transaction.newBuilder().setSource(DigestAlgorithm.DEFAULT.getOrigin().toDigeste()).setContent(content);
+        while (ds.offer(busy.build())) {
+            // until refused
+        }
+        var other = Transaction.newBuilder().setSource(DigestAlgorithm.DEFAULT.getLast().toDigeste()).setContent(content);
+        assertTrue(ds.offer(other.build()), "refused with nothing waiting");
+        assertFalse(ds.offer(busy.build()));
+    }
+
+    @Test
     public void func() throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
@@ -137,8 +150,8 @@ public class TxDataSourceTest {
         while (ds.offer(tx)) {
             count++;
         }
-        assertEquals(2300, count);
-        assertEquals(2300, ds.getRemainingTransactions());
+        assertEquals(2277, count, "99 of 100 batches: a submitter leaves the last one to the others");
+        assertEquals(2277, ds.getRemainingTransactions());
 
         var data = ds.getData();
         assertNotNull(data);
@@ -166,13 +179,15 @@ public class TxDataSourceTest {
         assertNotNull(data);
         assertEquals(1012, data.size());
 
-        for (int i = 0; i < 94; i++) {
+        for (int i = 0; i < 93; i++) {
             data = ds.getData();
             assertNotNull(data);
             assertEquals(1012, data.size());
         }
 
         assertEquals(1, ds.getRemainingTransactions());
+        assertEquals(1, take(ds).size());
+        assertTrue(ds.offer(tx), "there is room for the next epoch");
 
         data = ds.getData();
         assertNotNull(data);
