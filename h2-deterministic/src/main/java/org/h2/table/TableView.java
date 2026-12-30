@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -7,23 +7,21 @@ package org.h2.table;
 
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.Parser;
 import org.h2.command.Prepared;
-import org.h2.command.ddl.CreateTableData;
+import org.h2.command.QueryScope;
 import org.h2.command.query.AllColumnsForPlan;
 import org.h2.command.query.Query;
 import org.h2.engine.Database;
 import org.h2.engine.SessionLocal;
-import org.h2.expression.Parameter;
 import org.h2.index.Index;
 import org.h2.index.QueryExpressionIndex;
+import org.h2.index.RegularQueryExpressionIndex;
 import org.h2.message.DbException;
-import org.h2.result.ResultInterface;
 import org.h2.result.SortOrder;
 import org.h2.schema.Schema;
 import org.h2.util.StringUtils;
@@ -39,11 +37,7 @@ public final class TableView extends QueryExpressionTable {
 
     private String querySQL;
     private Column[] columnTemplates;
-    private boolean allowRecursive;
     private DbException createException;
-    private ResultInterface recursiveResult;
-    private boolean isRecursiveQueryDetected;
-    private boolean isTableExpression;
     /** Delos: how high the tree of the query is, with the views that it reads */
     private int height;
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
@@ -57,12 +51,15 @@ public final class TableView extends QueryExpressionTable {
     private boolean compiling;
     private boolean leadsBack;
 
-    public TableView(Schema schema, int id, String name, String querySQL,
-            ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
-            boolean allowRecursive, boolean literalsChecked, boolean isTableExpression, boolean isTemporary) {
+    public TableView(Schema schema, int id, String name, String querySQL, Column[] columnTemplates,
+            SessionLocal session) {
         super(schema, id, name);
-        setTemporary(isTemporary);
-        init(querySQL, params, columnTemplates, session, allowRecursive, literalsChecked, isTableExpression);
+        init(querySQL, columnTemplates, session);
+    }
+
+    @Override
+    protected QueryExpressionIndex createIndex(SessionLocal session, int[] masks) {
+        return new RegularQueryExpressionIndex(this, querySQL, null, session, masks);
     }
 
     /**
@@ -72,38 +69,27 @@ public final class TableView extends QueryExpressionTable {
      * @param querySQL the SQL statement
      * @param newColumnTemplates the columns
      * @param session the session
-     * @param recursive whether this is a recursive view
      * @param force if errors should be ignored
-     * @param literalsChecked if literals have been checked
      */
-    public void replace(String querySQL,  Column[] newColumnTemplates, SessionLocal session,
-            boolean recursive, boolean force, boolean literalsChecked) {
+    public void replace(String querySQL,  Column[] newColumnTemplates, SessionLocal session, boolean force) {
         if (leadsBack(querySQL)) {
             throw DbException.getUnsupportedException("the view " + getTraceSQL() + " reading itself");
         }
         String oldQuerySQL = this.querySQL;
         Column[] oldColumnTemplates = this.columnTemplates;
-        boolean oldRecursive = this.allowRecursive;
-        init(querySQL, null, newColumnTemplates, session, recursive, literalsChecked, isTableExpression);
+        init(querySQL, newColumnTemplates, session);
         DbException e = recompile(session, force, true);
         if (e != null) {
-            init(oldQuerySQL, null, oldColumnTemplates, session, oldRecursive,
-                    literalsChecked, isTableExpression);
+            init(oldQuerySQL, oldColumnTemplates, session);
             recompile(session, true, false);
             throw e;
         }
     }
 
-    private synchronized void init(String querySQL, ArrayList<Parameter> params,
-            Column[] columnTemplates, SessionLocal session, boolean allowRecursive, boolean literalsChecked,
-            boolean isTableExpression) {
+    private synchronized void init(String querySQL, Column[] columnTemplates, SessionLocal session) {
         this.querySQL = querySQL;
         this.columnTemplates = columnTemplates;
-        this.allowRecursive = allowRecursive;
-        this.isRecursiveQueryDetected = false;
-        this.isTableExpression = isTableExpression;
-        index = new QueryExpressionIndex(this, querySQL, params, allowRecursive);
-        initColumnsAndTables(session, literalsChecked);
+        initColumnsAndTables(session);
     }
 
     /**
@@ -115,7 +101,7 @@ public final class TableView extends QueryExpressionTable {
         database.forgetMeasures();
         database.aside(session -> {
             try {
-                compileViewQuery(session, sql, false);
+                compileViewQuery(session, sql);
             } catch (DbException e) {
                 // then the view will be invalid, and those that read it
             }
@@ -129,19 +115,16 @@ public final class TableView extends QueryExpressionTable {
         measured = -1;
     }
 
-    private Query compileViewQuery(SessionLocal session, String sql, boolean literalsChecked) {
-        if (compiling && !isTemporary()) {
+    private Query compileViewQuery(SessionLocal session, String sql) {
+        if (compiling) {
             leadsBack = true;
             throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, getTraceSQL(), "it reads itself");
         }
         boolean outer = compiling;
         compiling = true;
         try {
-            if (isTemporary() || isTableExpression) {
-                return compileQuery(session, sql, literalsChecked);
-            }
             Query[] compiled = { null };
-            long steps = Work.apart(false, () -> compiled[0] = compileQuery(session, sql, literalsChecked));
+            long steps = Work.apart(false, () -> compiled[0] = compileQuery(session, sql));
             // what its constants take is taken again for each plan of it
             planning += Math.max(0, steps - Work.stepsOfPlanning(planning)) << 8;
             return compiled[0];
@@ -150,17 +133,14 @@ public final class TableView extends QueryExpressionTable {
         }
     }
 
-    private Query compileQuery(SessionLocal session, String sql, boolean literalsChecked) {
+    private Query compileQuery(SessionLocal session, String sql) {
         Prepared p;
-        boolean inView = session.isParsingCreateView();
         session.setParsingCreateView(true);
         try {
             Parser parser = new Parser(session);
-            if (inView || !isTemporary()) {
-                parser.limitNesting();
-            }
+            parser.limitNesting();
             parser.setRightsChecked(false);
-            parser.setLiteralsChecked(literalsChecked);
+            parser.setLiteralsChecked(false);
             p = parser.prepare(sql);
             height = parser.getHeight();
             plans = parser.getPlans();
@@ -173,12 +153,7 @@ public final class TableView extends QueryExpressionTable {
         if (!(p instanceof Query)) {
             throw DbException.getSyntaxError(sql, 0);
         }
-        Query q = (Query) p;
-        // only potentially recursive cte queries need to be non-lazy
-        if (isTableExpression && allowRecursive) {
-            q.setNeverLazy(true);
-        }
-        return q;
+        return (Query) p;
     }
 
     /**
@@ -190,17 +165,16 @@ public final class TableView extends QueryExpressionTable {
      * @return the exception if re-compiling this or any dependent view failed
      *         (only when force is disabled)
      */
-    public synchronized DbException recompile(SessionLocal session, boolean force,
-            boolean clearIndexCache) {
+    public synchronized DbException recompile(SessionLocal session, boolean force, boolean clearIndexCache) {
         try {
-            compileViewQuery(session, querySQL, false);
+            compileViewQuery(session, querySQL);
         } catch (DbException e) {
             if (!force) {
                 return e;
             }
         }
         ArrayList<TableView> dependentViews = new ArrayList<>(getDependentViews());
-        initColumnsAndTables(session, false);
+        initColumnsAndTables(session);
         for (TableView v : dependentViews) {
             DbException e = v.recompile(session, force, false);
             if (e != null && !force) {
@@ -213,32 +187,30 @@ public final class TableView extends QueryExpressionTable {
         return force ? null : createException;
     }
 
-    private void initColumnsAndTables(SessionLocal session, boolean literalsChecked) {
+    private void initColumnsAndTables(SessionLocal session) {
         Column[] cols;
         removeCurrentViewFromOtherTables();
-        setTableExpression(isTableExpression);
         try {
-            Query compiledQuery = compileViewQuery(session, querySQL, literalsChecked);
+            Query compiledQuery = compileViewQuery(session, querySQL);
             String plan = compiledQuery.getPlanSQL(DEFAULT_SQL_FLAGS);
             if (!database.isStarting()) {
                 // Delos: the plan has the values of constant expressions. While the database is opened a domain may not
                 // have its checks yet, and what is invalid would stay valid. See settle
                 boolean changed = !plan.equals(this.querySQL);
                 this.querySQL = plan;
-                if (changed && !isTemporary() && !isTableExpression) {
+                if (changed) {
                     // it was invalid before. What reads it takes what the text takes that a checkpoint has
                     forgetMeasure();
-                    index = new QueryExpressionIndex(this, plan, null, allowRecursive);
                 }
             }
             // Delos: H2 takes those of the query alone, and not those of the queries inside of it. When one of these changed,
             // the view kept its old columns until the database was opened again
             read.addAll(compiledQuery.getTables());
             tables = new ArrayList<>(read);
-            cols = initColumns(session, columnTemplates, compiledQuery, false);
+            cols = initColumns(session, columnTemplates, compiledQuery, false, false);
             createException = null;
             viewQuery = compiledQuery;
-            if (columnTemplates == null && getId() != 0 && !isTemporary()) {
+            if (columnTemplates == null && getId() != 0) {
                 // Delos: the names are written with the view, so they are the same when it is compiled again
                 columnTemplates = new Column[cols.length];
                 for (int i = 0; i < cols.length; i++) {
@@ -254,21 +226,8 @@ public final class TableView extends QueryExpressionTable {
             // If it can't be compiled, then it's a 'zero column table'
             // this avoids problems when creating the view when opening the
             // database.
-            // If it can not be compiled - it could also be a recursive common
-            // table expression query.
-            if (isRecursiveQueryExceptionDetected(createException)) {
-                this.isRecursiveQueryDetected = true;
-            }
             tables = Utils.newSmallArrayList();
             cols = new Column[0];
-            if (allowRecursive && columnTemplates != null) {
-                cols = new Column[columnTemplates.length];
-                for (int i = 0; i < columnTemplates.length; i++) {
-                    cols[i] = columnTemplates[i].getClone();
-                }
-                index.setRecursive(true);
-                createException = null;
-            }
         }
         setColumns(cols);
         if (getId() != 0) {
@@ -278,7 +237,7 @@ public final class TableView extends QueryExpressionTable {
 
     /** Delos: compile this view, and not those that read it, when all that it can read is there */
     public synchronized void settle(SessionLocal session) {
-        initColumnsAndTables(session, false);
+        initColumnsAndTables(session);
     }
 
     /**
@@ -286,7 +245,7 @@ public final class TableView extends QueryExpressionTable {
      */
     public boolean compiles(SessionLocal session) {
         try {
-            compileViewQuery(session, querySQL, false);
+            compileViewQuery(session, querySQL);
             return true;
         } catch (DbException e) {
             return false;
@@ -298,7 +257,7 @@ public final class TableView extends QueryExpressionTable {
      * change of the schema. So what is counted is of the present schema, not of the one when the view was compiled
      */
     private void measure() {
-        if (isTemporary() || measured == database.getModificationMetaId()) {
+        if (measured == database.getModificationMetaId()) {
             return;
         }
         boolean[] compiles = { false };
@@ -381,9 +340,6 @@ public final class TableView extends QueryExpressionTable {
             builder.append("FORCE ");
         }
         builder.append("VIEW ");
-        if (isTableExpression) {
-            builder.append("TABLE_EXPRESSION ");
-        }
         builder.append(quotedName);
         if (comment != null) {
             builder.append(" COMMENT ");
@@ -416,7 +372,6 @@ public final class TableView extends QueryExpressionTable {
         removeCurrentViewFromOtherTables();
         super.removeChildrenAndResources(session);
         querySQL = null;
-        index = null;
         clearIndexCaches(database);
         invalidate();
     }
@@ -432,17 +387,13 @@ public final class TableView extends QueryExpressionTable {
         }
     }
 
-    @Override
-    public StringBuilder getSQL(StringBuilder builder, int sqlFlags) {
-        if (isTemporary() && querySQL != null) {
-            builder.append("(\n");
-            return StringUtils.indent(builder, querySQL, 4, true).append(')');
-        }
-        return super.getSQL(builder, sqlFlags);
-    }
-
     public String getQuerySQL() {
         return querySQL;
+    }
+
+    @Override
+    public QueryScope getQueryScope() {
+        return null;
     }
 
     @Override
@@ -479,194 +430,16 @@ public final class TableView extends QueryExpressionTable {
         }
     }
 
-    public boolean isRecursive() {
-        return allowRecursive;
-    }
-
     @Override
     public boolean isDeterministic() {
-        if (allowRecursive || viewQuery == null) {
+        if (viewQuery == null) {
             return false;
         }
         return super.isDeterministic();
-    }
-
-    public void setRecursiveResult(ResultInterface value) {
-        if (recursiveResult != null) {
-            recursiveResult.close();
-        }
-        this.recursiveResult = value;
-    }
-
-    public ResultInterface getRecursiveResult() {
-        return recursiveResult;
-    }
-
-    /**
-     * Was query recursion detected during compiling.
-     *
-     * @return true if yes
-     */
-    public boolean isRecursiveQueryDetected() {
-        return isRecursiveQueryDetected;
-    }
-
-    /**
-     * Does exception indicate query recursion?
-     */
-    private boolean isRecursiveQueryExceptionDetected(DbException exception) {
-        if (exception == null) {
-            return false;
-        }
-        int errorCode = exception.getErrorCode();
-        if (errorCode != ErrorCode.TABLE_OR_VIEW_NOT_FOUND_1 &&
-                errorCode != ErrorCode.TABLE_OR_VIEW_NOT_FOUND_DATABASE_EMPTY_1 &&
-                errorCode != ErrorCode.TABLE_OR_VIEW_NOT_FOUND_WITH_CANDIDATES_2
-        ) {
-            return false;
-        }
-        return exception.getMessage().contains("\"" + this.getName() + "\"");
     }
 
     public List<Table> getTables() {
         return tables;
     }
 
-    /**
-     * Create a view.
-     *
-     * @param schema the schema
-     * @param id the view id
-     * @param name the view name
-     * @param querySQL the query
-     * @param parameters the parameters
-     * @param columnTemplates the columns
-     * @param session the session
-     * @param literalsChecked whether literals in the query are checked
-     * @param isTableExpression if this is a table expression
-     * @param isTemporary whether the view is persisted
-     * @param db the database
-     * @return the view
-     */
-    public static TableView createTableViewMaybeRecursive(Schema schema, int id, String name, String querySQL,
-            ArrayList<Parameter> parameters, Column[] columnTemplates, SessionLocal session,
-            boolean literalsChecked, boolean isTableExpression, boolean isTemporary, Database db) {
-
-
-        Table recursiveTable = createShadowTableForRecursiveTableExpression(isTemporary, session, name,
-                schema, Arrays.asList(columnTemplates), db);
-
-        List<Column> columnTemplateList;
-        String[] querySQLOutput = new String[1];
-        ArrayList<String> columnNames = new ArrayList<>();
-        for (Column columnTemplate: columnTemplates) {
-            columnNames.add(columnTemplate.getName());
-        }
-
-        try {
-            Prepared withQuery = session.prepare(querySQL, false, false);
-            if (!isTemporary) {
-                withQuery.setSession(session);
-            }
-            columnTemplateList = createQueryColumnTemplateList(columnNames.toArray(new String[1]),
-                    (Query) withQuery, querySQLOutput);
-
-        } finally {
-            destroyShadowTableForRecursiveExpression(isTemporary, session, recursiveTable);
-        }
-
-        // build with recursion turned on
-        TableView view = new TableView(schema, id, name, querySQL,
-                parameters, columnTemplateList.toArray(columnTemplates), session,
-                true/* try recursive */, literalsChecked, isTableExpression, isTemporary);
-
-        // is recursion really detected ? if not - recreate it without recursion flag
-        // and no recursive index
-        if (!view.isRecursiveQueryDetected()) {
-            if (!isTemporary) {
-                db.addSchemaObject(session, view);
-                view.lock(session, Table.EXCLUSIVE_LOCK);
-                session.getDatabase().removeSchemaObject(session, view);
-
-                // during database startup - this method does not normally get called - and it
-                // needs to be to correctly un-register the table which the table expression
-                // uses...
-                view.removeChildrenAndResources(session);
-            } else {
-                session.removeLocalTempTable(view);
-            }
-            view = new TableView(schema, id, name, querySQL, parameters,
-                    columnTemplates, session,
-                    false/* detected not recursive */, literalsChecked, isTableExpression, isTemporary);
-        }
-
-        return view;
-    }
-
-    /**
-     * Create a table for a recursive query.
-     *
-     * @param isTemporary whether the table is persisted
-     * @param targetSession the session
-     * @param cteViewName the name
-     * @param schema the schema
-     * @param columns the columns
-     * @param db the database
-     * @return the table
-     */
-    public static Table createShadowTableForRecursiveTableExpression(boolean isTemporary, SessionLocal targetSession,
-            String cteViewName, Schema schema, List<Column> columns, Database db) {
-        if (!isTemporary) {
-            // Delos: H2 would keep the clause as hidden views, which a script leaves out. They stay when the statement
-            // fails, or the view is replaced, and then a restored database differs from this one
-            throw DbException.getUnsupportedException("WITH in a view");
-        }
-
-        // create table data object
-        CreateTableData recursiveTableData = new CreateTableData();
-        recursiveTableData.id = db.allocateObjectId();
-        recursiveTableData.columns = new ArrayList<>(columns);
-        recursiveTableData.tableName = cteViewName;
-        recursiveTableData.temporary = isTemporary;
-        recursiveTableData.persistData = true;
-        recursiveTableData.persistIndexes = !isTemporary;
-        recursiveTableData.session = targetSession;
-
-        // this gets a meta table lock that is not released
-        Table recursiveTable = schema.createTable(recursiveTableData);
-
-        if (!isTemporary) {
-            // this unlock is to prevent lock leak from schema.createTable()
-            db.unlockMeta(targetSession);
-            synchronized (targetSession) {
-                db.addSchemaObject(targetSession, recursiveTable);
-            }
-        } else {
-            targetSession.addLocalTempTable(recursiveTable);
-        }
-        return recursiveTable;
-    }
-
-    /**
-     * Remove a table for a recursive query.
-     *
-     * @param isTemporary whether the table is persisted
-     * @param targetSession the session
-     * @param recursiveTable the table
-     */
-    public static void destroyShadowTableForRecursiveExpression(boolean isTemporary, SessionLocal targetSession,
-            Table recursiveTable) {
-        if (recursiveTable != null) {
-            if (!isTemporary) {
-                recursiveTable.lock(targetSession, Table.EXCLUSIVE_LOCK);
-                targetSession.getDatabase().removeSchemaObject(targetSession, recursiveTable);
-
-            } else {
-                targetSession.removeLocalTempTable(recursiveTable);
-            }
-
-            // both removeSchemaObject and removeLocalTempTable hold meta locks - release them here
-            targetSession.getDatabase().unlockMeta(targetSession);
-        }
-    }
 }

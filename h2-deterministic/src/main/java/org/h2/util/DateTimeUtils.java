@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0, and the
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0, and the
  * EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  * Iso8601: Initial Developer: Robert Rathsack (firstName dot lastName at gmx
@@ -188,7 +188,7 @@ public class DateTimeUtils {
                 throw new IllegalArgumentException(s);
             }
         }
-        int year = Integer.parseInt(s.substring(start, yEnd));
+        int year = Integer.parseInt(s, start, yEnd, 10);
         int month = StringUtils.parseUInt31(s, mStart, mEnd);
         int day = StringUtils.parseUInt31(s, dStart, end);
         if (!isValidDate(year, month, day)) {
@@ -523,12 +523,12 @@ public class DateTimeUtils {
             return ValueTime.fromNanos(timeNanos);
         case Value.TIME_TZ:
             return ValueTimeTimeZone.fromNanos(timeNanos, ((ValueTimeTimeZone) original).getTimeZoneOffsetSeconds());
-        case Value.TIMESTAMP:
-        default:
-            return ValueTimestamp.fromDateValueAndNanos(dateValue, timeNanos);
         case Value.TIMESTAMP_TZ:
             return ValueTimestampTimeZone.fromDateValueAndNanos(dateValue, timeNanos,
                     ((ValueTimestampTimeZone) original).getTimeZoneOffsetSeconds());
+        case Value.TIMESTAMP:
+        default:
+            return ValueTimestamp.fromDateValueAndNanos(dateValue, timeNanos);
         }
     }
 
@@ -837,7 +837,7 @@ public class DateTimeUtils {
     /**
      * Calculate the normalized nanos of day.
      *
-     * @param nanos the nanoseconds (may be negative or larger than one day)
+     * @param nanos the nanoseconds (might be negative or larger than one day)
      * @return the nanos of day within a day
      */
     public static long normalizeNanosOfDay(long nanos) {

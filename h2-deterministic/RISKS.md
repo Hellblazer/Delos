@@ -1,7 +1,7 @@
 # What Can Make the Members Differ
 
 All members of a group execute the same SQL, and have to get the same result. This module changes H2 so that they do. H2
-is large and was not written for this, so there are limits to what can be promised. The database is a copy of H2 2.2.224
+is large and was not written for this, so there are limits to what can be promised. The database is a copy of H2 2.5.252
 with some classes replaced: see the [README](README.md).
 
 The numbers RISK-001 to RISK-005 are used in the code.

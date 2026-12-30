@@ -123,7 +123,7 @@ public class SameOnAllMembersTest {
         var prepared = new CompletableFuture<Object>();
         session.lock();
         try {
-            Thread.ofVirtual().start(() -> prepared.complete(session.prepareCommand("select 1", 0)));
+            Thread.ofVirtual().start(() -> prepared.complete(session.prepareCommand("select 1")));
             assertThrows(TimeoutException.class, () -> prepared.get(200, TimeUnit.MILLISECONDS));
         } finally {
             session.unlock();

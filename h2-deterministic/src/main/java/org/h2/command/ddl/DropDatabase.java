@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -63,27 +63,7 @@ public class DropDatabase extends DefineCommand {
             ArrayList<Table> toRemove = new ArrayList<>(tables.size());
             for (Table t : tables) {
                 if (t.getName() != null &&
-                        TableType.VIEW == t.getTableType()) {
-                    toRemove.add(t);
-                }
-            }
-            for (Table t : tables) {
-                if (t.getName() != null &&
-                        TableType.TABLE_LINK == t.getTableType()) {
-                    toRemove.add(t);
-                }
-            }
-            for (Table t : tables) {
-                if (t.getName() != null &&
-                        TableType.TABLE == t.getTableType() &&
-                        !t.isHidden()) {
-                    toRemove.add(t);
-                }
-            }
-            for (Table t : tables) {
-                if (t.getName() != null &&
-                        TableType.EXTERNAL_TABLE_ENGINE == t.getTableType() &&
-                        !t.isHidden()) {
+                        TableType.SYSTEM_TABLE != t.getTableType()) {
                     toRemove.add(t);
                 }
             }
@@ -126,7 +106,7 @@ public class DropDatabase extends DefineCommand {
         addAll(schemas, DbObject.FUNCTION_ALIAS, list);
         addAll(schemas, DbObject.DOMAIN, list);
         for (SchemaObject obj : list) {
-            if (!obj.getSchema().isValid() || obj.isHidden()) {
+            if (!obj.getSchema().isValid()) {
                 continue;
             }
             db.removeSchemaObject(session, obj);

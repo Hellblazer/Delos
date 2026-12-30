@@ -858,22 +858,49 @@ public class CheckpointRestoreTest {
         }
     }
 
-    /**
-     * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
-     * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
-     */
+    /** The queries of a WITH clause are part of the statement of the view, and what they read is what the view reads */
     @Test
-    public void aViewWithAWithClauseIsRefused() throws Exception {
-        var create = List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)");
-        for (var refused : List.of("create view v as with c as (select id from t) select * from c",
-                                   "create view v as with recursive r(id) as (select id from t where p is null union all "
-                                   + "select t.id from r, t where t.p = r.id) select * from r",
-                                   "create view v as with c as (select id from t), d as (select id from nosuch) "
+    public void aViewWithAWithClauseIsRestored() throws Exception {
+        var views = List.of("with c as (select id from zz) select * from c",
+                            "with recursive r(id) as (select id from t where p is null union all "
+                            + "select t.id from r, t where t.p = r.id) select * from r",
+                            "select * from (with c as (select id from t) select * from c)",
+                            "with c(n) as (select max(id) from zz), d as (select n + 1 id from c) select c.n from c, d "
+                            + "where d.id > c.n", "select id from t where id in (with c as (select id from zz) select * from c)",
+                            "with \"C c\"(\"i d\") as (select max(id) from zz) select \"i d\" from \"C c\"");
+        var before = new ArrayList<>(List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)",
+                                             "create view zz as select id from t", "create table s(id int)",
+                                             "create table c(id int)", "insert into c values (77)"));
+        var after = new ArrayList<String>();
+        for (int i = 0; i < views.size(); i++) {
+            before.add("create view a" + i + " as " + views.get(i));
+            after.add("insert into s select * from a" + i);
+        }
+        after.add("drop table c");
+        checkpointsAreEqual(before, after);
+        before.add("alter table t add column m int before id"); // makes the table again, with an id after those of the views
+        checkpointsAreEqual(before, after);
+        before.add("alter table t alter column id rename to n");
+        checkpointsAreEqual(before, List.of("create table n(id int)", "drop view zz cascade", "create view v as select n from t"));
+        before.set(before.size() - 1, "alter table t rename to t2");
+        checkpointsAreEqual(before, List.of("create table t(id int, p int)", "create view v as select id from t"));
+        // a table can get the name of the query, and is not what the view reads then
+        checkpointsAreEqual(List.of("create table t(id int)", "insert into t values (1)", "create table s(id int)",
+                                    "create view v as with c as (select id from t) select id from c",
+                                    "create table c(id int)", "insert into c values (2)", "alter table t add column m int"),
+                            List.of("insert into s select id from v", "insert into s select 100 / (2 - id) from v"));
+    }
+
+    /** What H2 makes for a WITH clause while it reads a statement that is wrong does not stay */
+    @Test
+    public void aViewWithAWrongWithClauseLeavesNothing() throws Exception {
+        for (var refused : List.of("create view v as with c as (select id from t), d as (select id from nosuch) "
                                    + "select * from c", "create view v as with c as (select id from t) select from where",
-                                   "create view v as select * from (with c as (select id from t) select * from c)")) {
+                                   "create view v as with recursive r(id) as (select id from t union all "
+                                   + "select nosuch from r) select * from r")) {
             var full = stateMachine();
             full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
-            execute(full, 1, create.toArray(String[]::new));
+            execute(full, 1, "create table t(id int, p int)", "insert into t values (1, null), (2, 1)");
             assertThrows(ExecutionException.class, () -> execute(full, 2, refused), refused);
             // the names are free, and nothing holds the table
             execute(full, 3, "create table c(id int)", "create table d(id int)", "create table r(id int)",
@@ -932,7 +959,6 @@ public class CheckpointRestoreTest {
         assertEquals(List.of(), accepted);
     }
 
-    /** It is only a stored view that can't have one */
     @Test
     public void aStatementWithAWithClauseIsNotAffected() throws Exception {
         checkpointsAreEqual(List.of("create table t(id int)", "insert into t values (1), (2)",

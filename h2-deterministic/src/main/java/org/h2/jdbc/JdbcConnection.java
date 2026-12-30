@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0, and the
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0, and the
  * EPL 1.0 (https://h2database.com/html/license.html). Initial Developer: H2
  * Group
  */
@@ -70,8 +70,7 @@ import org.h2.value.ValueVarchar;
  * should be used.
  * </p>
  */
-public class JdbcConnection extends TraceObject implements Connection, JdbcConnectionBackwardsCompat,
-        CastDataProvider {
+public class JdbcConnection extends TraceObject implements Connection, CastDataProvider {
 
     private static final String NUM_SERVERS = "numServers";
     private static final String PREFIX_SERVER = "server";
@@ -88,8 +87,8 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
 
     private Session session;
     private CommandInterface commit, rollback;
-    private CommandInterface getReadOnly, getGeneratedKeys;
-    private CommandInterface setQueryTimeout, getQueryTimeout;
+    private CommandInterface getReadOnly;
+    private CommandInterface getQueryTimeout, setQueryTimeout;
 
     private int savepointId;
     private String catalog;
@@ -151,10 +150,10 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
         this.url = clone.url;
         this.catalog = clone.catalog;
         this.commit = clone.commit;
-        this.getGeneratedKeys = clone.getGeneratedKeys;
-        this.getQueryTimeout = clone.getQueryTimeout;
-        this.getReadOnly = clone.getReadOnly;
         this.rollback = clone.rollback;
+        this.getReadOnly = clone.getReadOnly;
+        this.getQueryTimeout = clone.getQueryTimeout;
+        this.setQueryTimeout = clone.setQueryTimeout;
         this.watcher = null;
         if (clone.clientInfo != null) {
             this.clientInfo = new HashMap<>(clone.clientInfo);
@@ -409,7 +408,6 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
         commit = closeAndSetNull(commit);
         rollback = closeAndSetNull(rollback);
         getReadOnly = closeAndSetNull(getReadOnly);
-        getGeneratedKeys = closeAndSetNull(getGeneratedKeys);
         getQueryTimeout = closeAndSetNull(getQueryTimeout);
         setQueryTimeout = closeAndSetNull(setQueryTimeout);
     }
@@ -531,7 +529,8 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
     public boolean isClosed() throws SQLException {
         try {
             debugCodeCall("isClosed");
-            return session == null || session.isClosed();
+            Session s = session;
+            return s == null || s.isClosed();
         } catch (Exception e) {
             throw logAndConvert(e);
         }
@@ -589,7 +588,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
                 return local.getDatabase().isReadOnly(); // Delos: see getCatalog
             }
             getReadOnly = prepareCommand("CALL READONLY()", getReadOnly);
-            ResultInterface result = getReadOnly.executeQuery(0, false);
+            ResultInterface result = getReadOnly.executeQuery(0, 1, false);
             result.next();
             return result.currentRow()[0].getBoolean();
         } catch (Exception e) {
@@ -630,9 +629,8 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
                 return local.getDatabase().getShortName();
             }
             if (catalog == null) {
-                CommandInterface cat = prepareCommand("CALL DATABASE()",
-                        Integer.MAX_VALUE);
-                ResultInterface result = cat.executeQuery(0, false);
+                CommandInterface cat = prepareCommand("CALL DATABASE()");
+                ResultInterface result = cat.executeQuery(0, 1, false);
                 result.next();
                 catalog = result.currentRow()[0].getString();
                 cat.close();
@@ -763,7 +761,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
                         : "SELECT `VALUE` FROM INFORMATION_SCHEMA.SETTINGS WHERE NAME=?", getQueryTimeout);
                 getQueryTimeout.getParameters().get(0)
                         .setValue(ValueVarchar.get("QUERY_TIMEOUT"), false);
-                ResultInterface result = getQueryTimeout.executeQuery(0, false);
+                ResultInterface result = getQueryTimeout.executeQuery(0, 1, false);
                 result.next();
                 int queryTimeout = result.currentRow()[0].getInt();
                 result.close();
@@ -845,7 +843,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
         try {
             debugCodeCall("getTypeMap");
             checkClosed();
-            return null;
+            return Map.of();
         } catch (Exception e) {
             throw logAndConvert(e);
         }
@@ -969,8 +967,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
             debugCodeAssign("Savepoint", TraceObject.SAVEPOINT, id, "setSavepoint()");
             checkClosed();
             CommandInterface set = prepareCommand(
-                    "SAVEPOINT " + JdbcSavepoint.getName(null, savepointId),
-                    Integer.MAX_VALUE);
+                    "SAVEPOINT " + JdbcSavepoint.getName(null, savepointId));
             set.executeUpdate(null);
             JdbcSavepoint savepoint = new JdbcSavepoint(this, savepointId, null,
                     trace, id);
@@ -996,8 +993,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
             }
             checkClosed();
             CommandInterface set = prepareCommand(
-                    "SAVEPOINT " + JdbcSavepoint.getName(name, 0),
-                    Integer.MAX_VALUE);
+                    "SAVEPOINT " + JdbcSavepoint.getName(name, 0));
             set.executeUpdate(null);
             return new JdbcSavepoint(this, 0, name, trace, id);
         } catch (Exception e) {
@@ -1172,16 +1168,14 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
      * Prepare an command. This will parse the SQL statement.
      *
      * @param sql the SQL statement
-     * @param fetchSize the fetch size (used in remote connections)
      * @return the command
      */
-    CommandInterface prepareCommand(String sql, int fetchSize) {
-        return session.prepareCommand(sql, fetchSize);
+    CommandInterface prepareCommand(String sql) {
+        return session.prepareCommand(sql);
     }
 
     private CommandInterface prepareCommand(String sql, CommandInterface old) {
-        return old == null ? session.prepareCommand(sql, Integer.MAX_VALUE)
-                : old;
+        return old == null ? session.prepareCommand(sql) : old;
     }
 
     private static int translateGetEnd(String sql, int i, char c) {
@@ -1677,9 +1671,11 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
             } else {
                 clientInfo.clear();
             }
-            for (Map.Entry<Object, Object> entry : properties.entrySet()) {
-                setClientInfo((String) entry.getKey(),
-                        (String) entry.getValue());
+            if (properties != null) {
+                for (Map.Entry<Object, Object> entry : properties.entrySet()) {
+                    setClientInfo((String) entry.getKey(),
+                            (String) entry.getValue());
+                }
             }
         } catch (Exception e) {
             throw convertToClientInfoException(logAndConvert(e));
@@ -1876,7 +1872,7 @@ public class JdbcConnection extends TraceObject implements Connection, JdbcConne
      * @throws DbException if the map is not empty
      */
     static void checkMap(Map<String, Class<?>> map) {
-        if (map != null && map.size() > 0) {
+        if (map != null && !map.isEmpty()) {
             throw DbException.getUnsupportedException("map.size > 0");
         }
     }

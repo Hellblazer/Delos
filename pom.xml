@@ -52,7 +52,7 @@
         <excludedTestGroups/>
         <micrometer.version>1.9.5</micrometer.version>
         <jackson.version>2.17.2</jackson.version>
-        <h2.version>2.2.224</h2.version>
+        <h2.version>2.5.252</h2.version>
         <jooq.version>3.18.15</jooq.version>
         <bc.version>1.79</bc.version>
         <logback.version>1.5.24</logback.version>

@@ -1,11 +1,13 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
 package org.h2.command.ddl;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 
 import com.hellblazer.delos.h2.ConstraintMark;
 import org.h2.api.ErrorCode;
@@ -17,10 +19,12 @@ import org.h2.constraint.ConstraintReferential;
 import org.h2.constraint.ConstraintUnique;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
+import org.h2.engine.DbObject;
 import org.h2.engine.Right;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.NullsDistinct;
 import org.h2.expression.Expression;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.index.Index;
 import org.h2.index.IndexType;
 import org.h2.message.DbException;
@@ -43,8 +47,8 @@ public class AlterTableAddConstraint extends AlterTable {
     private String constraintName;
     private NullsDistinct nullsDistinct;
     private IndexColumn[] indexColumns;
-    private ConstraintActionType deleteAction = ConstraintActionType.RESTRICT;
-    private ConstraintActionType updateAction = ConstraintActionType.RESTRICT;
+    private ConstraintActionType deleteAction = ConstraintActionType.NO_ACTION;
+    private ConstraintActionType updateAction = ConstraintActionType.NO_ACTION;
     private Schema refSchema;
     private String refTableName;
     private IndexColumn[] refIndexColumns;
@@ -134,9 +138,9 @@ public class AlterTableAddConstraint extends AlterTable {
             if (ifNotExists) {
                 return 0;
             }
-            /**
+            /*
              * 1.4.200 and older databases don't always have a unique constraint
-             * for each referential constraint, so these constraints are created
+             * for each referential constraint, so these constraints are created,
              * and they may use the same generated name as some other not yet
              * initialized constraint that may lead to a name conflict.
              */
@@ -162,9 +166,7 @@ public class AlterTableAddConstraint extends AlterTable {
         case CommandInterface.ALTER_TABLE_ADD_CONSTRAINT_PRIMARY_KEY: {
             IndexColumn.mapColumns(indexColumns, table);
             index = table.findPrimaryKey();
-            ArrayList<Constraint> constraints = table.getConstraints();
-            for (int i = 0; constraints != null && i < constraints.size(); i++) {
-                Constraint c = constraints.get(i);
+            for (Constraint c : table.getConstraints()) {
                 if (Constraint.Type.PRIMARY_KEY == c.getConstraintType()) {
                     throw DbException.get(ErrorCode.SECOND_PRIMARY_KEY);
                 }
@@ -198,10 +200,7 @@ public class AlterTableAddConstraint extends AlterTable {
             index.getIndexType().setBelongsToConstraint(true);
             int id = getObjectId();
             String name = generateConstraintName(table);
-            ConstraintUnique pk = new ConstraintUnique(getSchema(), id, name, table, true, null);
-            pk.setColumns(indexColumns);
-            pk.setIndex(index, true);
-            constraint = pk;
+            constraint = new ConstraintUnique(getSchema(), id, name, table, true, indexColumns, index, true, null);
             break;
         }
         case CommandInterface.ALTER_TABLE_ADD_CONSTRAINT_UNIQUE:
@@ -209,8 +208,7 @@ public class AlterTableAddConstraint extends AlterTable {
                 Column[] columns = table.getColumns();
                 int columnCount = columns.length;
                 ArrayList<IndexColumn> list = new ArrayList<>(columnCount);
-                for (int i = 0; i < columnCount; i++) {
-                    Column c = columns[i];
+                for (Column c : columns) {
                     if (c.getVisible()) {
                         IndexColumn indexColumn = new IndexColumn(c.getName());
                         indexColumn.column = c;
@@ -234,6 +232,16 @@ public class AlterTableAddConstraint extends AlterTable {
             checkExpression.mapColumns(filter, 0, Expression.MAP_INITIAL);
             checkExpression = checkExpression.optimize(session);
             check.setExpression(checkExpression);
+            // Delos: after the expression is made, as a VALUES in it has nothing to visit before, which ended the statement
+            // with a NullPointerException and left the table of a CREATE TABLE behind
+            HashSet<DbObject> dependencies = new LinkedHashSet<>(); // Delos: the first one is in the answer
+            checkExpression.isEverything(ExpressionVisitor.getDependenciesVisitor(dependencies));
+            for (DbObject dependency : dependencies) {
+                if (table.isTemporary() != dependency.isTemporary()) {
+                    throw DbException.getUnsupportedException("check constraint uses temporary object "
+                                                                + dependency.getName());
+                }
+            }
             check.setTableFilter(filter);
             constraint = check;
             if (checkExisting) {
@@ -248,6 +256,9 @@ public class AlterTableAddConstraint extends AlterTable {
             }
             if (refTable != table) {
                 session.getUser().checkTableRight(refTable, Right.SCHEMA_OWNER);
+            }
+            if (table.isTemporary() != refTable.isTemporary()) {
+                throw DbException.getUnsupportedException("referential constraint uses temporary table " + tableName);
             }
             if (!refTable.canReference()) {
                 StringBuilder builder = new StringBuilder("Reference ");
@@ -389,10 +400,8 @@ public class AlterTableAddConstraint extends AlterTable {
         if (indexColumns.length == 1 && needNullsDistinct == NullsDistinct.ALL_DISTINCT) {
             needNullsDistinct = NullsDistinct.DISTINCT;
         }
-        ConstraintUnique unique = new ConstraintUnique(tableSchema, id, name, table, false, needNullsDistinct);
-        unique.setColumns(indexColumns);
-        unique.setIndex(index, isOwner);
-        return unique;
+        return new ConstraintUnique(tableSchema, id, name, table, false, indexColumns, index, isOwner,
+                needNullsDistinct);
     }
 
     private Index markedIndex(Table table) {
@@ -463,15 +472,11 @@ public class AlterTableAddConstraint extends AlterTable {
     }
 
     private static ConstraintUnique getUniqueConstraint(Table t, IndexColumn[] cols) {
-        ArrayList<Constraint> constraints = t.getConstraints();
-        if (constraints != null) {
-            for (Constraint constraint : constraints) {
-                if (constraint.getTable() == t) {
-                    Constraint.Type constraintType = constraint.getConstraintType();
-                    if (constraintType == Constraint.Type.PRIMARY_KEY || constraintType == Constraint.Type.UNIQUE) {
-                        if (canUseIndex(constraint.getIndex(), t, cols, NullsDistinct.DISTINCT)) {
-                            return (ConstraintUnique) constraint;
-                        }
+        for (Constraint constraint : t.getConstraints()) {
+            if (constraint.getTable() == t) {
+                if (constraint.getConstraintType().isUnique()) {
+                    if (canUseIndex(constraint.getIndex(), t, cols, NullsDistinct.DISTINCT)) {
+                        return (ConstraintUnique) constraint;
                     }
                 }
             }
@@ -480,14 +485,11 @@ public class AlterTableAddConstraint extends AlterTable {
     }
 
     private static Index getIndex(Table t, IndexColumn[] cols, NullsDistinct nullsDistinct) {
-        ArrayList<Index> indexes = t.getIndexes();
         Index index = null;
-        if (indexes != null) {
-            for (Index idx : indexes) {
-                if (canUseIndex(idx, t, cols, nullsDistinct)) {
-                    if (index == null || idx.getIndexColumns().length < index.getIndexColumns().length) {
-                        index = idx;
-                    }
+        for (Index idx : t.getIndexes()) {
+            if (canUseIndex(idx, t, cols, nullsDistinct)) {
+                if (index == null || idx.getIndexColumns().length < index.getIndexColumns().length) {
+                    index = idx;
                 }
             }
         }

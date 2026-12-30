@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  * Iso8601:
@@ -50,7 +50,7 @@ public class CloseWatcher extends PhantomReference<Object> {
     }
 
     /**
-     * Check for an collected object.
+     * Check for a collected object.
      *
      * @return the first watcher
      */

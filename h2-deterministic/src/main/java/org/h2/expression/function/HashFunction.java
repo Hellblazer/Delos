@@ -1,9 +1,12 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
 package org.h2.expression.function;
+
+import static org.h2.util.Bits.INT_VH_BE;
+import static org.h2.util.Bits.LONG_VH_BE;
 
 import com.hellblazer.delos.h2.Work;
 import java.io.InputStream;
@@ -15,7 +18,6 @@ import org.h2.expression.Expression;
 import org.h2.expression.TypedValueExpression;
 import org.h2.message.DbException;
 import org.h2.security.SHA3;
-import org.h2.util.Bits;
 import org.h2.util.StringUtils;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
@@ -122,10 +124,10 @@ public final class HashFunction extends FunctionN {
         }
         if (seed != 0L) {
             byte[] b = new byte[4];
-            Bits.writeInt(b, 0, (int) seed);
+            INT_VH_BE.set(b, 0, (int) seed);
             md.update(b);
         }
-        long hc = Bits.readLong(md.digest(), 0);
+        long hc = (long) LONG_VH_BE.get(md.digest(), 0);
         // Strip sign and use modulo operation to get value from 0 to bucket
         // inclusive
         return ValueBigint.get((hc & Long.MAX_VALUE) % (bucket + 1));

@@ -1,11 +1,11 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
 package org.h2.jdbc;
 
-import com.hellblazer.delos.h2.Work;
+import com.hellblazer.delos.h2.BatchFailures;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -46,7 +46,7 @@ import org.h2.util.Utils;
  * }
  * </pre>
  */
-public class JdbcStatement extends TraceObject implements Statement, JdbcStatementBackwardsCompat {
+public class JdbcStatement extends TraceObject implements Statement {
 
     protected JdbcConnection conn;
     protected Session session;
@@ -92,14 +92,14 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
                 checkClosed();
                 closeOldResultSet();
                 sql = JdbcConnection.translateSQL(sql, escapeProcessing);
-                CommandInterface command = conn.prepareCommand(sql, fetchSize);
+                CommandInterface command = conn.prepareCommand(sql);
                 ResultInterface result;
                 boolean lazy = false;
                 boolean scrollable = resultSetType != ResultSet.TYPE_FORWARD_ONLY;
                 boolean updatable = resultSetConcurrency == ResultSet.CONCUR_UPDATABLE;
                 setExecutingStatement(command);
                 try {
-                    result = command.executeQuery(maxRows, scrollable);
+                    result = command.executeQuery(maxRows, fetchSize, scrollable);
                     lazy = result.isLazy();
                 } finally {
                     if (!lazy) {
@@ -188,7 +188,7 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
         checkClosed();
         closeOldResultSet();
         sql = JdbcConnection.translateSQL(sql, escapeProcessing);
-        CommandInterface command = conn.prepareCommand(sql, fetchSize);
+        CommandInterface command = conn.prepareCommand(sql);
         final Session session = this.session;
         session.lock();
         try {
@@ -243,7 +243,7 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
         checkClosed();
         closeOldResultSet();
         sql = JdbcConnection.translateSQL(sql, escapeProcessing);
-        CommandInterface command = conn.prepareCommand(sql, fetchSize);
+        CommandInterface command = conn.prepareCommand(sql);
         boolean lazy = false;
         boolean returnsResultSet;
         final Session session = this.session;
@@ -255,7 +255,7 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
                     returnsResultSet = true;
                     boolean scrollable = resultSetType != ResultSet.TYPE_FORWARD_ONLY;
                     boolean updatable = resultSetConcurrency == ResultSet.CONCUR_UPDATABLE;
-                    ResultInterface result = command.executeQuery(maxRows, scrollable);
+                    ResultInterface result = command.executeQuery(maxRows, fetchSize, scrollable);
                     lazy = result.isLazy();
                     resultSet = new JdbcResultSet(conn, this, command, result, id, scrollable, updatable, false);
                 } else {
@@ -802,17 +802,25 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
             debugCodeCall("executeBatch");
             checkClosed();
             if (batchCommands == null) {
-                batchCommands = new ArrayList<>();
+                closeOldResultSet();
+                return new int[0];
             }
             int size = batchCommands.size();
             int[] result = new int[size];
-            SQLException exception = new SQLException();
+            BatchFailures failures = new BatchFailures(); // Delos: not all of them
             for (int i = 0; i < size; i++) {
-                long updateCount = executeBatchElement(batchCommands.get(i), exception);
-                result[i] = updateCount <= Integer.MAX_VALUE ? (int) updateCount : SUCCESS_NO_INFO;
+                int updateCount;
+                try {
+                    long longUpdateCount = executeUpdateInternal(batchCommands.get(i), null);
+                    updateCount = longUpdateCount <= Integer.MAX_VALUE ? (int) longUpdateCount : SUCCESS_NO_INFO;
+                } catch (Exception e) {
+                    failures.add(e);
+                    updateCount = Statement.EXECUTE_FAILED;
+                }
+                result[i] = updateCount;
             }
             batchCommands = null;
-            exception = exception.getNextException();
+            SQLException exception = failures.chained();
             if (exception != null) {
                 throw new JdbcBatchUpdateException(exception, result);
             }
@@ -834,16 +842,24 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
             debugCodeCall("executeLargeBatch");
             checkClosed();
             if (batchCommands == null) {
-                batchCommands = new ArrayList<>();
+                closeOldResultSet();
+                return new long[0];
             }
             int size = batchCommands.size();
             long[] result = new long[size];
-            SQLException exception = new SQLException();
+            BatchFailures failures = new BatchFailures(); // Delos: not all of them
             for (int i = 0; i < size; i++) {
-                result[i] = executeBatchElement(batchCommands.get(i), exception);
+                long updateCount;
+                try {
+                    updateCount = executeUpdateInternal(batchCommands.get(i), null);
+                } catch (Exception e) {
+                    failures.add(e);
+                    updateCount = Statement.EXECUTE_FAILED;
+                }
+                result[i] = updateCount;
             }
             batchCommands = null;
-            exception = exception.getNextException();
+            SQLException exception = failures.chained();
             if (exception != null) {
                 throw new JdbcBatchUpdateException(exception, result);
             }
@@ -851,44 +867,6 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
         } catch (Exception e) {
             throw logAndConvert(e);
         }
-    }
-
-    /** Delos: the last of the failures that are kept, and how many are */
-    private SQLException lastFailure;
-    private int failures;
-
-    /**
-     * Delos: a statement of a batch has failed. H2 keeps all failures, and goes through them to add one. If it was the
-     * member that failed, nothing more is executed
-     */
-    void failed(SQLException first, SQLException failure) throws SQLException {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof VirtualMachineError) {
-                throw failure;
-            }
-        }
-        Work.steps(100); // it is written to the log, with where it comes from
-        if (first.getNextException() == null) {
-            lastFailure = first;
-            failures = 0;
-        }
-        if (failures++ < MAX_FAILURES) {
-            lastFailure.setNextException(failure);
-            lastFailure = failure;
-        }
-    }
-
-    private static final int MAX_FAILURES = 10;
-
-    private long executeBatchElement(String sql, SQLException exception) throws SQLException {
-        long updateCount;
-        try {
-            updateCount = executeUpdateInternal(sql, null);
-        } catch (Exception e) {
-            failed(exception, logAndConvert(e));
-            updateCount = Statement.EXECUTE_FAILED;
-        }
-        return updateCount;
     }
 
     /**
@@ -926,7 +904,7 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
      * @throws SQLException if this object is closed
      */
     @Override
-    public ResultSet getGeneratedKeys() throws SQLException {
+    public final ResultSet getGeneratedKeys() throws SQLException {
         try {
             int id = generatedKeys != null ? generatedKeys.getTraceId() : getNextId(TraceObject.RESULT_SET);
             if (isDebugEnabled()) {
@@ -1360,7 +1338,7 @@ public class JdbcStatement extends TraceObject implements Statement, JdbcStateme
      */
     void onLazyResultSetClose(CommandInterface command, boolean closeCommand) {
         setExecutingStatement(null);
-        command.stop();
+        command.stop(true);
         if (closeCommand) {
             command.close();
         }

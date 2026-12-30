@@ -165,11 +165,11 @@ public class ReadOnlySession extends Session {
     }
 
     @Override
-    public CommandInterface prepareCommand(String sql, int fetchSize) {
+    public CommandInterface prepareCommand(String sql) {
         delegate.lock();
         try {
             grantSelect();
-            var command = delegate.prepareCommand(sql, fetchSize);
+            var command = delegate.prepareCommand(sql);
             // a list of statements is not a CommandContainer
             if (!(command instanceof CommandContainer statement) || !reads(statement)) {
                 throw DbException.get(ErrorCode.DATABASE_IS_READ_ONLY);

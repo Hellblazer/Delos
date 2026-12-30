@@ -78,7 +78,7 @@ merge)
             continue
         fi
         status=0
-        git merge-file -L delos -L "h2-$current" -L "h2-$2" "$java/$file" "$base/$file" "$next/$file" || status=$?
+        git merge-file --diff3 -L delos -L "h2-$current" -L "h2-$2" "$java/$file" "$base/$file" "$next/$file" || status=$?
         if [ $status -eq 0 ]; then
             clean=$((clean + 1))
         elif [ $status -lt 128 ]; then

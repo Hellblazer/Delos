@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -8,10 +8,11 @@ package org.h2.mvstore.db;
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import com.hellblazer.delos.h2.SenderSql;
@@ -34,6 +35,7 @@ import org.h2.mvstore.DataUtils;
 import org.h2.mvstore.MVStoreException;
 import org.h2.mvstore.tx.Transaction;
 import org.h2.mvstore.tx.TransactionStore;
+import org.h2.result.LocalResult;
 import org.h2.result.Row;
 import org.h2.result.SearchRow;
 import org.h2.result.SortOrder;
@@ -62,7 +64,7 @@ public class MVTable extends TableBase {
     public static final DebuggingThreadLocal<ArrayList<String>> EXCLUSIVE_LOCKS;
 
     /**
-     * The tables names this thread has a shared lock on.
+     * The table names this thread has a shared lock on.
      */
     public static final DebuggingThreadLocal<ArrayList<String>> SHARED_LOCKS;
 
@@ -115,7 +117,7 @@ public class MVTable extends TableBase {
 
     /**
      * The set of sessions (if any) that have a shared lock on the table. Here
-     * we are using using a ConcurrentHashMap as a set, as there is no
+     * we are using a ConcurrentHashMap as a set, as there is no
      * ConcurrentHashSet.
      */
     private final ConcurrentHashMap<SessionLocal, SessionLocal> lockSharedSessions = new ConcurrentHashMap<>();
@@ -131,7 +133,7 @@ public class MVTable extends TableBase {
     private final boolean hasEngineParams;
 
     private final MVPrimaryIndex primaryIndex;
-    private final ArrayList<Index> indexes = Utils.newSmallArrayList();
+    private final List<Index> indexes;
     private final AtomicLong lastModificationId = new AtomicLong();
 
     /**
@@ -160,8 +162,7 @@ public class MVTable extends TableBase {
         for (Index index : indexes) {
             if (index.getIndexType().isPrimaryKey()
                     && getMainIndexColumn(index.getIndexType(), index.getIndexColumns()) != SearchRow.ROWID_INDEX) {
-                String after = (!isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "")
-                        + (isHidden ? "\nHIDDEN" : "");
+                String after = !isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "";
                 return sql.substring(0, sql.length() - after.length())
                         + (hasEngineParams ? ", " : "\nWITH ") + '"' + ROWS_AS_INSERTED + '"' + after;
             }
@@ -175,7 +176,6 @@ public class MVTable extends TableBase {
         rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.removeIf(ROWS_AS_INSERTED::equals)
                 && SenderSql.CURRENT.get() == null;
         hasEngineParams = data.tableEngineParams != null && !data.tableEngineParams.isEmpty();
-        this.isHidden = data.isHidden;
         boolean b = false;
         for (Column col : getColumns()) {
             if (DataType.isLargeObject(col.getType().getValueType())) {
@@ -192,17 +192,7 @@ public class MVTable extends TableBase {
 
         primaryIndex = new MVPrimaryIndex(database, this, getId(),
                 IndexColumn.wrap(getColumns()), IndexType.createScan(true));
-        indexes.add(primaryIndex);
-    }
-
-    /**
-     * Delos: in one order, whenever they were added. ALTER TABLE makes them again in this order, a referential constraint
-     * refers to the first that fits, and a script has the primary keys first
-     */
-    @Override
-    public void addConstraint(Constraint constraint) {
-        super.addConstraint(constraint);
-        getConstraints().sort(Comparator.comparing(Constraint::getConstraintType).thenComparingInt(Constraint::getId));
+        indexes = new CopyOnWriteArrayList<>(new Index[]{ primaryIndex });
     }
 
     public String getMapName() {
@@ -391,7 +381,7 @@ public class MVTable extends TableBase {
         int mainIndexColumn = primaryIndex.getMainIndexColumn() != SearchRow.ROWID_INDEX
                 ? SearchRow.ROWID_INDEX : getMainIndexColumn(indexType, cols);
         if (database.isStarting()) {
-            // if index does exists as a separate map it can't be a delegate
+            // if index does exist as a separate map it can't be a delegate
             if (transactionStore.hasMap("index." + indexId)) {
                 // we can not reuse primary index
                 mainIndexColumn = SearchRow.ROWID_INDEX;
@@ -418,7 +408,7 @@ public class MVTable extends TableBase {
             rebuildIndex(session, index, indexName);
         }
         index.setTemporary(isTemporary());
-        if (index.getCreateSQL() != null) {
+        if (getId() != 0 && index.getCreateSQL() != null) {
             index.setComment(indexComment);
             if (isSessionTemporary) {
                 session.addLocalTempTableIndex(index);
@@ -484,7 +474,7 @@ public class MVTable extends TableBase {
         Index scan = getScanIndex(session);
         long remaining = scan.getRowCount(session);
         long total = remaining;
-        Cursor cursor = scan.find(session, null, null);
+        Cursor cursor = scan.find(session, null, null, false);
         long i = 0;
         Store store = session.getDatabase().getStore();
 
@@ -498,20 +488,12 @@ public class MVTable extends TableBase {
             buffer.add(row);
             database.setProgress(DatabaseEventListener.STATE_CREATE_INDEX, n, i++, total);
             if (buffer.size() >= bufferSize) {
-                sortRows(buffer, index);
-                String mapName = store.nextTemporaryMapName();
-                index.addRowsToBuffer(buffer, mapName);
-                bufferNames.add(mapName);
-                buffer.clear();
+                dumpBufferIntoTempMap(index, buffer, store, bufferNames);
             }
             remaining--;
         }
-        sortRows(buffer, index);
         if (!bufferNames.isEmpty()) {
-            String mapName = store.nextTemporaryMapName();
-            index.addRowsToBuffer(buffer, mapName);
-            bufferNames.add(mapName);
-            buffer.clear();
+            dumpBufferIntoTempMap(index, buffer, store, bufferNames);
             index.addBufferedRows(bufferNames);
         } else {
             addRowsToIndex(session, buffer, index);
@@ -521,11 +503,20 @@ public class MVTable extends TableBase {
         }
     }
 
+    private static void dumpBufferIntoTempMap(MVIndex<?,?> index, ArrayList<Row> buffer, Store store,
+                                                ArrayList<String> bufferNames) {
+        sortRows(buffer, index);
+        String mapName = store.nextTemporaryMapName();
+        index.addRowsToBuffer(buffer, mapName);
+        bufferNames.add(mapName);
+        buffer.clear();
+    }
+
     private void rebuildIndexBuffered(SessionLocal session, Index index) {
         Index scan = getScanIndex(session);
         long remaining = scan.getRowCount(session);
         long total = remaining;
-        Cursor cursor = scan.find(session, null, null);
+        Cursor cursor = scan.find(session, null, null, false);
         long i = 0;
         int bufferSize = (int) Math.min(total, database.getMaxMemoryRows());
         ArrayList<Row> buffer = new ArrayList<>(bufferSize);
@@ -560,7 +551,6 @@ public class MVTable extends TableBase {
     @Override
     public void removeRow(SessionLocal session, Row row) {
         writesOver(row); // Delos
-        syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
         try {
@@ -576,17 +566,18 @@ public class MVTable extends TableBase {
             }
             throw DbException.convert(e);
         }
+        session.registerTableAsUpdated(this);
         analyzeIfRequired(session);
     }
 
     @Override
     public long truncate(SessionLocal session) {
-        syncLastModificationIdWithDatabase();
         long result = getRowCountApproximation(session);
         for (int i = indexes.size() - 1; i >= 0; i--) {
             Index index = indexes.get(i);
             index.truncate(session);
         }
+        syncLastModificationIdWithDatabase();
         if (changesUntilAnalyze != null) {
             changesUntilAnalyze.set(nextAnalyze);
         }
@@ -596,7 +587,6 @@ public class MVTable extends TableBase {
     @Override
     public void addRow(SessionLocal session, Row row) {
         Work.write(indexes.size(), row.getValueList()); // Delos
-        syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
         try {
@@ -611,6 +601,7 @@ public class MVTable extends TableBase {
             }
             throw DbException.convert(e);
         }
+        session.registerTableAsUpdated(this);
         analyzeIfRequired(session);
     }
 
@@ -619,7 +610,6 @@ public class MVTable extends TableBase {
         newRow.setKey(oldRow.getKey());
         writesOver(oldRow); // Delos
         Work.write(indexes.size(), newRow.getValueList()); // Delos
-        syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
         try {
@@ -634,6 +624,7 @@ public class MVTable extends TableBase {
             }
             throw DbException.convert(e);
         }
+        session.registerTableAsUpdated(this);
         analyzeIfRequired(session);
     }
 
@@ -641,8 +632,8 @@ public class MVTable extends TableBase {
     public Row lockRow(SessionLocal session, Row row, int timeoutMillis) {
         session.checkCanLock(); // Delos: SELECT ... FOR UPDATE takes locks too
         Row lockedRow = primaryIndex.lockRow(session, row, timeoutMillis);
-        if (lockedRow == null || !row.hasSharedData(lockedRow)) {
-            syncLastModificationIdWithDatabase();
+        if (lockedRow != null) {
+            session.registerTableAsUpdated(this);
         }
         return lockedRow;
     }
@@ -665,7 +656,7 @@ public class MVTable extends TableBase {
     }
 
     @Override
-    public ArrayList<Index> getIndexes() {
+    public List<Index> getIndexes() {
         return indexes;
     }
 
@@ -711,8 +702,18 @@ public class MVTable extends TableBase {
     }
 
     @Override
-    public long getDiskSpaceUsed() {
-        return primaryIndex.getDiskSpaceUsed();
+    public long getDiskSpaceUsed(boolean total, boolean approximate) {
+        if (total) {
+            long size = 0L;
+            for (Index index : getIndexes()) {
+                if (!(index instanceof MVDelegateIndex)) {
+                    size += index.getDiskSpaceUsed(approximate);
+                }
+            }
+            return size;
+        } else {
+            return primaryIndex.getDiskSpaceUsed(approximate);
+        }
     }
 
     /**
@@ -730,14 +731,9 @@ public class MVTable extends TableBase {
         return true;
     }
 
-    /**
-     * Mark the transaction as committed, so that the modification counter of
-     * the database is incremented.
-     */
-    public void commit() {
-        if (database != null) {
-            syncLastModificationIdWithDatabase();
-        }
+    private void syncLastModificationIdWithDatabase() {
+        long nextModificationDataId = database.getNextModificationDataId();
+        setModificationDataId(nextModificationDataId);
     }
 
     // Field lastModificationId can not be just a volatile, because window of opportunity
@@ -747,8 +743,7 @@ public class MVTable extends TableBase {
     // modification id, and when first thread finally updates the field, it will
     // result in lastModificationId jumping back.
     // This is, of course, unacceptable.
-    private void syncLastModificationIdWithDatabase() {
-        long nextModificationDataId = database.getNextModificationDataId();
+    public void setModificationDataId(long nextModificationDataId) {
         long currentId;
         do {
             currentId = lastModificationId.get();
@@ -802,6 +797,58 @@ public class MVTable extends TableBase {
         return primaryIndex.getMainIndexColumn();
     }
 
+    @Override
+    public void updateRows(SessionLocal session, LocalResult rows, Runnable cancellationCheck) {
+        // in case we need to undo the update
+        SessionLocal.Savepoint rollback = session.setSavepoint();
+        try {
+            int rowScanCount = 0;
+            while (rows.next()) {
+                if ((++rowScanCount & 127) == 0) {
+                    cancellationCheck.run();
+                }
+                Row oldRow = rows.currentRowForTable();
+                rows.next();
+                Row newRow = rows.currentRowForTable();
+                writesOver(oldRow); // Delos
+                Work.write(indexes.size(), newRow.getValueList()); // Delos
+                for (Index index : indexes) {
+                    if (!index.areRowsEquivalent(oldRow, newRow)) {
+                        index.remove(session, oldRow);
+                    } else if (index.isRowIdIndex()) {
+                        index.update(session, oldRow, newRow);
+                    }
+                }
+
+            }
+            rows.reset();
+            while (rows.next()) {
+                if ((++rowScanCount & 127) == 0) {
+                    cancellationCheck.run();
+                }
+                Row oldRow = rows.currentRowForTable();
+                rows.next();
+                Row newRow = rows.currentRowForTable();
+                for (Index index : indexes) {
+                    if (!index.areRowsEquivalent(oldRow, newRow)) {
+                        index.add(session, newRow);
+                    }
+                }
+            }
+        } catch (DbException e) {
+            if (e.getErrorCode() == ErrorCode.CONCURRENT_UPDATE_1
+                    || e.getErrorCode() == ErrorCode.ROW_NOT_FOUND_WHEN_DELETING_1
+                    || e.getErrorCode() == ErrorCode.STATEMENT_WAS_CANCELED) {
+                session.rollbackTo(rollback);
+            }
+            throw e;
+        }
+
+        if (rows.getRowCount() > 0) {
+            session.registerTableAsUpdated(this);
+            analyzeIfRequired(session);
+        }
+    }
 
     /**
      * Appends the specified rows to the specified index.
@@ -890,12 +937,8 @@ public class MVTable extends TableBase {
     @Override
     public boolean canTruncate() {
         if (getCheckForeignKeyConstraints() && database.getReferentialIntegrity()) {
-            ArrayList<Constraint> constraints = getConstraints();
-            if (constraints != null) {
-                for (Constraint c : constraints) {
-                    if (c.getConstraintType() != Constraint.Type.REFERENTIAL) {
-                        continue;
-                    }
+            for (Constraint c : getConstraints()) {
+                if (c.getConstraintType() == Constraint.Type.REFERENTIAL) {
                     ConstraintReferential ref = (ConstraintReferential) c;
                     if (ref.getRefTable() == this) {
                         return false;
@@ -939,7 +982,7 @@ public class MVTable extends TableBase {
                     }
                 }
             }
-            // take a local copy so we don't see inconsistent data, since we are
+            // take a local copy, so we don't see inconsistent data, since we are
             // not locked while checking the lockExclusiveSession value
             SessionLocal copyOfLockExclusiveSession = lockExclusiveSession;
             if (error == null && copyOfLockExclusiveSession != null) {
@@ -1017,7 +1060,7 @@ public class MVTable extends TableBase {
      *
      * @param database the database
      * @param cols the index columns
-     * @param indexType the type of an index
+     * @param indexType the type of index
      * @return the prepared columns with flags set
      */
     private static IndexColumn[] prepareColumns(Database database, IndexColumn[] cols, IndexType indexType) {
