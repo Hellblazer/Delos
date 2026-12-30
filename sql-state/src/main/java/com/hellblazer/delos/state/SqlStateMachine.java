@@ -1338,8 +1338,8 @@ public class SqlStateMachine {
         commit();
         if (refusal == null) {
             this.complete(onCompletion, results);
-        } else if (onCompletion != null) {
-            onCompletion.completeExceptionally(refusal);
+        } else {
+            exception(onCompletion, refusal);
         }
     }
 
