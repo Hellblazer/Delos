@@ -814,6 +814,8 @@ public class CHOAM implements ConsensusEngine {
      */
     public boolean close(Duration timeout) throws InterruptedException {
         stop();
+        // Even a member that never started owns the background checkpoint executor. Its stop() does nothing.
+        checkpointManager.stop();
         comm.deregister(params.context().getId());
         submissionComm.deregister(params.context().getId());
         if (!awaitTermination(timeout)) {
