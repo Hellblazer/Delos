@@ -362,7 +362,7 @@ ethereal/SlowerGossip  SlowOneSooner  InTime
 ethereal/SlowerGossip  SlowRow        holds
 ethereal/SlowerGossip  SlowRowSooner  InTime
 ethereal/SlowerGossip  SlowNoFind     InTime
-ethereal/SlowerGossip  SlowNoOverdue  InTime
+ethereal/SlowerGossip  SlowNoOverdue  holds
 choam/DirectSignatures  SigsLive       holds
 choam/DirectSignatures  SigsNotAsked   AllHaveIt
 choam/DirectSignatures  SigsNoChain    AllHaveIt
