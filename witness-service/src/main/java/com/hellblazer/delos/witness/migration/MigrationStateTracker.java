@@ -191,6 +191,8 @@ public final class MigrationStateTracker {
      * Listeners are notified when phase changes occur (via manualAdvance).
      * If a listener throws an exception, it is logged but does not prevent
      * other listeners from being notified.
+     * <p>
+     * Two transitions close together can be heard in either order: {@link #getCurrentPhase} says where it stands.
      *
      * @param listener Callback invoked with new phase on transition
      * @throws NullPointerException if listener is null

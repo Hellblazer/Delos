@@ -145,6 +145,26 @@ class WitnessDrainPeriodTest {
         assertTrue(System.nanoTime() - start >= drainPeriod.toNanos());
     }
 
+    /** Not every caller of onViewChange ends the drain: when its time is over it is over everywhere */
+    @Test
+    @Timeout(60)
+    void testDrainPeriod_NextViewChangeDrainsAgain() throws InterruptedException {
+        var shortDrain = withDrainPeriod(Duration.ofMillis(50));
+        for (long height = 1; height <= 3; height++) {
+            // When: A view change comes after the last drain ran out
+            var before = System.nanoTime();
+            shortDrain.onViewChange(createBlock(height));
+
+            // Then: It has a drain of its own, that ends in the statistics too
+            while (shortDrain.getStatistics().draining()) {
+                Thread.sleep(5);
+            }
+            assertTrue(System.nanoTime() - before >= Duration.ofMillis(50).toNanos());
+            assertFalse(shortDrain.isDraining());
+            assertEquals(0, shortDrain.getDrainRemainingMs());
+        }
+    }
+
     @Test
     void testDrainPeriod_CanBeExplicitlyEnded() {
         // Given: Drain period active
@@ -198,7 +218,7 @@ class WitnessDrainPeriodTest {
     }
 
     @Test
-    void testRapidViewChanges_OverlappingDrainPeriods() {
+    void testRapidViewChanges_OverlappingDrainPeriods() throws InterruptedException {
         // Given: Initial drain period
         witnessCHOAM.endDrainPeriod();
         var view1 = createBlock(100L);
@@ -206,12 +226,17 @@ class WitnessDrainPeriodTest {
         assertTrue(witnessCHOAM.isDraining());
 
         // When: Another view change occurs before the drain period expires
+        var remaining = witnessCHOAM.getDrainRemainingMs();
+        Thread.sleep(20);
         var view2 = createBlock(200L);
         witnessCHOAM.onViewChange(view2);
 
         // Then: Still draining, at the height of the new view
         assertTrue(witnessCHOAM.isDraining());
         assertEquals(200L, witnessCHOAM.getViewHeight());
+
+        // And: The drain period ends when it would have
+        assertTrue(witnessCHOAM.getDrainRemainingMs() <= remaining - 15);
     }
 
     @Test

@@ -32,7 +32,6 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
@@ -62,7 +61,6 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
     // Task 4: Migration compatibility layer integration
     private final MigrationStateTracker migrationStateTracker;
     private final ReceiptCompatibilityLayer compatibilityLayer;
-    private final AtomicReference<MigrationPhase> currentPhase;
 
     // Subscription management for streaming endpoints
     private final Map<String, ReceiptSubscription> activeSubscriptions = new ConcurrentHashMap<>();
@@ -112,14 +110,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         this.digestAlgorithm = digestAlgorithm;
         this.migrationStateTracker = migrationStateTracker;
         this.compatibilityLayer = compatibilityLayer;
-        this.currentPhase = new AtomicReference<>(migrationStateTracker.getCurrentPhase());
         receiptManager.addReceiptListener(this::deliver);
-
-        // Register listener for phase changes
-        migrationStateTracker.addPhaseChangeListener(newPhase -> {
-            currentPhase.set(newPhase);
-            log.info("Migration phase updated to: {}", newPhase);
-        });
     }
 
     /**
@@ -417,10 +408,10 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             int signatureCount = request.getSignaturesCount();
 
             log.debug("ValidateReceipt: event={}, signatures={}, phase={}",
-                     eventCoordinates, signatureCount, currentPhase.get());
+                     eventCoordinates, signatureCount, migrationStateTracker.getCurrentPhase());
 
             // Task 4: Integrate ReceiptCompatibilityLayer for format validation
-            var compatibilityResult = compatibilityLayer.validateReceipt(request, currentPhase.get());
+            var compatibilityResult = compatibilityLayer.validateReceipt(request, migrationStateTracker.getCurrentPhase());
 
             // Map CompatibilityResult to ValidationStatus
             var validationStatus = mapCompatibilityResultToStatus(compatibilityResult);
@@ -1324,11 +1315,11 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             // Log forced transitions for audit trail
             if (force) {
                 log.warn("FORCED PHASE TRANSITION: {} -> {} | Justification: {}",
-                        currentPhase.get(), newPhase, justification);
+                        migrationStateTracker.getCurrentPhase(), newPhase, justification);
             }
 
             // Capture old phase and current epoch before transition
-            var oldPhase = currentPhase.get();
+            var oldPhase = migrationStateTracker.getCurrentPhase();
             var currentEpoch = getCurrentEpoch();
 
             // Trigger phase transition
@@ -1368,7 +1359,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * @return Current migration phase
      */
     public MigrationPhase getCurrentMigrationPhase() {
-        return currentPhase.get();
+        return migrationStateTracker.getCurrentPhase();
     }
 
     /**
