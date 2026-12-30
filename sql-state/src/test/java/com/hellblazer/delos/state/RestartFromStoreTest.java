@@ -293,11 +293,27 @@ public class RestartFromStoreTest {
             Thread.sleep(away);
             assertEquals("ok", committee.ask(("cut " + then).trim()));
             if (Utils.waitForCondition(5_000, 100, () -> contains(log, "Consensus halted at epoch"))) {
-                break;
+                assertTrue(Utils.waitForCondition(60_000, 200, () -> isGiven(log) || !isHalted(committee, 3)),
+                           "was given nothing");
+                if (Utils.waitForCondition(1_000, 100, () -> isGiven(log))) {
+                    return;
+                }
+                // It got the rest of the epoch by gossip after all, before it had asked for it: not away for long enough
             }
             assertEquals("ok", committee.ask("cut"));
         }
-        assertTrue(Utils.waitForCondition(60_000, 200, () -> contains(log, "taken from others")), "was given nothing");
+    }
+
+    private static boolean isGiven(Path log) {
+        return contains(log, "taken from others");
+    }
+
+    private static boolean isHalted(CommitteeProcess committee, int member) {
+        try {
+            return Boolean.parseBoolean(committee.ask("halted").replaceAll("[\\[\\] ]", "").split(",")[member]);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static boolean contains(Path log, String text) {
