@@ -13,19 +13,24 @@ import com.hellblazer.delos.membership.Member;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 /**
  * The committee members a transaction can be forwarded to, taken in turn. A member that could not take a transaction
- * loses its turns for a while: the submitter pays a backoff for every forward to it.
+ * loses its turns for a while: the submitter pays a backoff for every forward to it. So does one that leaves a call without
+ * an answer: the submitter waits some seconds for it before it asks another.
  *
  * @author hal.hildebrand
  */
 class SubmissionTargets {
     static final Duration AVOIDANCE = Duration.ofSeconds(5);
+    /** A member that has not answered for this long gets no other transaction until it has, or the call has ended */
+    static final Duration SILENCE   = Duration.ofSeconds(1);
 
     private final Map<Member, Long> avoidedSince = new ConcurrentHashMap<>();
+    private final Set<Call>         calls        = ConcurrentHashMap.newKeySet();
     private final LongSupplier      nanoTime;
     private final GroupIterator     servers;
     private final int               size;
@@ -41,6 +46,13 @@ class SubmissionTargets {
      */
     void avoid(Member member) {
         avoidedSince.put(member, nanoTime.getAsLong());
+    }
+
+    /** The member is being asked. Close the call once it has ended, however that is */
+    Call ask(Member member) {
+        var call = new Call(member, nanoTime.getAsLong());
+        calls.add(call);
+        return call;
     }
 
     boolean hasNext() {
@@ -60,14 +72,34 @@ class SubmissionTargets {
     }
 
     private boolean isAvoided(Member member) {
+        var now = nanoTime.getAsLong();
+        if (calls.stream().anyMatch(c -> c.member.equals(member) && now - c.since >= SILENCE.toNanos())) {
+            return true;
+        }
         var since = avoidedSince.get(member);
         if (since == null) {
             return false;
         }
-        if (nanoTime.getAsLong() - since < AVOIDANCE.toNanos()) {
+        if (now - since < AVOIDANCE.toNanos()) {
             return true;
         }
         avoidedSince.remove(member, since);
         return false;
+    }
+
+    /** By identity, as two calls can begin at the same time */
+    final class Call implements AutoCloseable {
+        private final Member member;
+        private final long   since;
+
+        private Call(Member member, long since) {
+            this.member = member;
+            this.since = since;
+        }
+
+        @Override
+        public void close() {
+            calls.remove(this);
+        }
     }
 }

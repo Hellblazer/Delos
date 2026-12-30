@@ -142,7 +142,7 @@ abstract class Administration implements Committee {
                                .build();
         }
         Member target = servers.next();
-        try (var link = choam.submissionComm().connect(target)) {
+        try (var _ = servers.ask(target); var link = choam.submissionComm().connect(target)) {
             if (link == null) {
                 log.debug("No link for: {} for submitting txn on: {}", target.getId(), choam.params().member().getId());
                 servers.avoid(target);
