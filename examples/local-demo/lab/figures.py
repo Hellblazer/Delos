@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Figures of a run of LabNode: figures.py <directory with one directory of records for each member> [-v]"""
 import csv
+import datetime
 import pathlib
+import re
 import sys
 
 
@@ -15,8 +17,23 @@ def at(values, share):
     return values[min(len(values) - 1, int(share * len(values)))] if values else float('nan')
 
 
+def changes(node, first):
+    """When the node got or lost its seat, by its log: committees can change more often than the samples are taken"""
+    found = []
+    if not (node / 'log.txt').exists():
+        return found
+    for line in (node / 'log.txt').open(errors='replace'):
+        said = re.match(r'(\S+ \S+) .*Reconfigured to view: \S+ committee: (\w+)', line)
+        if said:
+            at = datetime.datetime.fromisoformat(said[1]).replace(tzinfo=datetime.timezone.utc).timestamp() * 1000
+            found.append((int(at), 'false' if said[2] == 'Client' else 'true'))
+    # The log has the time of the zone of the machine
+    off = round((first - found[0][0]) / 1_800_000) * 1_800_000 if found else 0
+    return [(at + off, seat) for at, seat in found]
+
+
 nodes = sorted(p for p in pathlib.Path(sys.argv[1]).iterdir() if (p / 'samples.csv').exists())
-hashes, everything, wrong, rate = {}, [], False, 0
+hashes, everything, wrong, rate, of_committee = {}, [], False, 0, []
 by_seat = {'true': [], 'false': []}
 print('phase write: ms of a write, longest ms without a block, share of the machine; cores and KB/s for each phase')
 for node in nodes:
@@ -29,14 +46,16 @@ for node in nodes:
     good = [int(w['ms']) for w in writes if w['ok'] == 'true']
     everything += good
     rate += len(good) * 1000 / (end - begin)
+    moves = changes(node, int(samples[0]['at']))
+    of_committee += [sum(begin <= t < end for t, _ in moves)]
     # Whether the node had a seat, for the writes during which that did not change
-    seats = [(int(s['at']), s['seat']) for s in samples]
+    seats = moves or [(int(s['at']), s['seat']) for s in samples]
     for w in writes:
         if w['ok'] == 'true':
             start, stop = int(w['submitted']), int(w['submitted']) + int(w['ms'])
-            before, after = [s for t, s in seats if t <= start], [s for t, s in seats if t >= stop]
-            during = {s for t, s in seats if start <= t <= stop} | set(before[-1:]) | set(after[:1])
-            if before and after and len(during) == 1:
+            before = [s for t, s in seats if t <= start]
+            during = {s for t, s in seats if start <= t <= stop} | set(before[-1:])
+            if before and len(during) == 1:
                 by_seat[during.pop()].append(int(w['ms']))
     blocks = rows(node / 'blocks.csv')
     for b in blocks:
@@ -79,4 +98,5 @@ print(f"all: writes {len(everything)} p50 {at(everything, .5)} p95 {at(everythin
 for seat, title in (('true', 'with a seat'), ('false', 'without a seat')):
     of = by_seat[seat]
     print(f"{title}: writes {len(of)} p50 {at(of, .5)} p95 {at(of, .95)} p99 {at(of, .99)} max {max(of, default=0)}")
+print(f"committees while writing: {max(of_committee, default=0)}")
 print('CHAINS DIFFER' if wrong else f'the chains agree at all {len(hashes)} heights')

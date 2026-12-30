@@ -47,9 +47,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * Next to the settings of {@link NodeConfig} it takes DELOS_LAB_WARMUP_S, DELOS_LAB_WRITE_S, DELOS_LAB_REST_S,
  * DELOS_LAB_WRITERS (how many write at once, each one after the other), DELOS_LAB_PAUSE_MS (between two writes of a
  * writer) and DELOS_LAB_PAYLOAD (bytes a transaction). DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS are the two
- * gossip intervals of CHOAM, DELOS_LAB_BATCH_MS its batch interval, and DELOS_LAB_SLOWEST_PACE_MS and
- * DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. These five stay at the defaults of Delos if they are not given, and so
- * does everything else of CHOAM.
+ * gossip intervals of CHOAM, DELOS_LAB_BATCH_MS its batch interval, DELOS_LAB_EPOCHS the number of epochs that a committee
+ * serves, and DELOS_LAB_SLOWEST_PACE_MS and DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. These six stay at the defaults
+ * of Delos if they are not given, and so does everything else of CHOAM.
  * DELOS_GOSSIP_DURATION_MS is that of Fireflies only.
  *
  * @author hal.hildebrand
@@ -104,6 +104,10 @@ public class LabNode extends DelosNode {
         var batch = setting("DELOS_LAB_BATCH_MS", 0);
         if (batch > 0) {
             producer.setBatchInterval(Duration.ofMillis(batch));
+        }
+        var epochs = setting("DELOS_LAB_EPOCHS", 0);
+        if (epochs > 0) {
+            producer.getEthereal().setNumberOfEpochs(epochs);
         }
         // 0 is a value of these two: no rest, and no least time between two units
         var slowest = setting("DELOS_LAB_SLOWEST_PACE_MS", -1);

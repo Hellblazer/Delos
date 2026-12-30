@@ -33,6 +33,8 @@ lab/figures.py records       # -v: also when a node had no seat in the committee
 - **Resting:** `DELOS_LAB_SLOWEST_PACE_MS`, 1000 by default. With 0 members never rest. One with nothing to send then waits the
   batch interval, `DELOS_LAB_BATCH_MS`, 100, before each of its units, so writes are slow unless that is short. Members that
   rest don't wait for it. Between two of their units is at least `DELOS_LAB_FASTEST_PACE_MS`, 10.
+- **How long a committee serves:** `DELOS_LAB_EPOCHS`, 3 by default, and below 50. A busy group of five changes its committee every
+  one or two seconds with 3, and a member that loses its seat then waits for the broadcast.
 - **Load:** `DELOS_LAB_WRITERS` write at once in each member, 1 by default. For the most that a group takes, use 0 for the pause
   and more and more writers, and see where the writes a second stop growing. `DELOS_LAB_PAYLOAD` is the size, 256 bytes.
 - **Large committees need processors and time to warm up.** 13 members on one machine with 4 cores made a block every few
