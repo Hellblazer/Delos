@@ -8,6 +8,13 @@
 
 package com.hellblazer.delos.choam.support;
 
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Certification;
+import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Executions;
+import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
@@ -192,6 +199,47 @@ public class BlockChainStateHolderTest {
         assertNull(holder.pollPending(), "Second poll should return null");
     }
 
+    /** Anyone can make up blocks of a later view, for heights that come before those of the genuine ones */
+    @Test
+    public void blocksOfLaterViewsGiveWay() {
+        holder.setHead(createBlock(10));
+        holder.setView(createBlock(10));
+        for (int i = 0; i < 200; i++) {
+            assertEquals(i < 50, holder.addPending(createBlock(13, 12, i + 1)), "half of the queue: " + i);
+        }
+        for (int i = 0; i < 100; i++) {
+            assertTrue(holder.addPending(createBlock(20 + i, 10, 0)), "of the present view: " + i);
+        }
+        assertEquals(100, holder.getPendingSize());
+        assertFalse(holder.addPending(createBlock(13, 12, 0)), "displaces none of the present view");
+        assertEquals(ULong.valueOf(20), holder.pollPending().height());
+    }
+
+    @Test
+    public void theBytesOfPendingBlocksAreLimited() {
+        holder = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100, 100_000);
+        holder.setHead(createBlock(10));
+        holder.setView(createBlock(10));
+        for (int i = 0; i < 9; i++) {
+            assertTrue(holder.addPending(createBlock(20 + i, 10, 10_000)));
+        }
+        assertFalse(holder.addPending(createBlock(30, 10, 10_000)), "the highest");
+        assertTrue(holder.addPending(createBlock(30, 10, 10)), "there is room for a small one");
+        assertTrue(holder.addPending(createBlock(11, 10, 25_000)), "the highest make room");
+        assertEquals(8, holder.getPendingSize());
+        assertEquals(ULong.valueOf(11), holder.pollPending().height());
+        assertTrue(holder.addPending(createBlock(12, 10, 25_000)), "what was taken no longer counts");
+        assertFalse(holder.addPending(createBlock(13, 10, 200_000)), "none is given up for one that has no room");
+        assertEquals(8, holder.getPendingSize());
+    }
+
+    @Test
+    public void aBlockOverTheLimitIsTakenAlone() {
+        holder = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100, 1_000);
+        assertTrue(holder.addPending(createBlock(1, 0, 10_000)));
+        assertFalse(holder.addPending(createBlock(2, 0, 10)));
+    }
+
     /**
      * Test lock exposure: headLock should be accessible for callers.
      */
@@ -234,16 +282,37 @@ public class BlockChainStateHolderTest {
     /**
      * Helper to create a mock HashedCertifiedBlock at given height.
      */
+    /** Gossip delivers some blocks twice */
+    @Test
+    public void aBlockWaitsOnce() {
+        var holder = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 10);
+        assertTrue(holder.addPending(createBlock(1)));
+        assertTrue(holder.addPending(createBlock(1)));
+        assertEquals(1, holder.getPendingSize());
+
+        var other = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, createBlock(1).certifiedBlock.toBuilder()
+                                                                                                    .addCertifications(
+                                                                                                    Certification.getDefaultInstance())
+                                                                                                    .build());
+        assertTrue(holder.addPending(other));
+        assertEquals(2, holder.getPendingSize(), "with other certifications");
+    }
+
     private HashedCertifiedBlock createBlock(long height) {
-        var block = com.hellblazer.delos.choam.proto.CertifiedBlock.newBuilder()
-                                                                    .setBlock(com.hellblazer.delos.choam.proto.Block.newBuilder()
-                                                                                                                    .setHeader(
-                                                                                                                    com.hellblazer.delos.choam.proto.Header.newBuilder()
-                                                                                                                                                            .setHeight(
-                                                                                                                                                            height)
-                                                                                                                                                            .build())
-                                                                                                                    .build())
-                                                                    .build();
-        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block);
+        return createBlock(height, 0, 0);
+    }
+
+    /**
+     * @param view the height of the block that began its view
+     * @param size of its body
+     */
+    private HashedCertifiedBlock createBlock(long height, long view, int size) {
+        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(height).setLastReconfig(view));
+        if (size > 0) {
+            block.setExecutions(Executions.newBuilder()
+                                          .addExecutions(Transaction.newBuilder()
+                                                                    .setContent(ByteString.copyFrom(new byte[size]))));
+        }
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
     }
 }

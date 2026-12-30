@@ -296,12 +296,12 @@ Consensus block production uses **Ethereal Gossip** and is reused for view chang
 
 ### Bounded Epidemic Gossip (BEG)
 
-The CHOAM group (context) uses **Bounded Epidemic Gossip** from the _membership_ module to reliably distribute blocks to all live members using a 2/3+1 variation of the Fireflies ring calculation. BEG provides:
-- **Bounded memory**: Fixed-size message buffer with garbage collection
-- **Epidemic dissemination**: Efficient probabilistic broadcast
-- **Byzantine tolerance**: 2/3+1 confirmation threshold
+The CHOAM group (context) uses **Bounded Epidemic Gossip** from the _membership_ module to distribute blocks to all live members. It is best effort, and a member that has missed a block asks others for it. BEG provides:
+- **Bounded memory**: A message buffer limited in messages and in bytes. Messages age out
+- **Epidemic dissemination**: A new block goes to three others at once, and to the rest in the rounds
+- **Checked blocks**: A member keeps and passes on a block of its present view only if the committee certifies it. The same goes for one at or below its head, which must also be the one in its chain. It cannot tell of a block of a later view. It holds such a block for when it enters that view, and does not pass it on before
 
-Messages ultimately age out and are discarded, ensuring bounded resource usage.
+The blocks that wait for others below them are limited in number (`maxPendingBlocks`) and to the bytes that the buffer may hold (`maxBufferBytes` of the gossip parameters). Those of later views get at most half of that.
 
 Each member of the committee publishes a block with the certifications it has, so there are several versions of a block. A member says in each exchange how high its chain is (`AppliedHeight`), and is sent no version of a block up to that height. When it has had no new block for five seconds it takes the last one again, to pass it on to members that are behind.
 

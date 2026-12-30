@@ -177,10 +177,12 @@ public class BlockProcessorImpl implements BlockProcessor {
         try {
             while (started.get()) {
                 HashedCertifiedBlock next = null;
+                boolean gossiped = false;
                 try {
                     next = stored();
                     if (next == null || next.certifiedBlock.equals(refused)) {
                         next = poll();
+                        gossiped = true;
                     } else {
                         refused = next.certifiedBlock; // unless it advances the head, after which another is next
                     }
@@ -235,7 +237,8 @@ public class BlockProcessorImpl implements BlockProcessor {
                             tellOfGap();
                         }
                     }
-                    if (!pause(WAIT_MS)) {
+                    // One that was refused is gone, and holds up none of the others
+                    if ((!gossiped || pending.holds(next)) && !pause(WAIT_MS)) {
                         return;
                     }
                 }

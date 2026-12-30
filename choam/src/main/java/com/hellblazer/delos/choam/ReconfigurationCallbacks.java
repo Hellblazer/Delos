@@ -46,6 +46,10 @@ public interface ReconfigurationCallbacks {
      */
     Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId);
 
+    /** The committee of the view is in place. The one before may not have been stopped yet */
+    default void installed() {
+    }
+
     /**
      * The committee of the view has taken over from the one before it, which has been stopped.
      *

@@ -53,11 +53,14 @@ import static com.hellblazer.delos.membership.messaging.beg.comms.BegClient.getC
  * This implementation provides best-effort message dissemination with Byzantine fault tolerance
  * through several defensive mechanisms:
  * <ul>
- *   <li><b>Bounded buffer</b> - Fixed capacity with high-water mark GC prevents memory exhaustion</li>
+ *   <li><b>Bounded buffer</b> - Limited in messages and in bytes. When it is full, the member that brought the most
+ *       gives way first</li>
  *   <li><b>Bounded message age</b> - Messages expire after maxAge rounds, preventing stale accumulation</li>
  *   <li><b>Bounded message size</b> - Oversized messages rejected to prevent DoS</li>
- *   <li><b>Per-source rate limiting</b> - Limits messages per source per round to prevent flooding</li>
- *   <li><b>Signature verification</b> - All messages cryptographically verified</li>
+ *   <li><b>Per-source rate limiting</b> - Limits messages per source per round, if the adapter names their sources. For
+ *       the blocks of CHOAM it does not</li>
+ *   <li><b>Verification</b> - A message is passed on only once the adapter has found it genuine. What that takes is up to
+ *       the adapter</li>
  *   <li><b>Predecessor validation</b> - Ring topology enforced on gossip operations</li>
  * </ul>
  * <p>
@@ -75,6 +78,15 @@ public class BoundedEpidemicGossip {
     private static final int CIRCUIT_BREAKER_THRESHOLD = 10;
     /** An exchange in one of this many rounds past counts as recent */
     private static final int RECENT_ROUNDS             = 3;
+
+    /** To how many others a member passes on a message at once, if messages have an order */
+    private static final int PUSHED_TO      = 3;
+    /** So many wait at most for one that is slow. It gets the others in the rounds */
+    private static final int PUSHED_WAITING = 100;
+    /** Messages up to this size are sent as they are. For larger ones it costs less to ask first who lacks them */
+    private static final int PUSHED_BYTES   = 16 * 1024;
+    /** Of so many positions a member knows whether it has passed on a message */
+    private static final int PUSHED_BEFORE  = 1000;
 
     /** A round waits so long for the slower half of the members before it goes on without them, an exchange is two calls */
     private static final Duration FOR_THE_SLOWER = Duration.ofSeconds(2);
@@ -103,6 +115,10 @@ public class BoundedEpidemicGossip {
     private final Map<Digest, Integer>                             contacts      = new ConcurrentHashMap<>();
     /** The exchanges that have not ended */
     private final Map<Exchange, CompletableFuture<Void>>           underWay      = new ConcurrentHashMap<>();
+    /** The positions of the messages that this member has passed on at once */
+    private final ConcurrentSkipListSet<Long>                      pushed        = new ConcurrentSkipListSet<>(Long::compareUnsigned);
+    /** What has come up while a member is being sent such messages. It is sent after them */
+    private final Map<Digest, List<MessageBuffer.State>>           pushing       = new ConcurrentHashMap<>();
     /** The exchanges that took longer than a round waits */
     private final Map<Exchange, Late>                              late          = new ConcurrentHashMap<>();
     /** How long the last round would wait, in nanoseconds */
@@ -138,6 +154,7 @@ public class BoundedEpidemicGossip {
             params.falsePositiveRate,
             params.maxMessages,
             params.maxMessageSize,
+            params.maxBufferBytes,
             () -> params.getMaxAge(context),
             adapter,
             metrics,
@@ -145,6 +162,14 @@ public class BoundedEpidemicGossip {
             context.getId(),
             this::deliver
         );
+        buffer.onGenuine(state -> {
+            try {
+                push(state);
+            } catch (RuntimeException e) {
+                // it is delivered here all the same, and the others get it in the rounds
+                log.warn("Cannot pass on a message at once on: {}", member.getId(), e);
+            }
+        });
         this.comm = communications.create(member, context.getId(), new Service(),
                                           r -> new BegServer(communications.getClientIdentityProvider(), metrics, r),
                                           getCreate(metrics), Gossip.getLocalLoopback(member));
@@ -207,6 +232,25 @@ public class BoundedEpidemicGossip {
     public void clearBuffer() {
         log.warn("Clearing message buffer on: {}", member.getId());
         buffer.clear();
+    }
+
+    /**
+     * Judge again the messages of which the adapter could not tell yet whether they are genuine. To be called when the
+     * adapter has learned what it lacked. Nothing is judged again before.
+     */
+    public void recheck() {
+        whileStarted(buffer::recheck);
+    }
+
+    private void whileStarted(Runnable action) {
+        receiving.readLock().lock();
+        try {
+            if (started.get()) {
+                action.run();
+            }
+        } finally {
+            receiving.readLock().unlock();
+        }
     }
 
     public Context<Member> getContext() {
@@ -419,6 +463,7 @@ public class BoundedEpidemicGossip {
         }
         try {
             buffer.clear();
+            pushed.clear();
         } finally {
             if (alone) {
                 receiving.writeLock().unlock();
@@ -481,6 +526,22 @@ public class BoundedEpidemicGossip {
         }
     }
 
+    /** @return without those that this member is past. One that passes on a message at once does not know who is */
+    private List<AgedMessage> needed(List<AgedMessage> messages) {
+        var upTo = reached.get();
+        if (upTo == null || adapter.position() == null) {
+            return messages;
+        }
+        return messages.stream().filter(m -> {
+            try {
+                var position = adapter.position().apply(m.getContent());
+                return position == null || Long.compareUnsigned(position, upTo) > 0;
+            } catch (RuntimeException e) {
+                return true; // the buffer finds out that it cannot be read
+            }
+        }).toList();
+    }
+
     private void handle(Reconcile gossip, Gossip link, int ring, long startNanos) {
         try {
             receiving.readLock().lock();
@@ -488,7 +549,7 @@ public class BoundedEpidemicGossip {
                 if (!started.get()) {
                     return;
                 }
-                buffer.receive(gossip.getUpdatesList(), link.getMember().getId());
+                buffer.receive(needed(gossip.getUpdatesList()), link.getMember().getId());
             } finally {
                 receiving.readLock().unlock();
             }
@@ -546,6 +607,95 @@ public class BoundedEpidemicGossip {
             }
         }, log));
         return ended;
+    }
+
+    /**
+     * Pass on a message that has come up at once, to a few of the members that this one gossips with. Most of the others
+     * then have it within a few steps, and need not wait for a round. Those that are left out get it in the rounds. Only
+     * the first message at a position is passed on this way, and none that this member no longer needs itself: whoever
+     * sends old ones again is not to have them sent all around.
+     */
+    private void push(MessageBuffer.State state) {
+        var position = state.position().get();
+        if (position == null || !started.get()) {
+            return;
+        }
+        var upTo = reached.get();
+        if (upTo != null && Long.compareUnsigned(position, upTo) <= 0 || !pushed.add(position)) {
+            return;
+        }
+        while (pushed.size() > PUSHED_BEFORE) {
+            pushed.pollFirst();
+        }
+        var successors = context.successors(member.getId(), _ -> true, member);
+        Collections.shuffle(successors);
+        var chosen = new HashSet<Digest>();
+        for (var successor : successors) {
+            var with = successor.m();
+            if (chosen.size() == PUSHED_TO) {
+                return;
+            }
+            if (with != null && !with.equals(member) && chosen.add(with.getId())) {
+                pushTo(with, successor.ring(), state);
+            }
+        }
+    }
+
+    private void pushTo(Member with, int ring, MessageBuffer.State state) {
+        var idle = new AtomicBoolean();
+        pushing.compute(with.getId(), (_, waiting) -> {
+            if (waiting == null) {
+                idle.set(true);
+                waiting = new ArrayList<>();
+            }
+            if (waiting.size() < PUSHED_WAITING) {
+                waiting.add(state);
+            }
+            return waiting;
+        });
+        if (!idle.get()) {
+            return;
+        }
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            for (var next = nextFor(with); !next.isEmpty(); next = nextFor(with)) {
+                if (next.stream().mapToLong(MessageBuffer.State::size).sum() > PUSHED_BYTES) {
+                    var underWay = this.underWay.get(new Exchange(with.getId(), ring));
+                    if (underWay != null) {
+                        underWay.join(); // it may have compared the messages before these came up
+                    }
+                    exchange(with, ring).join();
+                } else {
+                    send(next.stream().map(MessageBuffer.State::buildWithCurrentAge).toList(), with, ring);
+                }
+            }
+        }, log));
+    }
+
+    /** @return what waits for the member. If that is nothing, the next message to it finds none under way */
+    private List<MessageBuffer.State> nextFor(Member with) {
+        var next = new ArrayList<MessageBuffer.State>();
+        pushing.computeIfPresent(with.getId(), (_, waiting) -> {
+            next.addAll(waiting);
+            waiting.clear();
+            return next.isEmpty() ? null : waiting;
+        });
+        return next;
+    }
+
+    private void send(List<AgedMessage> messages, Member to, int ring) {
+        Gossip link = null;
+        try {
+            link = comm.connect(to);
+            if (link != null && started.get()) {
+                link.update(ReconcileContext.newBuilder().setRing(ring).addAllUpdates(messages).build());
+            }
+        } catch (Throwable t) {
+            log.debug("Cannot pass on messages to: {} on: {}", to.getId(), member.getId(), t);
+        } finally {
+            if (link != null) {
+                close(link);
+            }
+        }
     }
 
     private boolean gossipWith(Member with, int ring) {
@@ -656,6 +806,11 @@ public class BoundedEpidemicGossip {
             // Tick once per round regardless of gossip success (Delos-tofw)
             if (started.get()) {
                 buffer.tick();
+                try {
+                    whileStarted(buffer::judgeAgain); // what came in while the adapter was learning
+                } catch (Throwable t) {
+                    log.error("Error judging messages again on: {}", member.getId(), t);
+                }
                 int gossipRound = buffer.round();
                 roundListeners.values().forEach(l -> {
                     try {
@@ -719,7 +874,25 @@ public class BoundedEpidemicGossip {
         void message(Digest context, List<Msg> messages);
     }
 
+    /** What an adapter makes of a message */
+    public enum Verdict {
+        /** Delivered and passed on */
+        GENUINE,
+        /** Dropped */
+        FALSE,
+        /**
+         * It cannot tell yet. The message is delivered, as it may be needed, and not passed on. It is judged again later,
+         * and is delivered once more if it turns out to be genuine: the handler may not have kept it the first time.
+         */
+        UNKNOWN;
+
+        public static Function<ByteString, Verdict> of(Predicate<ByteString> verifier) {
+            return content -> verifier.test(content) ? GENUINE : FALSE;
+        }
+    }
+
     /**
+     * @param verifier     whether a message is genuine
      * @param formerHasher how builds before the present one hash a message, or null if they do it as {@code hasher} does.
      *                     Members of either build then know which messages the other has, and do not send them again. It
      *                     returns null for a message that such a build cannot hash
@@ -727,7 +900,7 @@ public class BoundedEpidemicGossip {
      *                     none. A member that has got so far is not sent the message. It returns null for a message that is
      *                     sent in any case
      */
-    public record MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
+    public record MessageAdapter(Function<ByteString, Verdict> verifier, Function<ByteString, Digest> hasher,
                                  Function<ByteString, List<Digest>> source,
                                  BiFunction<SigningMember, ByteString, ByteString> wrapper,
                                  Function<AgedMessageOrBuilder, ByteString> extractor,
@@ -744,7 +917,7 @@ public class BoundedEpidemicGossip {
                               BiFunction<SigningMember, ByteString, ByteString> wrapper,
                               Function<AgedMessageOrBuilder, ByteString> extractor,
                               Function<ByteString, Digest> formerHasher) {
-            this(verifier, hasher, source, wrapper, extractor, formerHasher, null);
+            this(Verdict.of(verifier), hasher, source, wrapper, extractor, formerHasher, null);
         }
     }
 
@@ -752,11 +925,17 @@ public class BoundedEpidemicGossip {
     }
 
     public record Parameters(int bufferSize, int maxMessages, DigestAlgorithm digestAlgorithm,
-                             double falsePositiveRate, int maxMessageSize, OptionalInt maxAgeOverride) {
+                             double falsePositiveRate, int maxMessageSize, long maxBufferBytes,
+                             OptionalInt maxAgeOverride) {
         /**
          * Default maximum message size: 10 MB
          */
         public static final int DEFAULT_MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
+
+        /**
+         * Default for the most bytes of messages in the buffer: 128 MB
+         */
+        public static final long DEFAULT_MAX_BUFFER_BYTES = 128L * 1024 * 1024;
 
         /**
          * Get the effective maxAge, using override if set, otherwise default to context TTL + 1
@@ -775,6 +954,7 @@ public class BoundedEpidemicGossip {
             private double          falsePositiveRate = 0.0000125;
             private int             maxMessages       = 500;
             private int             maxMessageSize    = DEFAULT_MAX_MESSAGE_SIZE;
+            private long            maxBufferBytes    = DEFAULT_MAX_BUFFER_BYTES;
             private OptionalInt     maxAgeOverride    = OptionalInt.empty();
 
             public Parameters build() {
@@ -796,6 +976,11 @@ public class BoundedEpidemicGossip {
                 if (maxMessageSize <= 0) {
                     throw new IllegalArgumentException("maxMessageSize must be positive: " + maxMessageSize);
                 }
+                if (maxBufferBytes < maxMessageSize) {
+                    throw new IllegalArgumentException(
+                        "maxBufferBytes (" + maxBufferBytes + ") must hold a message of maxMessageSize (" + maxMessageSize
+                        + ")");
+                }
                 if (digestAlgorithm == null) {
                     throw new IllegalArgumentException("digestAlgorithm cannot be null");
                 }
@@ -805,7 +990,7 @@ public class BoundedEpidemicGossip {
                     }
                 });
                 return new Parameters(bufferSize, maxMessages, digestAlgorithm, falsePositiveRate,
-                                      maxMessageSize, maxAgeOverride);
+                                      maxMessageSize, maxBufferBytes, maxAgeOverride);
             }
 
             @Override
@@ -862,6 +1047,16 @@ public class BoundedEpidemicGossip {
                 return this;
             }
 
+            public long getMaxBufferBytes() {
+                return maxBufferBytes;
+            }
+
+            /** The most bytes of messages to keep. Beyond that, the member that brought the most gives way first */
+            public Builder setMaxBufferBytes(long maxBufferBytes) {
+                this.maxBufferBytes = maxBufferBytes;
+                return this;
+            }
+
             public OptionalInt getMaxAgeOverride() {
                 return maxAgeOverride;
             }
@@ -914,7 +1109,7 @@ public class BoundedEpidemicGossip {
             receiving.readLock().lock();
             try {
                 if (started.get()) {
-                    buffer.receive(reconcile.getUpdatesList(), from);
+                    buffer.receive(needed(reconcile.getUpdatesList()), from);
                 }
             } finally {
                 receiving.readLock().unlock();

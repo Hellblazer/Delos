@@ -10,7 +10,7 @@ The section on forming a genesis was replaced by ADR-0020 on 2026-12-25.
 
 A CHOAM chain is a linear log of blocks. Each block is certified by the committee of its view, and the certifications sign the header of the block. A node that starts with no state has to find the chain, establish which blocks the members hold, check every certification back to genesis, and only then apply anything. A node that has state and has missed blocks has to get them from the members.
 
-Gossip is not enough for either. Members gossip a block for a bounded number of rounds, and a full pending queue refuses blocks, so a missed block does not come again by itself. Gossip can also carry forged blocks at any height. A joining node has no committee to check them against when it first hears them, so it cannot tell a forged block from a genuine one, or a genuine block that is long past from the head.
+Gossip is not enough for either. Members gossip a block for a bounded number of rounds, and a full pending queue refuses blocks, so a missed block does not come again by itself. Gossip can also bring a node forged blocks, of any height if it is not yet in a view, and of later views if it is. A joining node has no committee to check them against when it first hears them, so it cannot tell a forged block from a genuine one, or a genuine block that is long past from the head.
 
 This ADR records how the code handles four things: what the header of a block commits to, how a node without state joins, how a running node fetches what it missed, and when a genesis block is formed. Sources are `choam/src/main` and the tests named below.
 
@@ -111,7 +111,7 @@ A joiner needs more than `t` members that hold the chain, and it waits while the
 
 The `bodyHash` change is not compatible with earlier builds on an existing chain. Every block created after it has a different `bodyHash`. Builds from `main` never compare a body with the header's hash, so they accept blocks of this build and cannot refuse a re-typed body. `docs/UPGRADE_PROCEDURES.md` says that a chain made by an earlier build cannot go on with this build. A new chain starts from an empty block store on every member, and every founder runs the same build with the same genesis data. Members of earlier builds that are not founders must be upgraded too, since they accept blocks they should refuse.
 
-The join and catch-up changes do not change any block or certification format. Whether a joiner of this build can join a chain of earlier members was not tested. `CHOAM.formerGossipHash` still answers for earlier builds, and it now serves no upgrade path that was tested (inferred from the code).
+The join and catch-up changes do not change any block or certification format. Whether a joiner of this build can join a chain of earlier members was not tested. Gossip knows blocks by their present hash only (`CHOAM.gossipAdapter`).
 
 ## Alternatives considered
 
@@ -121,7 +121,7 @@ Joining from the latest checkpoint that members report, with no climb. Rejected 
 
 Putting fetched blocks in the pending queue. Rejected. Forged blocks can fill the queue and keep a genuine block out, so found blocks have their own queue.
 
-Sharing the pending queue by sender. Rejected. Gossiped blocks name no author, so one sender's blocks cannot be kept apart from another's.
+Sharing the pending queue by sender. Rejected. Gossiped blocks name no author, so one sender's blocks cannot be kept apart from another's. The gossip buffer does share its room by the member that brought a message.
 
 Letting a node with state synchronize from a checkpoint. Rejected. Synchronizing overwrites the state, so a node with state would lose what it applied.
 

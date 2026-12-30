@@ -167,6 +167,7 @@ public class ReconfigurationCoordinator {
                                                                                                    reconfigure.getJoinsCount(),
                                                                                                    view.hash);
         committeeState.setCommittee(committee);
+        callbacks.installed();
         callbacks.entered(view.hash);
         log.info("Resumed view: {} height: {} committee: {} on: {}", view.hash, view.height(),
                  committee.getClass().getSimpleName(), params.runtime().member().getId());
@@ -225,6 +226,7 @@ public class ReconfigurationCoordinator {
                                                       viewStateHolder.getNextViewId());
             }
             committeeState.setCommittee(newCommittee);
+            callbacks.installed();
             if (oldCommittee == null) {
                 log.debug("No old committee to complete (recovery scenario) on: {}", member.getId());
             } else {
