@@ -185,6 +185,8 @@ class EdgeCaseIntegrationTest {
         var executor = Executors.newVirtualThreadPerTaskExecutor();
         var futures = new ArrayList<Future<?>>();
         var phaseViolations = new AtomicInteger(0);
+        var entered = new ConcurrentLinkedQueue<MigrationPhase>();
+        tracker.addPhaseChangeListener(entered::add);
 
         try {
             for (int i = 0; i < operationCount; i++) {
@@ -194,9 +196,9 @@ class EdgeCaseIntegrationTest {
                         // Phase transition operations
                         var currentPhase = tracker.getCurrentPhase();
                         if (currentPhase == MigrationPhase.INIT) {
-                            tracker.manualAdvance(MigrationPhase.DUAL);
+                            advanceUnlessOvertaken(MigrationPhase.DUAL);
                         } else if (currentPhase == MigrationPhase.DUAL) {
-                            tracker.manualAdvance(MigrationPhase.BLS_ONLY);
+                            advanceUnlessOvertaken(MigrationPhase.BLS_ONLY);
                         }
                     } else {
                         // Validation operations
@@ -242,12 +244,24 @@ class EdgeCaseIntegrationTest {
 
             // Final phase should be BLS_ONLY (if transitions completed)
             assertThat(tracker.getCurrentPhase()).isIn(MigrationPhase.DUAL, MigrationPhase.BLS_ONLY);
+
+            // No phase is entered twice, however many tried
+            assertThat(entered).contains(MigrationPhase.DUAL).doesNotHaveDuplicates();
         } finally {
             executor.close();
         }
     }
 
     // ========== Test Helpers ==========
+
+    /** Between the look at the phase and the advance another task may have advanced it. Then this one is refused */
+    private void advanceUnlessOvertaken(MigrationPhase target) {
+        try {
+            tracker.manualAdvance(target);
+        } catch (IllegalArgumentException e) {
+            assertThat(tracker.getCurrentPhase()).isGreaterThanOrEqualTo(target);
+        }
+    }
 
     private WitnessReceipt createBlsReceipt() {
         return WitnessReceipt.newBuilder()

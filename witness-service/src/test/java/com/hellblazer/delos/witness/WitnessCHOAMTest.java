@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -70,7 +71,7 @@ class WitnessCHOAMTest {
             .k(COMMITTEE_SIZE)
             .threshold(threshold)
             .epoch(0)
-            .drainPeriod(Duration.ofMillis(500))
+            .drainPeriod(Duration.ofMinutes(1)) // no test takes as long
             .build();
 
         witnessContext = new WitnessContext(firefliesContext, parameters, ALGORITHM);
@@ -194,31 +195,46 @@ class WitnessCHOAMTest {
     }
 
     @Test
-    void testDrainPeriod_PreventsNewCollections() throws InterruptedException {
+    void testDrainPeriod_PreventsNewCollections() {
         // Given: Drain period is active
         var newView = createBlock(100L);
         witnessCHOAM.onViewChange(newView);
 
-        // When: In drain period
-        assertTrue(witnessCHOAM.isDraining());
-
-        // Then: isDraining() should remain true until period expires
-        Thread.sleep(100);  // Wait a bit
+        // Then: isDraining() is true until the period expires
         assertTrue(witnessCHOAM.isDraining());
     }
 
+    /** The same collections, with a drain period short enough to wait for */
+    private WitnessCHOAM withDrainPeriod(Duration drainPeriod) {
+        return new WitnessCHOAM(null, null, stateMachine, WitnessParameters.newBuilder()
+            .k(COMMITTEE_SIZE)
+            .threshold(parameters.threshold())
+            .epoch(0)
+            .drainPeriod(drainPeriod)
+            .build());
+    }
+
     @Test
+    @Timeout(60)
     void testDrainPeriod_ExpiresAfterTimeout() throws InterruptedException {
         // Given: Drain period configured with short duration
-        var newView = createBlock(100L);
-        witnessCHOAM.onViewChange(newView);
-        assertTrue(witnessCHOAM.isDraining());
+        var drainPeriod = Duration.ofMillis(200);
+        var shortDrain = withDrainPeriod(drainPeriod);
+        var start = System.nanoTime();
+        shortDrain.onViewChange(createBlock(100L));
+        var started = System.nanoTime(); // or a little before
 
-        // When: Waiting for drain period to expire (500ms + buffer)
-        Thread.sleep(600);
+        // When: Asking until the drain period has expired
+        var asked = System.nanoTime();
+        while (shortDrain.isDraining()) {
+            // Then: It is not on when its time is over, however slow this machine is
+            assertTrue(asked - started <= drainPeriod.plusMillis(50).toNanos());
+            Thread.sleep(5);
+            asked = System.nanoTime();
+        }
 
-        // Then: Drain period expires automatically
-        assertFalse(witnessCHOAM.isDraining());
+        // And: It lasted its time
+        assertTrue(System.nanoTime() - start >= drainPeriod.toNanos());
     }
 
     @Test

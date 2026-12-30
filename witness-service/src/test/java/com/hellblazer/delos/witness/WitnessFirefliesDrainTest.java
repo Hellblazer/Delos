@@ -17,6 +17,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.MockMember;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -48,10 +49,12 @@ class WitnessFirefliesDrainTest {
     @Mock
     private WitnessCHOAM witnessCHOAM;
 
+    @Mock
+    private ScheduledExecutorService scheduler;
+
     private Context<MockMember> firefliesContext;
     private WitnessContext witnessContext;
     private WitnessParameters parameters;
-    private ScheduledExecutorService scheduler;
     private WitnessFirefliesIntegration integration;
 
     @BeforeEach
@@ -80,7 +83,6 @@ class WitnessFirefliesDrainTest {
             .build();
 
         witnessContext = new WitnessContext(firefliesContext, parameters, ALGORITHM);
-        scheduler = Executors.newScheduledThreadPool(1);
 
         // Mock CHOAM statistics
         when(witnessCHOAM.getStatistics()).thenReturn(
@@ -95,6 +97,13 @@ class WitnessFirefliesDrainTest {
         );
     }
 
+    /** What the scheduler does when the drain period is over: the tests say when, so a slow machine changes nothing */
+    private void endOfDrainPeriod() {
+        var completion = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(completion.capture(), eq(DRAIN_PERIOD.toMillis()), eq(TimeUnit.MILLISECONDS));
+        completion.getValue().run();
+    }
+
     /**
      * Test A.4.1: Verify drain period timing (500ms ±50ms).
      *
@@ -105,11 +114,15 @@ class WitnessFirefliesDrainTest {
         // Create a view change block
         var view = createViewBlock(1);
 
-        // Trigger view change (starts drain)
-        integration.onViewChange(view);
+        try (var clock = Executors.newScheduledThreadPool(1)) {
+            integration = new WitnessFirefliesIntegration(witnessCHOAM, witnessContext, clock, DRAIN_PERIOD);
 
-        // Wait for drain to complete
-        Thread.sleep(600);  // Allow drain period + buffer
+            // Trigger view change (starts drain)
+            integration.onViewChange(view);
+
+            // Wait for drain to complete
+            Thread.sleep(600);  // Allow drain period + buffer
+        }
 
         // Check timing accuracy
         assertTrue(integration.isDrainTimingAccurate(),
@@ -152,7 +165,7 @@ class WitnessFirefliesDrainTest {
      * In-flight collections should be allowed to complete during drain.
      */
     @Test
-    void testCollectionCompletionDuringDrain() throws Exception {
+    void testCollectionCompletionDuringDrain() {
         // Setup: Mock in-flight collections
         when(witnessCHOAM.getStatistics()).thenReturn(
             new WitnessCHOAM.Statistics(0, 5, 0, true, 0)  // 5 in-flight
@@ -170,7 +183,7 @@ class WitnessFirefliesDrainTest {
         assertEquals(5, inflight, "Should track 5 in-flight collections");
 
         // Wait for drain to complete
-        Thread.sleep(600);
+        endOfDrainPeriod();
 
         // After drain, should accept new collections
         assertTrue(integration.acceptingNewCollections(),
@@ -183,7 +196,7 @@ class WitnessFirefliesDrainTest {
      * Force-complete collections after drain timeout.
      */
     @Test
-    void testFallbackTimeoutBehavior() throws Exception {
+    void testFallbackTimeoutBehavior() {
         // Setup: Mock collections that won't complete
         when(witnessCHOAM.getStatistics()).thenReturn(
             new WitnessCHOAM.Statistics(0, 3, 0, true, 0)  // 3 stuck collections
@@ -197,7 +210,7 @@ class WitnessFirefliesDrainTest {
             integration.getCurrentDrainState());
 
         // Wait for drain period to expire
-        Thread.sleep(600);
+        endOfDrainPeriod();
 
         // Drain should complete despite stuck collections (fallback behavior)
         assertEquals(WitnessFirefliesIntegration.DrainState.STABLE,
@@ -214,7 +227,7 @@ class WitnessFirefliesDrainTest {
      * Multiple view changes in quick succession should handle drain correctly.
      */
     @Test
-    void testRapidViewChanges() throws Exception {
+    void testRapidViewChanges() {
         var view1 = createViewBlock(1);
         integration.onViewChange(view1);
 
@@ -227,7 +240,7 @@ class WitnessFirefliesDrainTest {
             integration.getCurrentDrainState());
 
         // Wait for drain to complete
-        Thread.sleep(600);
+        endOfDrainPeriod();
 
         // Should have transitioned to stable
         assertEquals(WitnessFirefliesIntegration.DrainState.STABLE,

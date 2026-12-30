@@ -7,13 +7,18 @@
  */
 package com.hellblazer.delos.witness.migration;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Executors;
 
@@ -462,7 +467,8 @@ class MigrationStateTrackerTest {
             assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
 
             // All validations should complete
-            assertThat(validationCount.get()).isGreaterThan(0);
+            assertThat(validationCount.get()).isEqualTo(validationThreads * 100L);
+            assertThat(tracker.getCurrentPhase()).isEqualTo(MigrationPhase.BLS_ONLY);
         } finally {
             executor.shutdownNow();
         }
@@ -551,7 +557,11 @@ class MigrationStateTrackerTest {
                     // Occasional phase transition
                     futures.add(executor.submit(() -> {
                         if (index == 30) {
-                            tracker.manualAdvance(MigrationPhase.DUAL);
+                            try {
+                                tracker.manualAdvance(MigrationPhase.DUAL);
+                            } catch (IllegalArgumentException e) { // the other transition was faster
+                                assertThat(tracker.getCurrentPhase()).isEqualTo(MigrationPhase.BLS_ONLY);
+                            }
                         } else if (index == 60) {
                             tracker.manualAdvance(MigrationPhase.BLS_ONLY);
                         }
@@ -574,6 +584,69 @@ class MigrationStateTrackerTest {
             assertThat(tracker.getCurrentPhase()).isEqualTo(MigrationPhase.BLS_ONLY);
         } finally {
             executor.close();
+        }
+    }
+
+    /** Two ask at the same moment for the same phase: one is told that it advanced it, and the listener hears it once */
+    @Test
+    void testOneOfTwoAdvancesThePhase() throws Exception {
+        int rounds = 100_000;
+        var trackers = new ArrayList<MigrationStateTracker>();
+        var heard = new AtomicIntegerArray(rounds);
+        for (int i = 0; i < rounds; i++) {
+            int round = i;
+            var tracker = new MigrationStateTracker(MigrationPhase.INIT, 0L);
+            tracker.addPhaseChangeListener(_ -> heard.incrementAndGet(round));
+            trackers.add(tracker);
+        }
+        var advanced = new AtomicIntegerArray(rounds);
+        var arrived = new AtomicInteger();
+        var enough = new AtomicBoolean();
+        var start = System.nanoTime();
+        Callable<Void> advanceAll = () -> {
+            for (int round = 0; round < rounds; round++) {
+                if (System.nanoTime() - start > TimeUnit.SECONDS.toNanos(10)) { // a round can take long on a busy machine
+                    enough.set(true);
+                    return null;
+                }
+                arrived.incrementAndGet();
+                while (arrived.get() < 2 * (round + 1)) { // a latch would let them go too far apart to meet
+                    if (Thread.interrupted()) {
+                        throw new InterruptedException();
+                    }
+                    if (enough.get() && arrived.get() < 2 * (round + 1)) {
+                        return null; // the other one does not come to this round
+                    }
+                    Thread.yield();
+                }
+                try {
+                    trackers.get(round).manualAdvance(MigrationPhase.DUAL);
+                    advanced.incrementAndGet(round);
+                } catch (IllegalArgumentException e) {
+                    // the other one was faster
+                }
+            }
+            return null;
+        };
+
+        var log = (Logger) LoggerFactory.getLogger(MigrationStateTracker.class);
+        var level = log.getLevel();
+        log.setLevel(Level.WARN); // a line for each round otherwise
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(advanceAll);
+            var second = executor.submit(advanceAll);
+            first.get(2, TimeUnit.MINUTES);
+            second.get(2, TimeUnit.MINUTES);
+        } finally {
+            log.setLevel(level);
+            executor.shutdownNow();
+        }
+        int played = arrived.get() / 2; // both came to these
+        assertThat(played).isPositive();
+        for (int round = 0; round < played; round++) {
+            assertThat(advanced.get(round)).isEqualTo(1);
+            assertThat(heard.get(round)).isEqualTo(1);
         }
     }
 }
