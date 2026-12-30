@@ -802,6 +802,25 @@ class WitnessServiceImplTest {
         assertTrue(responseRef.get().getRemainingMs() > 0);
     }
 
+    /** The next advance can come while the listeners still hear of the last one */
+    @Test
+    void thePhaseIsThatOfTheTracker() {
+        var tracker = new MigrationStateTracker(MigrationPhase.INIT, 0L);
+        tracker.addPhaseChangeListener(phase -> {
+            if (phase == MigrationPhase.DUAL) {
+                tracker.manualAdvance(MigrationPhase.BLS_ONLY);
+            }
+        });
+        var service = new WitnessServiceImpl(witnessCHOAM, witnessContext, receiptManager, parameters, ALGORITHM,
+                                             tracker, compatibilityLayer);
+        assertEquals(MigrationPhase.INIT, service.getCurrentMigrationPhase());
+
+        tracker.manualAdvance(MigrationPhase.DUAL);
+
+        assertEquals(MigrationPhase.BLS_ONLY, tracker.getCurrentPhase());
+        assertEquals(MigrationPhase.BLS_ONLY, service.getCurrentMigrationPhase());
+    }
+
     @Test
     void testGetDrainStatus_ReportsCurrentDrainState() throws InterruptedException {
         // When: GetDrainStatus is called
