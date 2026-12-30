@@ -96,6 +96,7 @@ public class DomainStopTest {
         domain = new ProcessDomain(DigestAlgorithm.DEFAULT.getOrigin(), member, pdParams, choam, runtime,
                                    EndpointProvider.allocatePort(),
                                    com.hellblazer.delos.fireflies.Parameters.newBuilder(), null) {
+            @Override
             Duration stopPatience() {
                 return patience;
             }
@@ -118,7 +119,7 @@ public class DomainStopTest {
         var worker = Threads.start(domain.choam.getScheduler(), release::join);
         try {
             patience = Duration.ZERO;
-            assertThrows(IllegalStateException.class, domain::stop);
+            assertThrows(Domain.IncompleteShutdownException.class, domain::stop);
             assertFalse(connection.isClosed());
             assertThrows(MVStoreException.class, () -> MVStore.open(blocks.getPath()));
             assertThrows(IllegalStateException.class, domain::start);
@@ -139,7 +140,7 @@ public class DomainStopTest {
         var worker = Threads.start(domain.choam.getScheduler(), release::join);
         try {
             Thread.currentThread().interrupt();
-            var failure = assertThrows(IllegalStateException.class, domain::stop);
+            var failure = assertThrows(Domain.IncompleteShutdownException.class, domain::stop);
             assertTrue(Thread.interrupted());
             assertInstanceOf(InterruptedException.class, failure.getCause());
             assertFalse(connection.isClosed());
@@ -161,7 +162,7 @@ public class DomainStopTest {
         var worker = viewThreads().start(release::join);
         try {
             patience = Duration.ZERO;
-            assertThrows(IllegalStateException.class, domain::stop);
+            assertThrows(Domain.IncompleteShutdownException.class, domain::stop);
             assertTrue(stateConnection().isClosed(), "CHOAM should have finished");
             pool.getConnection().close();
             keys.getConnection().close();
@@ -169,7 +170,7 @@ public class DomainStopTest {
             // Only the view is left to wait for. Interrupt a retry before releasing its worker.
             patience = Domain.STOP_PATIENCE;
             Thread.currentThread().interrupt();
-            var failure = assertThrows(IllegalStateException.class, domain::stop);
+            var failure = assertThrows(Domain.IncompleteShutdownException.class, domain::stop);
             assertTrue(Thread.interrupted());
             assertInstanceOf(InterruptedException.class, failure.getCause());
             pool.getConnection().close();

@@ -150,7 +150,7 @@ public class ProcessDomain extends Domain {
      * Stop the domain and its View, and dispose its connection pool. Stopping is final, also for a domain that was never
      * started, unlike {@link View#stop()}: the constructor has already acquired the pool, and this releases it.
      *
-     * @throws IllegalStateException if CHOAM or the View has not finished. Call stop again to release the pools.
+     * @throws IncompleteShutdownException if CHOAM or the View has not finished. Call stop again to release the pools.
      */
     @Override
     public void stop() {
@@ -238,11 +238,11 @@ public class ProcessDomain extends Domain {
         foundation.stop();
         try { // what it still does reads the logs of the members
             if (!foundation.awaitTermination(stopPatience())) {
-                throw new IllegalStateException("Timed out waiting for the view to stop on: " + member.getId());
+                throw new IncompleteShutdownException("Timed out waiting for the view to stop on: " + member.getId(), null);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted waiting for the view to stop on: " + member.getId(), e);
+            throw new IncompleteShutdownException("Interrupted waiting for the view to stop on: " + member.getId(), e);
         }
 
         // A started DHT disposes the shared connection pool itself.

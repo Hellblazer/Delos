@@ -25,6 +25,7 @@ import com.hellblazer.delos.demesne.proto.ViewChange;
 import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.event.DelegatedInceptionEvent;
 import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
@@ -155,7 +156,12 @@ public class JniBridge implements Demesne, AutoCloseable {
 
     @Override
     public void stop() {
-        run(() -> stop(isolateId));
+        try {
+            run(() -> stop(isolateId));
+        } catch (IllegalStateException e) {
+            // JNI reports all isolate errors under the same type. Only a successful return confirms file release.
+            throw new Domain.IncompleteShutdownException("Cannot confirm shutdown of isolate " + isolateId, e);
+        }
     }
 
     @Override

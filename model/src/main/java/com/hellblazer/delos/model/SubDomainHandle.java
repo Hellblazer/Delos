@@ -58,21 +58,19 @@ public interface SubDomainHandle {
     <T, R> CompletableFuture<R> send(T request, Duration timeout);
 
     /**
-     * Stop the subdomain immediately.
-     * <p>
-     * Terminates the subdomain process/isolate, deregisters Portal routes, and releases resources.
-     * This is a forceful shutdown that may interrupt in-flight operations.
+     * Stop the subdomain, deregister its routes and release its resources.
+     *
+     * @throws Domain.IncompleteShutdownException if shutdown is incomplete. Retry on the same handle.
      */
     void stop();
 
     /**
      * Stop the subdomain gracefully with timeout.
      * <p>
-     * Allows the subdomain to complete in-flight operations before terminating.
-     * If the subdomain doesn't stop within the timeout, it will be forcefully terminated.
+     * The timeout bounds the caller's wait. A stop already in progress continues after a timeout.
      *
      * @param timeout maximum time to wait for graceful shutdown
-     * @return future that completes when subdomain has stopped
+     * @return future that completes when stopped, or exceptionally on timeout or shutdown failure
      */
     CompletableFuture<Void> stopGracefully(Duration timeout);
 
@@ -117,7 +115,7 @@ public interface SubDomainHandle {
      * Callers create typed stubs from this channel to invoke subdomain services.
      *
      * @return cached ManagedChannel with routing metadata pre-configured
-     * @throws IllegalStateException if subdomain is not yet running (still in STARTING state)
+     * @throws IllegalStateException if the subdomain is not running
      */
     ManagedChannel getChannel();
 }

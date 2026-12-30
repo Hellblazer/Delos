@@ -47,6 +47,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -131,6 +132,47 @@ public class ProcessContainerDomainSpawnTest {
     }
 
     @Test
+    public void incompleteStopKeepsTheHandle() {
+        var prototype = prototype(6);
+        var handle = domain.spawn(prototype);
+        var child = launched.getFirst();
+        child.incomplete = true;
+        assertThrows(Domain.IncompleteShutdownException.class, handle::stop);
+        assertEquals(SubDomainStatus.STOPPING, handle.getStatus());
+        assertSame(handle, domain.spawn(prototype));
+        handle.stop();
+        assertTrue(child.stopped);
+        assertEquals(SubDomainStatus.STOPPED, handle.getStatus());
+        assertNotSame(handle, domain.spawn(prototype));
+    }
+
+    @Test
+    public void gracefulStopReportsIncompleteShutdown() {
+        var handle = domain.spawn(prototype(8));
+        launched.getFirst().incomplete = true;
+        var stopping = handle.stopGracefully(Duration.ofSeconds(10));
+        var failure = assertThrows(ExecutionException.class, () -> stopping.get(15, TimeUnit.SECONDS));
+        assertInstanceOf(Domain.IncompleteShutdownException.class, failure.getCause());
+        assertEquals(SubDomainStatus.STOPPING, handle.getStatus());
+        handle.stop();
+        assertEquals(SubDomainStatus.STOPPED, handle.getStatus());
+    }
+
+    @Test
+    public void containerRetriesAnIncompleteChildStop() {
+        var prototype = prototype(7);
+        var handle = domain.spawn(prototype);
+        var child = launched.getFirst();
+        child.incomplete = true;
+        assertThrows(Domain.IncompleteShutdownException.class, domain::stop);
+        assertEquals(SubDomainStatus.STOPPING, handle.getStatus());
+        assertThrows(IllegalStateException.class, () -> domain.spawn(prototype));
+        domain.stop();
+        assertTrue(child.stopped);
+        assertEquals(SubDomainStatus.STOPPED, handle.getStatus());
+    }
+
+    @Test
     public void aSpawnWhichFailsCanBeMadeAgain() {
         var prototype = prototype(3);
         failInception = true;
@@ -169,6 +211,7 @@ public class ProcessContainerDomainSpawnTest {
     private class StandIn implements Demesne {
         private final boolean fail;
         private       boolean started;
+        private       boolean incomplete;
         private       boolean stopped;
         private       Thoth   thoth;
 
@@ -218,6 +261,10 @@ public class ProcessContainerDomainSpawnTest {
 
         @Override
         public void stop() {
+            if (incomplete) {
+                incomplete = false;
+                throw new Domain.IncompleteShutdownException("Still stopping", null);
+            }
             stopped = true;
         }
 

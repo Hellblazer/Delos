@@ -21,6 +21,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.stereotomy.IdentifierMember;
 import com.hellblazer.delos.model.DelegatedDomain;
+import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextClient;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
@@ -106,7 +107,8 @@ public class DemesneImpl implements Demesne {
     private final    DemesneParameters      parameters;
     private final    Path                   directory; // or null: all is in memory
     private final    AtomicBoolean          started  = new AtomicBoolean();
-    private final    AtomicBoolean          stopped  = new AtomicBoolean();
+    private          boolean                stopping;
+    private          boolean                stopped;
     private final    Thoth                  thoth;
     private final    DynamicContext<Member> context;
     private volatile DelegatedDomain              domain;
@@ -290,8 +292,8 @@ public class DemesneImpl implements Demesne {
     }
 
     @Override
-    public void start() {
-        if (stopped.get()) {
+    public synchronized void start() {
+        if (stopping) {
             throw new IllegalStateException("Stopped: " + context.getId());
         }
         if (!started.compareAndSet(false, true)) {
@@ -309,10 +311,11 @@ public class DemesneImpl implements Demesne {
     }
 
     @Override
-    public void stop() {
-        if (!stopped.compareAndSet(false, true)) {
+    public synchronized void stop() {
+        if (stopped) {
             return;
         }
+        stopping = true;
         try {
             final var current = domain;
             if (current != null) {
@@ -324,15 +327,24 @@ public class DemesneImpl implements Demesne {
                 }
                 current.stop(); // also if it was not started: its files are open
             }
-        } finally {
-            if (router != null) {
-                router.close(Duration.ofSeconds(1));
-            }
-            if (enclave != null) {
-                enclave.close();
-            }
-            outerChannel.shutdown();
+        } catch (Domain.IncompleteShutdownException e) {
+            throw e;
+        } catch (RuntimeException | Error e) {
+            closeServices();
+            throw e;
         }
+        closeServices();
+    }
+
+    private void closeServices() {
+        if (router != null) {
+            router.close(Duration.ofSeconds(1));
+        }
+        if (enclave != null) {
+            enclave.close();
+        }
+        outerChannel.shutdown();
+        stopped = true;
     }
 
     @Override

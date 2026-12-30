@@ -166,6 +166,9 @@ public class ProcessContainerDomain extends ProcessDomain {
             if (existing != null) {
                 return existing;
             }
+            if (hostedDomains.containsKey(ctxId)) {
+                throw new IllegalStateException("A failed launch is still stopping: " + ctxId);
+            }
             // the files of a subdomain are for it alone
             final var directory = parameters.getDirectory();
             if (!directory.isEmpty() && directories.containsValue(Path.of(directory).normalize())) {
@@ -181,12 +184,15 @@ public class ProcessContainerDomain extends ProcessDomain {
                 return demesne.resume() ? resumed(ctxId, demesne) : establish(ctxId, demesne, witness);
             } catch (Throwable e) {
                 spawnedHandles.remove(ctxId);
-                hostedDomains.remove(ctxId);
                 try {
                     demesne.stop();
+                } catch (IncompleteShutdownException incomplete) {
+                    incomplete.addSuppressed(e);
+                    throw incomplete;
                 } catch (Throwable stopFailure) {
                     e.addSuppressed(stopFailure);
                 }
+                hostedDomains.remove(ctxId);
                 directories.remove(ctxId);
                 throw e;
             }
@@ -247,8 +253,8 @@ public class ProcessContainerDomain extends ProcessDomain {
     private SubDomainHandleImpl handleOf(Digest ctxId, Demesne demesne, SelfAddressingIdentifier subdomainId) {
         Runnable onTerminal = () -> {
             directories.remove(ctxId);
-            spawnedHandles.remove(ctxId);
             hostedDomains.remove(ctxId);
+            spawnedHandles.remove(ctxId);
         };
         SubDomainHandleImpl handle = new SubDomainHandleImpl(subdomainId, ctxId, demesne, portalEndpoint,
                                                              clientEventLoopGroup, onTerminal);
@@ -318,7 +324,35 @@ public class ProcessContainerDomain extends ProcessDomain {
     }
 
     @Override
+    public void stop() {
+        spawnLock.lock(); // a spawn under way completes first, and none follows
+        try {
+            servicesStopped = true;
+        } finally {
+            spawnLock.unlock();
+        }
+        super.stop();
+    }
+
+    @Override
     protected void stopServices() {
+        // Keep the bridge and the logs available until every child has finished.
+        hostedDomains.forEach((ctxId, child) -> {
+            try {
+                var handle = spawnedHandles.get(ctxId);
+                if (handle != null) {
+                    handle.stop();
+                } else { // a failed launch whose cleanup was interrupted
+                    child.stop();
+                    directories.remove(ctxId);
+                    hostedDomains.remove(ctxId);
+                }
+            } catch (IncompleteShutdownException incomplete) {
+                throw incomplete;
+            } catch (Throwable t) {
+                log.error("Error stopping subdomain: {} on: {}", ctxId, member.getId(), t);
+            }
+        });
         super.stopServices();
 
         // Remove shutdown hook since we're doing orderly shutdown
@@ -345,20 +379,6 @@ public class ProcessContainerDomain extends ProcessDomain {
         }
 
         portal.close(Duration.ofSeconds(30));
-        spawnLock.lock(); // a spawn under way completes first, and none follows
-        try {
-            servicesStopped = true;
-            hostedDomains.forEach((ctxId, d) -> {
-                try {
-                    d.stop();
-                } catch (Throwable t) {
-                    log.error("Error stopping subdomain: {} on: {}", ctxId, member.getId(), t);
-                }
-            });
-            spawnedHandles.clear();
-        } finally {
-            spawnLock.unlock();
-        }
         var portalELG = portalEventLoopGroup.shutdownGracefully();
         var serverELG = contextEventLoopGroup.shutdownGracefully();
         var clientELG = clientEventLoopGroup.shutdownGracefully();
@@ -409,8 +429,7 @@ public class ProcessContainerDomain extends ProcessDomain {
                 Digest ctxId = Digest.from(context);
                 String routingKey = qb64(ctxId);
                 UnixDomainSocketAddress removed = routes.remove(routingKey);
-                hostedDomains.remove(ctxId);
-                spawnedHandles.remove(ctxId);
+                // Deregistration withdraws the route. The handle still owns the child until stop completes.
                 if (removed != null) {
                     log.info("Deregistered route for context: {} path: {}", routingKey, removed.getPath());
                 } else {
