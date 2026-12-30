@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -35,7 +36,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A {@link DelosNode} for measurements on real machines, without an application. It writes for a while, one transaction
- * after the other with a pause between them, then rests, and ends by itself. It records in the data directory, all times in milliseconds since 1970:
+ * after the other with a pause between them, or from several writers at once, then rests, and ends by itself. It records
+ * in the data directory, all times in milliseconds since 1970:
  * <ul>
  *   <li>{@code writes.csv}: when each write was submitted, how long it took, and whether it succeeded</li>
  *   <li>{@code blocks.csv}: when each block was applied, its height and its hash</li>
@@ -43,8 +45,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *   in it, its processor time and memory, and the counters of the machine for the processor and the network cards</li>
  * </ul>
  * Next to the settings of {@link NodeConfig} it takes DELOS_LAB_WARMUP_S, DELOS_LAB_WRITE_S, DELOS_LAB_REST_S,
- * DELOS_LAB_PAUSE_MS (between two writes), DELOS_LAB_PAYLOAD (bytes a transaction), and DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS for the two gossip
- * intervals of CHOAM. Those two stay at the defaults of Delos if they are not given, and so does everything else of CHOAM.
+ * DELOS_LAB_WRITERS (how many write at once, each one after the other), DELOS_LAB_PAUSE_MS (between two writes of a
+ * writer) and DELOS_LAB_PAYLOAD (bytes a transaction). DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS are the two
+ * gossip intervals of CHOAM, DELOS_LAB_SLOWEST_PACE_MS and DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. These four
+ * stay at the defaults of Delos if they are not given, and so does everything else of CHOAM.
  * DELOS_GOSSIP_DURATION_MS is that of Fireflies only.
  *
  * @author hal.hildebrand
@@ -96,6 +100,15 @@ public class LabNode extends DelosNode {
         if (ordering > 0) {
             producer.setGossipDuration(Duration.ofMillis(ordering));
         }
+        // 0 is a value of these two: no rest, and no least time between two units
+        var slowest = setting("DELOS_LAB_SLOWEST_PACE_MS", -1);
+        if (slowest >= 0) {
+            producer.getEthereal().setSlowestPace(Duration.ofMillis(slowest));
+        }
+        var fastest = setting("DELOS_LAB_FASTEST_PACE_MS", -1);
+        if (fastest >= 0) {
+            producer.getEthereal().setFastestPace(Duration.ofMillis(fastest));
+        }
         var broadcast = setting("DELOS_LAB_BROADCAST_MS", 0);
         if (broadcast > 0) {
             params.setGossipDuration(Duration.ofMillis(broadcast));
@@ -144,7 +157,10 @@ public class LabNode extends DelosNode {
         var write = setting("DELOS_LAB_WRITE_S", 240);
         var rest = setting("DELOS_LAB_REST_S", 60);
         var start = System.nanoTime();
-        var writer = Thread.ofVirtual().start(() -> write(start + TimeUnit.SECONDS.toNanos(warmup + write)));
+        var writers = new ArrayList<Thread>();
+        for (var i = 0; i < setting("DELOS_LAB_WRITERS", 1); i++) {
+            writers.add(Thread.ofVirtual().start(() -> write(start + TimeUnit.SECONDS.toNanos(warmup + write))));
+        }
         for (var second = 1; second <= warmup + write + rest; second++) {
             var wait = start + TimeUnit.SECONDS.toNanos(second) - System.nanoTime();
             if (wait > 0) {
@@ -152,7 +168,9 @@ public class LabNode extends DelosNode {
             }
             sample(second <= warmup ? "warmup" : second <= warmup + write ? "write" : "rest");
         }
-        writer.join(Duration.ofSeconds(60));
+        for (var writer : writers) {
+            writer.join(Duration.ofSeconds(60));
+        }
         for (var file : new PrintWriter[] { writes, blocks, samples }) {
             file.flush();
         }
@@ -198,6 +216,7 @@ public class LabNode extends DelosNode {
                                           TimeUnit.NANOSECONDS.toMillis(cpu), rss, busy, steal, total,
                                           received, sent, loopback));
             samples.flush();
+            writes.flush();
             blocks.flush();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -226,7 +245,6 @@ public class LabNode extends DelosNode {
                 log.info("Write failed: {}", e.toString());
             }
             writes.println(at + "," + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from) + "," + ok);
-            writes.flush();
             try {
                 Thread.sleep(ok ? pause : Math.max(pause, 200));
             } catch (InterruptedException e) {

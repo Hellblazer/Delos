@@ -16,7 +16,8 @@ def at(values, share):
 
 
 nodes = sorted(p for p in pathlib.Path(sys.argv[1]).iterdir() if (p / 'samples.csv').exists())
-hashes, everything, wrong = {}, [], False
+hashes, everything, wrong, rate = {}, [], False, 0
+by_seat = {'true': [], 'false': []}
 print('phase write: ms of a write, longest ms without a block, share of the machine; cores and KB/s for each phase')
 for node in nodes:
     samples = rows(node / 'samples.csv')
@@ -27,6 +28,16 @@ for node in nodes:
     writes = [w for w in rows(node / 'writes.csv') if begin <= int(w['submitted']) < end]
     good = [int(w['ms']) for w in writes if w['ok'] == 'true']
     everything += good
+    rate += len(good) * 1000 / (end - begin)
+    # Whether the node had a seat, for the writes during which that did not change
+    seats = [(int(s['at']), s['seat']) for s in samples]
+    for w in writes:
+        if w['ok'] == 'true':
+            start, stop = int(w['submitted']), int(w['submitted']) + int(w['ms'])
+            before, after = [s for t, s in seats if t <= start], [s for t, s in seats if t >= stop]
+            during = {s for t, s in seats if start <= t <= stop} | set(before[-1:]) | set(after[:1])
+            if before and after and len(during) == 1:
+                by_seat[during.pop()].append(int(w['ms']))
     blocks = rows(node / 'blocks.csv')
     for b in blocks:
         if hashes.setdefault(b['height'], b['hash']) != b['hash']:
@@ -64,5 +75,8 @@ for node in nodes:
             print(f"    {title}, s after the start of the phase:",
                   ', '.join(f"{(a - begin) / 1000:.1f} to {(b - begin) / 1000:.1f}" for a, b in of))
 print(f"all: writes {len(everything)} p50 {at(everything, .5)} p95 {at(everything, .95)} p99 {at(everything, .99)} "
-      f"max {max(everything, default=0)}")
+      f"max {max(everything, default=0)} | {rate:.1f} writes/s")
+for seat, title in (('true', 'with a seat'), ('false', 'without a seat')):
+    of = by_seat[seat]
+    print(f"{title}: writes {len(of)} p50 {at(of, .5)} p95 {at(of, .95)} p99 {at(of, .99)} max {max(of, default=0)}")
 print('CHAINS DIFFER' if wrong else f'the chains agree at all {len(hashes)} heights')

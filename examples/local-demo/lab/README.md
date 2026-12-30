@@ -30,6 +30,10 @@ lab/figures.py records       # -v: also when a node had no seat in the committee
 - **Size of the committee:** `PBYZ` decides it, not only the number of members. With 0.1 it is four for up to 13 members. With
   0.2, 7, 10 and 13 members all have a seat. Until the first change of the view all founders have one, whatever `PBYZ` is.
 - **Pause between two writes of a member:** `DELOS_LAB_PAUSE_MS`, 500. With 0 a group fills the machines.
+- **Resting:** `DELOS_LAB_SLOWEST_PACE_MS`, 1000 by default. With 0 members never rest, and then the least time between two
+  units, `DELOS_LAB_FASTEST_PACE_MS`, 10, has no effect either. To tell the two apart, also run 1000 with a fastest pace of 0.
+- **Load:** `DELOS_LAB_WRITERS` write at once in each member, 1 by default. For the most that a group takes, use 0 for the pause
+  and more and more writers, and see where the writes a second stop growing. `DELOS_LAB_PAYLOAD` is the size, 256 bytes.
 - **Large committees need processors and time to warm up.** 13 members on one machine with 4 cores made a block every few
   seconds for the first four minutes, and only then came up to speed. If `machine` in the figures is near 100%, the run
   shows the processors and not the network.
