@@ -17,6 +17,48 @@ def at(values, share):
     return values[min(len(values) - 1, int(share * len(values)))] if values else float('nan')
 
 
+def counted(nodes):
+    """What each phase counted, on average for a member. Bytes are those sent, in the messages alone, without gRPC and TLS"""
+    phases = {'write': [], 'rest': []}
+    for node in nodes:
+        if (node / 'counters.csv').exists():
+            at, totals = {}, {}
+            for r in rows(node / 'counters.csv'):
+                at[r['phase']] = int(r['at'])
+                total = totals.setdefault(r['phase'], {}).setdefault(r['name'].split('.', 1)[-1] if '.ff.' in r['name']
+                                                                      else r['name'], [0, 0])
+                total[0] += int(r['count'])
+                total[1] += int(r['sum'])
+            for before, phase in (('warmup', 'write'), ('write', 'rest')):
+                if phase in at and before in at and at[phase] > at[before]:
+                    seconds = (at[phase] - at[before]) / 1000
+                    phases[phase].append((seconds, {n: [v - w for v, w in zip(t, totals[before].get(n, [0, 0]))]
+                                                    for n, t in totals[phase].items()}))
+    for phase, members in phases.items():
+        if not members:
+            continue
+
+        def total(name, which=0):
+            return sum(m.get(name, [0, 0])[which] for _, m in members)
+
+        def rate(*names, which=1):
+            return sum(m.get(n, [0, 0])[which] / s for s, m in members for n in names) / len(members)
+
+        same, differs = total('ff.gossip.compared.same'), total('ff.gossip.compared.differs')
+        got, twice = total('beg.message.age'), total('beg.dedup.count')
+        print(f"{phase}, a member: membership digests alike {same} of {same + differs}, blocks that came again {twice} of {got}")
+        print('    KB/s out: '
+              + ', '.join(f"{title} {rate(*names) / 1000:.1f}" for title, names in (
+                  ('membership', ['ff.gossip.outbound.bytes', 'ff.gossip.reply.outbound.bytes', 'ff.update.outbound.bytes']),
+                  ('blocks, filters in the request', ['beg.gossip.outbound.bytes']),
+                  ('blocks, filter and blocks in the reply', ['beg.gossip.reply.outbound.bytes']),
+                  ('blocks in the update', ['beg.update.outbound.bytes']),
+                  ('consensus gossip', ['ethereal.gossip.outbound.bytes', 'ethereal.gossip.reply.bytes']),
+                  ('consensus units and votes', ['ethereal.update.outbound.bytes'])))
+              + f" | a second: block exchanges {rate('beg.gossip.outbound.bytes', which=0):.1f}, "
+              + f"consensus sends {rate('ethereal.update.outbound.bytes', which=0):.1f}")
+
+
 def changes(node, first):
     """When the node got or lost its seat, by its log: committees can change more often than the samples are taken"""
     found = []
@@ -98,5 +140,6 @@ print(f"all: writes {len(everything)} p50 {at(everything, .5)} p95 {at(everythin
 for seat, title in (('true', 'with a seat'), ('false', 'without a seat')):
     of = by_seat[seat]
     print(f"{title}: writes {len(of)} p50 {at(of, .5)} p95 {at(of, .95)} p99 {at(of, .99)} max {max(of, default=0)}")
+counted(nodes)
 print(f"committees while writing: {max(of_committee, default=0)}")
 print('CHAINS DIFFER' if wrong else f'the chains agree at all {len(hashes)} heights')

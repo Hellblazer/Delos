@@ -8,6 +8,11 @@
 package com.hellblazer.delos.demo;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.choam.support.ChoamMetrics;
+import com.hellblazer.delos.choam.support.MicrometerChoamMetrics;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.google.protobuf.BytesValue;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
@@ -43,6 +48,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code blocks.csv}: when each block was applied, its height and its hash</li>
  *   <li>{@code samples.csv}: each second the state of the node, the size of the committee and whether this node has a seat
  *   in it, its processor time and memory, and the counters of the machine for the processor and the network cards</li>
+ *   <li>{@code counters.csv}: at the end of each phase what Delos has counted since the start: how often, and the sum, which is
+ *   in bytes where the name says so</li>
  * </ul>
  * Next to the settings of {@link NodeConfig} it takes DELOS_LAB_WARMUP_S, DELOS_LAB_WRITE_S, DELOS_LAB_REST_S,
  * DELOS_LAB_WRITERS (how many write at once, each one after the other), DELOS_LAB_PAUSE_MS (between two writes of a
@@ -58,7 +65,9 @@ public class LabNode extends DelosNode {
     private static final Logger log = LoggerFactory.getLogger(LabNode.class);
 
     private final PrintWriter blocks;
+    private final PrintWriter counters;
     private final Path        dir;
+    private       MeterRegistry registry;
     private final PrintWriter samples;
     private final AtomicLong  viewChanges = new AtomicLong();
     private final PrintWriter writes;
@@ -69,6 +78,7 @@ public class LabNode extends DelosNode {
         Files.createDirectories(dir);
         writes = csv("writes.csv", "submitted,ms,ok");
         blocks = csv("blocks.csv", "at,height,hash");
+        counters = csv("counters.csv", "at,phase,name,count,sum");
         samples = csv("samples.csv", "at,phase,height,active,view_members,view_changes,committee,seat,process_cpu_ms,rss_kb,"
         + "machine_busy,machine_steal,machine_total,rx_bytes,tx_bytes,lo_bytes");
     }
@@ -127,6 +137,12 @@ public class LabNode extends DelosNode {
     }
 
     @Override
+    protected ChoamMetrics choamMetrics(Digest context, MeterRegistry registry) {
+        this.registry = registry;
+        return new MicrometerChoamMetrics(context, registry);
+    }
+
+    @Override
     protected TransactionExecutor processor() {
         return new TransactionExecutor() {
             @Override
@@ -161,6 +177,21 @@ public class LabNode extends DelosNode {
         return joins.stream().map(j -> Digest.from(j.getMember().getVm().getId())).toList();
     }
 
+    private void count(String phase) {
+        var at = System.currentTimeMillis();
+        for (var meter : registry.getMeters()) {
+            var name = meter.getId().getName();
+            switch (meter) {
+            case Counter c -> counters.println(at + "," + phase + "," + name + "," + (long) c.count() + ",0");
+            case DistributionSummary d ->
+            counters.println(at + "," + phase + "," + name + "," + d.count() + "," + (long) d.totalAmount());
+            default -> {
+            }
+            }
+        }
+        counters.flush();
+    }
+
     private void measure() throws InterruptedException {
         var warmup = setting("DELOS_LAB_WARMUP_S", 180);
         var write = setting("DELOS_LAB_WRITE_S", 240);
@@ -175,12 +206,16 @@ public class LabNode extends DelosNode {
             if (wait > 0) {
                 TimeUnit.NANOSECONDS.sleep(wait);
             }
-            sample(second <= warmup ? "warmup" : second <= warmup + write ? "write" : "rest");
+            var phase = second <= warmup ? "warmup" : second <= warmup + write ? "write" : "rest";
+            sample(phase);
+            if (second == warmup || second == warmup + write || second == warmup + write + rest) {
+                count(phase);
+            }
         }
         for (var writer : writers) {
             writer.join(Duration.ofSeconds(60));
         }
-        for (var file : new PrintWriter[] { writes, blocks, samples }) {
+        for (var file : new PrintWriter[] { writes, blocks, samples, counters }) {
             file.flush();
         }
         log.info("The measurement is done: height={} halted={}", getCHOAM().currentHeight(),

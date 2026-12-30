@@ -1897,6 +1897,9 @@ public class View {
     Gossip ask(Fireflies link, int ring, Digest view, boolean full) {
         if (!full && viewManagement.joined()) {
             final var answer = call(link, ring, view, stable(() -> asks(ring).setOffer(offer().toDigeste()).build()));
+            if (metrics != null && answer != null && answer.getCompared() != Compared.NOT_COMPARED) {
+                metrics.recordCompared(answer.getCompared() == Compared.SAME);
+            }
             if (answer == null || answer.getCompared() == Compared.SAME || answer.hasRedirect()) {
                 return answer;
             }

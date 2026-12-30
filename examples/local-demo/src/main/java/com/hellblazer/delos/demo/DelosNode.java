@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.choam.support.ChoamMetrics;
 import com.hellblazer.delos.fireflies.MicrometerFireflyMetrics;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.View.Participant;
@@ -31,6 +32,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheus.PrometheusConfig;
 import io.micrometer.prometheus.PrometheusMeterRegistry;
@@ -268,6 +270,11 @@ public class DelosNode {
             .setFoundWithoutStore(true);
     }
 
+    /** The metrics of CHOAM and of what it uses, or null for none */
+    protected ChoamMetrics choamMetrics(Digest context, MeterRegistry registry) {
+        return null;
+    }
+
     /** What a node does with the transactions. This one acknowledges them */
     protected TransactionExecutor processor() {
         return (_, _, _, f) -> {
@@ -305,6 +312,7 @@ public class DelosNode {
                 // the processor keeps no state, so a checkpoint has none to restore
                 .setRestorer(com.hellblazer.delos.choam.Parameters.RuntimeParameters.NOOP_RESTORER)
                 .setContext(choamContext)
+                .setMetrics(choamMetrics(choamContext.getId(), metrics))
                 .build()));
 
         log.info("CHOAM initialized: founder={}", config.isGenesisNode());

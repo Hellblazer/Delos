@@ -51,6 +51,8 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     private final DistributionSummary outboundSeed;
     private final DistributionSummary outboundUpdate;
     private final Timer outboundUpdateTimer;
+    private final Counter comparedSame;
+    private final Counter comparedDiffers;
     private final Counter rebuttals;
     private final Timer seedDuration;
     private final Counter shunnedGossip;
@@ -81,6 +83,12 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
         Gauge.builder(prefix + ".ff.view.voters.missing", missingVoters, AtomicInteger::get)
              .description("Observers that a change of the view waits for in vain")
              .register(registry);
+        comparedSame = Counter.builder(prefix + ".ff.gossip.compared.same")
+                              .description("Number of exchanges that ended with the digest, as both offer the same")
+                              .register(registry);
+        comparedDiffers = Counter.builder(prefix + ".ff.gossip.compared.differs")
+                                 .description("Number of exchanges that went on to the filters")
+                                 .register(registry);
         rebuttals = Counter.builder(prefix + ".ff.gossip.rebuttals")
                            .description("Number of accused members that answered in time")
                            .register(registry);
@@ -210,6 +218,11 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     @Override
     public void recordMissingVoters(int count) {
         missingVoters.set(count);
+    }
+
+    @Override
+    public void recordCompared(boolean same) {
+        (same ? comparedSame : comparedDiffers).increment();
     }
 
     @Override
