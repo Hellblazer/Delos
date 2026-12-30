@@ -81,7 +81,7 @@ This ADR documents the architecture of the CHOAM (Combine Honnete Ober Advancer 
    - Location: `choam/src/main/java/com/hellblazer/delos/choam/CHOAM.java`
 
 8. **Best-Effort Block Distribution**
-   - BoundedEpidemicGossip using gossip + ring-based 2/3+1 broadcast
+   - BoundedEpidemicGossip, a best effort broadcast over the rings
    - Only committee members produce blocks; others receive via broadcast
    - Bounded message buffer with garbage collection
    - Messages age out; periodic rebroadcast during quiescence
@@ -186,7 +186,7 @@ This ADR documents the architecture of the CHOAM (Combine Honnete Ober Advancer 
 | Block types | ✅ COMPLETE | All 5 types | Transaction, Genesis, Assemble, Reconfiguration, Checkpoint |
 | FSM model | ✅ COMPLETE | 4 state machines | Tron integration complete |
 | View reconfiguration | ✅ COMPLETE | Async join protocol | Ephemeral key management |
-| Reliable broadcast | ✅ COMPLETE | 2/3+1 gossip | Ring-based distribution |
+| Block broadcast | ✅ COMPLETE | Gossip over the rings | Best effort; missed blocks are asked for (ADR-0016) |
 | Checkpointing | ✅ COMPLETE | Snapshot + restore | Bootstrap integration |
 | Security hardening | ✅ COMPLETE | BFT validation | Dag.validate() enforcement |
 
@@ -196,7 +196,7 @@ This ADR documents the architecture of the CHOAM (Combine Honnete Ober Advancer 
 - View reconfiguration with Byzantine failures
 - Checkpoint creation and recovery
 - Bootstrap process with new members
-- Reliable broadcast delivery
+- Best effort broadcast of blocks
 - Ephemeral key management
 
 **Metrics**

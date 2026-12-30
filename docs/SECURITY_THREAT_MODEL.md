@@ -113,6 +113,11 @@ joiner then depends on gossip for the blocks above, as every member does for blo
 Blocks heard while joining wait in a queue of `maxPendingBlocks`. Anyone can fill it with made-up blocks of a view to
 come. A full queue gives up its highest block for a lower one, so those do not displace the blocks needed next.
 
+A member that is in a view checks a gossiped block before it keeps the block or passes it on. A block of that view needs
+the certifications of its committee. A block of a later view cannot be checked before the member enters that view, so it is
+not passed on, and such blocks get at most half of the queue. The gossip buffer and the queue are limited in bytes as well
+as in number, and the member that brought the most to a full buffer gives way first.
+
 The blocks from the checkpoint up to the block joined from are linked by hash and then certified, each by the committee
 of its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody
 can certify ends that attempt. The joiner makes the next one when it hears of a later block, or after

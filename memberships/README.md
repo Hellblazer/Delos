@@ -117,7 +117,7 @@ structure of the context. This provides a reusable base broadcast mechanism that
 
 The naming reflects what the protocol provides:
 
-- **Bounded**: Fixed-size message buffer with age-based garbage collection
+- **Bounded**: Message buffer limited in messages and bytes, with age-based garbage collection
 - **Epidemic**: Probabilistic dissemination through gossip
 - **Gossip**: Ring-based communication pattern leveraging Fireflies overlay
 
@@ -125,13 +125,20 @@ The naming reflects what the protocol provides:
 
 - Message deduplication via content-addressed hashing
 - Age-based message expiry and garbage collection
-- Byzantine defenses: rate limiting, signature verification, equivocation detection
+- Verification by the adapter of whoever uses it. A message is passed on only once it is found genuine. One of which that
+  cannot be told yet is delivered, but not passed on, and is judged again in each round
+- A limit on the messages of one source in a round, if the adapter names sources
 - Bloom filter-based set reconciliation for efficient synchronization
-- Bounded memory usage even under Byzantine attack
+- A buffer limited in the number of messages and in their bytes. When it is full, the member that brought the most gives
+  way first
+- Best effort: a message can be lost, when it is dropped from full buffers or its members are out of contact for as long
+  as it lives
 - A member exchanges once in a round with each member that follows it, however many rings it follows on. One that was late
   to answer is asked on each of them
 - Where messages have an order, a member can say up to which position it needs none, and is not sent those. It passes on
   only what it was sent
+- Where messages have an order, the first at a position is passed on to three others as it comes in, and does not wait for
+  the next round
 
 ### Implementation
 
@@ -148,12 +155,10 @@ the Context, the expected time required for a message to propagate from any memb
 
 The gossip mechanism can predict how long to wait before — with high probability — the message has been propagated to
 every Member of the Context. This TTL serves as the maximum "age" of a Message within the system. On every gossip
-round, a message's age is incremented. When messages are gossiped, the age of a message received is max-merged with
-the currently stored message state on the receiver. Messages are garbage collected when the age exceeds the calculated
+round, a message's age is incremented. When a member receives a message that it has, it keeps the lower age of the two, but
+none below the number of rounds it has had the message. So nobody can keep a message by sending it again. Messages are garbage collected when the age exceeds the calculated
 Time To Live of the Context.
 
-The lifetime of a message is tracked independent of the gossip interval — it's simply the number of gossip rounds
-modulo the TTL. When messages stored in a particular Member exceed the parameterized buffer size, messages are GC'd,
-starting with out-of-date messages (i.e., > maxAge) and progressing to older but still "live" messages to reach the
-parameterized buffer size. Even with low buffer maximum sizes, gossip can proceed in the presence of Byzantine
-adversaries without buffer overflow.
+The lifetime of a message is a number of rounds. A round takes the exchanges and twice the gossip duration. When the
+messages of a member exceed the buffer in number or in bytes, those past their age are dropped first, and then the oldest
+of the member that brought the most.
