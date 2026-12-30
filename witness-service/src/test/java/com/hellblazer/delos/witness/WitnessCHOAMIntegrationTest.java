@@ -73,7 +73,7 @@ class WitnessCHOAMIntegrationTest {
             .k(COMMITTEE_SIZE)
             .threshold(threshold)
             .epoch(0)
-            .drainPeriod(Duration.ofMillis(500))
+            .drainPeriod(Duration.ofMinutes(1)) // no test takes as long
             .build();
 
         witnessContext = new WitnessContext(firefliesContext, parameters, ALGORITHM);
@@ -183,7 +183,7 @@ class WitnessCHOAMIntegrationTest {
     }
 
     @Test
-    void testDrainPeriod_BlocksNewCollections() throws InterruptedException {
+    void testDrainPeriod_BlocksNewCollections() {
         // Given: Collections at genesis
         var event1 = createEventCoordinates("drain-1", 10L);
         var id1 = replicas.get(0).initiateCollection(event1, 0L);
@@ -204,8 +204,8 @@ class WitnessCHOAMIntegrationTest {
         assertNotNull(id2);  // Collection created
         assertTrue(replicas.get(0).isDraining());  // But still draining
 
-        // When: Drain period expires
-        Thread.sleep(600);
+        // When: Drain period ends (WitnessDrainPeriodTest has the end by time)
+        replicas.get(0).endDrainPeriod();
 
         // Then: isDraining returns false
         assertFalse(replicas.get(0).isDraining());

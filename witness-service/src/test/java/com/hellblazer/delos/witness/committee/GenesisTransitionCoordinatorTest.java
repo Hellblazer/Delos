@@ -23,9 +23,11 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.CountDownLatch;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
@@ -566,44 +568,34 @@ class GenesisTransitionCoordinatorTest {
     void concurrentInitiationAttempts() throws Exception {
         registerQuorumKeys();
 
-        coordinator = new GenesisTransitionCoordinator(checker, tracker, parameters);
+        // The drain outlasts the test, so that the later attempt meets it, however late it comes
+        var longDrain = WitnessParameters.newBuilder()
+            .k(4)
+            .threshold(3)
+            .epoch(0L)
+            .drainPeriod(Duration.ofMinutes(1))
+            .build();
+        coordinator = new GenesisTransitionCoordinator(checker, tracker, longDrain);
 
-        var successCount = new AtomicInteger(0);
-        var exceptionCount = new AtomicInteger(0);
-        var latch = new CountDownLatch(2);
-
-        // Two threads attempt initiation simultaneously
-        Thread.ofVirtual().start(() -> {
+        var barrier = new CyclicBarrier(2);
+        Callable<Boolean> attempt = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
             try {
-                coordinator.initiateTransition();
-                successCount.incrementAndGet();
+                return coordinator.initiateTransition();
             } catch (TransitionInProgressException e) {
-                exceptionCount.incrementAndGet();
-            } finally {
-                latch.countDown();
+                return false;
             }
-        });
+        };
 
-        Thread.ofVirtual().start(() -> {
-            try {
-                Thread.sleep(10); // Slight delay
-                coordinator.initiateTransition();
-                successCount.incrementAndGet();
-            } catch (TransitionInProgressException e) {
-                exceptionCount.incrementAndGet();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } finally {
-                latch.countDown();
-            }
-        });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(attempt);
+            var second = executor.submit(attempt);
 
-        assertThat(latch.await(500, TimeUnit.MILLISECONDS)).isTrue();
-
-        // Exactly one should succeed, one should get TransitionInProgressException
-        assertThat(successCount.get()).isEqualTo(1);
-        assertThat(exceptionCount.get()).isEqualTo(1);
-        assertThat(coordinator.getStatus()).isIn(TransitionStatus.DRAINING, TransitionStatus.COMPLETE);
+            // Exactly one should succeed, one should get TransitionInProgressException
+            assertThat(List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(coordinator.getStatus()).isEqualTo(TransitionStatus.DRAINING);
     }
 
     @Test

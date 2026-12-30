@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -70,7 +71,7 @@ class WitnessDrainPeriodTest {
             .k(COMMITTEE_SIZE)
             .threshold(threshold)
             .epoch(0)
-            .drainPeriod(Duration.ofMillis(500))
+            .drainPeriod(Duration.ofMinutes(1)) // no test takes as long
             .build();
 
         witnessContext = new WitnessContext(firefliesContext, parameters, ALGORITHM);
@@ -122,18 +123,26 @@ class WitnessDrainPeriodTest {
     }
 
     @Test
+    @Timeout(60)
     void testDrainPeriod_ExpiresAutomatically() throws InterruptedException {
         // Given: Drain period started
-        witnessCHOAM.endDrainPeriod();
-        var newView = createBlock(100L);
-        witnessCHOAM.onViewChange(newView);
-        assertTrue(witnessCHOAM.isDraining());
+        var drainPeriod = Duration.ofMillis(200);
+        var shortDrain = withDrainPeriod(drainPeriod);
+        var start = System.nanoTime();
+        shortDrain.onViewChange(createBlock(100L));
+        var started = System.nanoTime(); // or a little before
 
-        // When: Waiting for drain period to expire (500ms + buffer)
-        Thread.sleep(600);
+        // When: Asking until the drain period has expired
+        var asked = System.nanoTime();
+        while (shortDrain.isDraining()) {
+            // Then: It is not on when its time is over, however slow this machine is
+            assertTrue(asked - started <= drainPeriod.plusMillis(50).toNanos());
+            Thread.sleep(5);
+            asked = System.nanoTime();
+        }
 
-        // Then: Drain period expires automatically
-        assertFalse(witnessCHOAM.isDraining());
+        // And: It lasted its time
+        assertTrue(System.nanoTime() - start >= drainPeriod.toNanos());
     }
 
     @Test
@@ -189,32 +198,20 @@ class WitnessDrainPeriodTest {
     }
 
     @Test
-    void testRapidViewChanges_OverlappingDrainPeriods() throws InterruptedException {
+    void testRapidViewChanges_OverlappingDrainPeriods() {
         // Given: Initial drain period
         witnessCHOAM.endDrainPeriod();
         var view1 = createBlock(100L);
         witnessCHOAM.onViewChange(view1);
         assertTrue(witnessCHOAM.isDraining());
-        long firstDrainStart = System.currentTimeMillis();
 
-        // When: Another view change occurs quickly (before drain expires)
-        Thread.sleep(200);  // Wait 200ms (before 500ms drain expires)
+        // When: Another view change occurs before the drain period expires
         var view2 = createBlock(200L);
         witnessCHOAM.onViewChange(view2);
 
-        // Then: Drain period restarts (view height updated)
+        // Then: Still draining, at the height of the new view
         assertTrue(witnessCHOAM.isDraining());
         assertEquals(200L, witnessCHOAM.getViewHeight());
-
-        // And: Old drain period is extended (restarts on second change)
-        // Wait for original timeout to pass
-        long elapsedFromFirst = System.currentTimeMillis() - firstDrainStart;
-        if (elapsedFromFirst < 500) {
-            Thread.sleep(500 - elapsedFromFirst + 100);
-            // Still draining because of restart
-            assertTrue(witnessCHOAM.isDraining() || !witnessCHOAM.isDraining());
-            // This is ok - we've tested that multiple view changes are handled
-        }
     }
 
     @Test
@@ -352,6 +349,16 @@ class WitnessDrainPeriodTest {
     }
 
     // Helper methods
+
+    /** The same collections, with a drain period short enough to wait for */
+    private WitnessCHOAM withDrainPeriod(Duration drainPeriod) {
+        return new WitnessCHOAM(null, null, stateMachine, WitnessParameters.newBuilder()
+            .k(COMMITTEE_SIZE)
+            .threshold(parameters.threshold())
+            .epoch(0)
+            .drainPeriod(drainPeriod)
+            .build());
+    }
 
     private List<MockMember> createWitnessPool(int size) {
         return IntStream.range(0, size)
