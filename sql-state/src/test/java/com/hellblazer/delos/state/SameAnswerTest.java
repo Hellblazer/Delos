@@ -41,6 +41,9 @@ public class SameAnswerTest {
     private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
 
     private static final List<String> EXPRESSIONS = List.of(
+    "rawtohex(compress(stringtoutf8(repeat('abc', 40))))",
+    "rawtohex(compress(stringtoutf8(repeat('abc', 40)), 'DEFLATE'))",
+    "rawtohex(compress(stringtoutf8(repeat('abc', 40)), 'deflate l 9'))",
     "rand()", "random()", "rand(7)", "random_uuid()", "secure_rand(8)", "current_timestamp", "now()", "current_time", "current_date", "localtime", "localtimestamp", "curdate()", "curtime()",
     "current_timestamp(9)", "localtimestamp(9)", "dateadd(day, 1, current_date)",
     "datediff(second, timestamp '2000-01-01 00:00:00', localtimestamp)", "dayname(date '2026-12-30')",
@@ -68,7 +71,9 @@ public class SameAnswerTest {
     "disk_space_used('T')", "array_agg(id) from t", "listagg(id) from t", "any_value(id) from t", "(select id from t limit 1)");
 
     /** They tell of one member, or reach what only it has */
-    private static final Set<String> REFUSED = Set.of("memory_free()", "memory_used()", "lock_mode()", "lock_timeout()",
+    private static final Set<String> REFUSED = Set.of("rawtohex(compress(stringtoutf8(repeat('abc', 40)), 'DEFLATE'))",
+                                                      "rawtohex(compress(stringtoutf8(repeat('abc', 40)), 'deflate l 9'))",
+                                                      "memory_free()", "memory_used()", "lock_mode()", "lock_timeout()",
                                                       "session_id()", "transaction_id()", "file_read('/etc/hostname')",
                                                       "file_write('x', '/tmp/not-written')",
                                                       "csvwrite('/tmp/not-written', 'select 1')", "database()",

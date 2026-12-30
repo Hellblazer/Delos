@@ -89,7 +89,7 @@ public class PackagedDatabaseTest {
         for (var user : classes.values()) {
             for (var constant : user.constantPool()) {
                 // the servers are left out of the jar
-                if (constant instanceof MemberRefEntry used && used.owner().asInternalName().matches("[^\\[]*org/h2/.*")
+                if (constant instanceof MemberRefEntry used && used.owner().asInternalName().matches("[^\\[]*(org|delos)/h2/.*")
                     && !used.owner().asInternalName().startsWith("deterministic/org/h2/server/")) {
                     checked++;
                     if (!isThere(used.owner().asInternalName(), used, user, classes)) {
@@ -137,7 +137,7 @@ public class PackagedDatabaseTest {
     throws ClassNotFoundException {
         var type = classes.get(owner);
         if (type == null) {
-            return !owner.contains("org/h2/") && isThere(Class.forName(owner.replace('/', '.')), used);
+            return !owner.contains("/h2/") && isThere(Class.forName(owner.replace('/', '.')), used);
         }
         for (var element : type) {
             var found = switch (element) {

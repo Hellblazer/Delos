@@ -533,7 +533,7 @@ public class WorkTest {
                        condition + ": " + state.getLastWork().getSteps());
         }
         // and these take as long for a short value
-        for (var condition : List.of("compress(cast(x as varbinary), 'DEFLATE') = x'00'", "replace(x, '1', '') = 'q'", "upper(x) = 'q'",
+        for (var condition : List.of("compress(cast(x as varbinary)) = x'00'", "replace(x, '1', '') = 'q'", "upper(x) = 'q'",
                                      "left(x, 3) = 'q'", "mod(cast('1e999' as decfloat), x) < 0")) {
             execute(state, batch("insert into e select 1 from system_range(1, 1000) where x + 1 < 0"));
             var without = state.getLastWork().getSteps();
