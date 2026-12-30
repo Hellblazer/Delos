@@ -289,7 +289,8 @@ public class Session {
     }
 
     /**
-     * Submit a transaction. It is executed once at most.
+     * Submit a transaction. It is executed once at most. This returns once a member has answered, or the submission has
+     * ended, and after {@link #OFFER_AGAIN} at the latest.
      *
      * @param transaction - the Message to submit as a transaction
      * @param timeout     - of the submission, null for that of the parameters. A submission that ends with it may be executed
@@ -440,14 +441,45 @@ public class Session {
         private void start(Duration timeout) {
             submitted.put(signed.hash(), this);
             // however it ends: a submission may fail, or be cancelled, before a member has taken it
-            result.whenComplete((_, t) -> ended(t));
+            var ended = result.whenComplete((_, t) -> ended(t));
             var deadline = schedule(this::timedOut, timeout);
             result.whenComplete((_, _) -> {
                 if (deadline != null) {
                     deadline.cancel(true);
                 }
             });
-            offerNow();
+            firstOffer(ended);
+        }
+
+        /**
+         * The sender waits until a member has answered, so that it does not submit faster than the members take it. It does
+         * not wait for a member that does not answer: another is asked meanwhile, and the result may come from there.
+         */
+        private void firstOffer(CompletableFuture<T> ended) {
+            var answered = new CompletableFuture<Void>();
+            Threads.start(scheduler, () -> {
+                try {
+                    offerNow();
+                    answered.complete(null);
+                } catch (Throwable e) { // the sender may be gone
+                    log.error("Unable to offer txn: {} on: {}", signed.hash(), params.member().getId(), e);
+                    answered.completeExceptionally(e);
+                }
+            });
+            try {
+                CompletableFuture.anyOf(answered, ended).get(OFFER_AGAIN.toNanos(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | CancellationException | TimeoutException e) {
+                // the sender learns from the result how the submission ends
+            }
+            if (answered.isCompletedExceptionally()) {
+                switch (answered.exceptionNow()) {
+                case Error e -> throw e;
+                case RuntimeException e -> throw e;
+                case Throwable e -> throw new IllegalStateException(e);
+                }
+            }
         }
 
         private void ended(Throwable t) {

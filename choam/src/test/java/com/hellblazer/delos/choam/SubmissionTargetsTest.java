@@ -43,6 +43,22 @@ public class SubmissionTargetsTest {
     }
 
     @Test
+    public void aMemberThatDoesNotAnswerGetsNoTurnsUntilItHas() {
+        var silent = members.getFirst();
+        var first = targets.ask(silent);
+        var second = targets.ask(silent);
+        now.addAndGet(SubmissionTargets.SILENCE.toNanos() - 1);
+        assertTrue(turns(silent, 100) > 0, "it may still answer in time");
+
+        now.addAndGet(1);
+        assertEquals(0, turns(silent, 100));
+        first.close();
+        assertEquals(0, turns(silent, 100), "the other call has no answer");
+        second.close();
+        assertTrue(turns(silent, 100) >= 20);
+    }
+
+    @Test
     public void theOnlyMemberNotAvoidedGetsEveryTurn() {
         members.subList(1, 4).forEach(targets::avoid);
         assertEquals(100, turns(members.getFirst(), 100));

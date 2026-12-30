@@ -558,6 +558,33 @@ public class SessionTest {
         assertFalse(submitted.get().isDone());
     }
 
+    /** The first member asked is cut off, and the next one takes the transaction. Its result is there long before */
+    @Test
+    public void theSenderDoesNotWaitForAMemberThatDoesNotAnswer() throws Exception {
+        var asked = new AtomicInteger();
+        var answer = new CountDownLatch(1);
+        var session = session(stx -> {
+            if (asked.incrementAndGet() > 1) {
+                stx.onCompletion().complete(null);
+                return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+            }
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return answerLost(stx);
+        });
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(30),
+                                      () -> session.submit(message("once"), Duration.ofMinutes(1))
+                                                   .get(20, TimeUnit.SECONDS));
+            assertEquals(2, asked.get());
+        } finally {
+            answer.countDown();
+        }
+    }
+
     /** The member that was asked in the last view answers when the content is submitted in the next */
     @Test
     public void aLateRefusalDoesNotEndTheSubmissionInTheNextView() throws Exception {

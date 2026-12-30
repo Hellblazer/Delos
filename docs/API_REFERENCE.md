@@ -155,7 +155,8 @@ void cancelAll()
 ```
 
 **Properties**:
-- **Async**: Returns CompletableFuture (non-blocking)
+- **Async**: Returns a CompletableFuture. The call itself waits until a committee member has answered, for 3 seconds at
+  most
 - **One order**: every replica applies the committed transactions in the same order
 
 **Once at most**: a transaction names the view it is submitted in, and its committee puts it into a block once at most,
