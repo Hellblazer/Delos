@@ -805,8 +805,8 @@ class WitnessServiceImplTest {
     @Test
     void testGetDrainStatus_ReportsCurrentDrainState() throws InterruptedException {
         // When: GetDrainStatus is called
-        // Wait for any active drain period to complete
-        Thread.sleep(750);  // Drain period is 500ms, add buffer for state transitions
+        // The drain period that the view change of setUp began is over after 500ms
+        Thread.sleep(750);
 
         var responseRef = new AtomicReference<DrainStatus>();
         witnessService.getDrainStatus(com.google.protobuf.Empty.getDefaultInstance(),
@@ -826,12 +826,12 @@ class WitnessServiceImplTest {
                 }
             });
 
-        // Then: Valid drain status returned
+        // Then: The drain is over, though nothing called endDrainPeriod
         assertNotNull(responseRef.get());
-        // State should be one of the valid states
-        assertNotNull(responseRef.get().getState());
-        // Remaining time should be >= 0
-        assertTrue(responseRef.get().getRemainingMs() >= 0);
+        assertEquals(DrainStatus.DrainState.STABLE, responseRef.get().getState());
+        assertTrue(responseRef.get().getDrainComplete());
+        assertEquals(0, responseRef.get().getRemainingMs());
+        assertTrue(witnessService.isAcceptingCollections());
         // In-flight collection count should be non-negative
         assertTrue(responseRef.get().getInFlightCount() >= 0);
     }

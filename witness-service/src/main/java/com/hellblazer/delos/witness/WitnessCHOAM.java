@@ -51,8 +51,7 @@ public class WitnessCHOAM {
 
     // Drain period coordination
     private final ReadWriteLock drainLock = new ReentrantReadWriteLock();
-    private volatile boolean draining = false;
-    private volatile Instant drainStart;
+    private volatile Instant drainEnds; // null when nothing started a drain, or it was ended. In the past: it ran out
 
     // Checkpoint tracking for recovery
     private final ReadWriteLock checkpointLock = new ReentrantReadWriteLock();
@@ -229,9 +228,8 @@ public class WitnessCHOAM {
         // Start drain period if not already draining
         drainLock.writeLock().lock();
         try {
-            if (!draining) {
-                draining = true;
-                drainStart = Instant.now();
+            if (!inDrain()) {
+                drainEnds = Instant.now().plus(parameters.drainPeriod());
                 log.debug("Drain period started at view height={}", viewHeight);
             }
         } finally {
@@ -246,18 +244,15 @@ public class WitnessCHOAM {
     public boolean isDraining() {
         drainLock.readLock().lock();
         try {
-            if (!draining) {
-                return false;
-            }
-            var elapsed = Duration.between(drainStart, Instant.now());
-            var drainDuration = parameters.drainPeriod();
-            if (elapsed.compareTo(drainDuration) > 0) {
-                return false;  // Drain period expired
-            }
-            return true;
+            return inDrain();
         } finally {
             drainLock.readLock().unlock();
         }
+    }
+
+    /** A drain ends by itself when its time is over, whether or not anyone calls endDrainPeriod. Holds the drainLock */
+    private boolean inDrain() {
+        return drainEnds != null && !Instant.now().isAfter(drainEnds);
     }
 
     /**
@@ -267,8 +262,7 @@ public class WitnessCHOAM {
     public void endDrainPeriod() {
         drainLock.writeLock().lock();
         try {
-            draining = false;
-            drainStart = null;
+            drainEnds = null;
             log.debug("Drain period ended at view height={}", viewHeight);
         } finally {
             drainLock.writeLock().unlock();
@@ -433,20 +427,14 @@ public class WitnessCHOAM {
 
     /**
      * Get remaining time in drain period (milliseconds).
-     * Returns 0 or negative if drain period is complete or not draining.
+     * Returns 0 if drain period is complete or not draining.
      *
      * @return Remaining drain time in milliseconds
      */
     public long getDrainRemainingMs() {
         drainLock.readLock().lock();
         try {
-            if (!draining || drainStart == null) {
-                return 0;
-            }
-
-            Duration elapsed = Duration.between(drainStart, Instant.now());
-            long remaining = parameters.drainPeriod().minus(elapsed).toMillis();
-            return Math.max(0, remaining);
+            return drainEnds == null ? 0 : Math.max(0, Duration.between(Instant.now(), drainEnds).toMillis());
         } finally {
             drainLock.readLock().unlock();
         }
@@ -490,9 +478,7 @@ public class WitnessCHOAM {
         long vh = viewHeight;
         viewLock.readLock().unlock();
 
-        drainLock.readLock().lock();
-        boolean dr = draining;
-        drainLock.readLock().unlock();
+        boolean dr = isDraining();
 
         checkpointLock.readLock().lock();
         long lch = lastCheckpointHeight;
