@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Checkpoint;
@@ -15,8 +17,10 @@ import com.hellblazer.delos.choam.support.CheckpointManagerImpl;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.MVBlockStore;
+import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -38,6 +42,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -406,6 +411,24 @@ public class BackgroundCheckpointTest {
 
         release.countDown();
         assertTrue(awaitCheckpointCreation(manager, height, Duration.ofSeconds(30)), "Async checkpoint should complete");
+    }
+
+    @Test
+    public void closeBeforeStartStopsTheCheckpointExecutor() throws Exception {
+        var router = new LocalServer(UUID.randomUUID().toString(), member).router(ServerConnectionCache.newBuilder());
+        try {
+            var runtime = Parameters.RuntimeParameters.newBuilder()
+                                    .setContext(new DynamicContextImpl<Member>(digestAlgorithm.getLast(), 5, 0.2, 3))
+                                    .setMember(member)
+                                    .setCommunications(router)
+                                    .setProcessor(Parameters.RuntimeParameters.NOOP_PROCESSOR)
+                                    .setRestorer(Parameters.RuntimeParameters.NOOP_RESTORER)
+                                    .build();
+            var choam = new CHOAM(Parameters.newBuilder().setAsyncCheckpointCreation(true).build(runtime));
+            assertTrue(choam.close(Duration.ofSeconds(1)));
+        } finally {
+            router.close(Duration.ZERO);
+        }
     }
 
     // Helper methods

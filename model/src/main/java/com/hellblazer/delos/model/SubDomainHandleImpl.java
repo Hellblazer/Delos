@@ -124,31 +124,27 @@ class SubDomainHandleImpl implements SubDomainHandle {
     }
 
     @Override
-    public ManagedChannel getChannel() {
-        if (status.get() == SubDomainStatus.STARTING) {
-            throw new IllegalStateException("Subdomain not yet running: " + id);
+    public synchronized ManagedChannel getChannel() {
+        if (status.get() != SubDomainStatus.RUNNING) {
+            throw new IllegalStateException("Subdomain not running: " + id);
         }
         if (channel == null) {
-            synchronized (this) {
-                if (channel == null) {
-                    channel = NettyChannelBuilder.forAddress(portalEndpoint)
-                                                 .withOption(ChannelOption.TCP_NODELAY, true)
-                                                 .executor(Executors.newVirtualThreadPerTaskExecutor())
-                                                 .eventLoopGroup(clientEventLoopGroup)
-                                                 .channelType(NioDomainSocketChannel.class)
-                                                 .intercept(clientInterceptor(contextId))
-                                                 .usePlaintext()
-                                                 .build();
-                }
-            }
+            channel = NettyChannelBuilder.forAddress(portalEndpoint)
+                                         .withOption(ChannelOption.TCP_NODELAY, true)
+                                         .executor(Executors.newVirtualThreadPerTaskExecutor())
+                                         .eventLoopGroup(clientEventLoopGroup)
+                                         .channelType(NioDomainSocketChannel.class)
+                                         .intercept(clientInterceptor(contextId))
+                                         .usePlaintext()
+                                         .build();
         }
         return channel;
     }
 
     @Override
-    public void stop() {
-        if (status.compareAndSet(SubDomainStatus.RUNNING, SubDomainStatus.STOPPING) || status.compareAndSet(
-        SubDomainStatus.STARTING, SubDomainStatus.STOPPING)) {
+    public synchronized void stop() {
+        if (status.get() != SubDomainStatus.STOPPED && status.get() != SubDomainStatus.FAILED) {
+            status.set(SubDomainStatus.STOPPING);
             try {
                 // Shut down cached channel before stopping demesne
                 var ch = channel;
@@ -164,6 +160,8 @@ class SubDomainHandleImpl implements SubDomainHandle {
                 demesne.stop();
                 status.set(SubDomainStatus.STOPPED);
                 fireTerminal();
+            } catch (Domain.IncompleteShutdownException e) {
+                throw e;
             } catch (Exception e) {
                 status.set(SubDomainStatus.FAILED);
                 fireTerminal();
@@ -174,16 +172,7 @@ class SubDomainHandleImpl implements SubDomainHandle {
 
     @Override
     public CompletableFuture<Void> stopGracefully(Duration timeout) {
-        return CompletableFuture.runAsync(() -> {
-            // TODO: Implement graceful shutdown with timeout
-            // For now, just call stop() immediately
-            stop();
-        }).orTimeout(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS).exceptionally(throwable -> {
-            // If timeout expires, force stop via this.stop() which handles
-            // compareAndSet guard, FAILED transitions, and onTerminal cleanup
-            stop();
-            return null;
-        });
+        return CompletableFuture.runAsync(this::stop).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     @Override

@@ -8,12 +8,14 @@
 package com.hellblazer.delos.model.demesnes;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.comm.grpc.DomainSocketServerInterceptor;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.demesne.proto.DemesneParameters;
 import com.hellblazer.delos.demesne.proto.SubContext;
+import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.model.demesnes.comm.DemesneKERLServer;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextServer;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextService;
@@ -27,6 +29,8 @@ import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
+import com.hellblazer.delos.utils.Threads;
+import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.netty.DomainSocketNegotiatorHandler.DomainSocketNegotiator;
 import io.grpc.netty.NettyServerBuilder;
@@ -49,6 +53,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -109,6 +114,41 @@ public class DemesneRestartTest {
         }
         group.shutdownGracefully(0, 1, TimeUnit.SECONDS);
         Files.deleteIfExists(comms.resolve(parent));
+    }
+
+    @Test
+    public void interruptedStopCanBeRetried() throws Exception {
+        var child = directory.resolve("child");
+        var first = launch(child, "secret");
+        var id = incept(first);
+        var domain = DemesneImpl.class.getDeclaredField("domain");
+        domain.setAccessible(true);
+        var choam = Domain.class.getDeclaredField("choam");
+        choam.setAccessible(true);
+        var consensus = (CHOAM) choam.get(domain.get(first));
+        var channel = DemesneImpl.class.getDeclaredField("outerChannel");
+        channel.setAccessible(true);
+        var outerChannel = (ManagedChannel) channel.get(first);
+        var release = new CompletableFuture<Void>();
+        var worker = Threads.start(consensus.getScheduler(), release::join);
+        try {
+            Thread.currentThread().interrupt();
+            var failure = assertThrows(Domain.IncompleteShutdownException.class, first::stop);
+            assertTrue(Thread.interrupted());
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertThrows(IllegalStateException.class, first::start);
+            assertFalse(outerChannel.isShutdown());
+        } finally {
+            Thread.interrupted();
+            release.complete(null);
+            worker.join();
+            first.stop();
+        }
+        assertTrue(outerChannel.isShutdown());
+        var second = launch(child, "secret");
+        assertTrue(second.resume());
+        assertEquals(id, second.getId());
+        second.start(); // reopens the files held by the first domain
     }
 
     @Test

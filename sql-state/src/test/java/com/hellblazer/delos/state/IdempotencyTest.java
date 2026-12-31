@@ -36,7 +36,9 @@ import java.sql.JDBCType;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -98,6 +100,37 @@ public class IdempotencyTest {
         assertEquals(key("a"), duplicate.key());
         assertTrue(duplicate.hasResult());
         assertArrayEquals(new int[] { 1 }, (int[]) duplicate.result());
+    }
+
+    @Test
+    public void aDuplicateCallbackCannotBlockTheNextTransaction() throws Exception {
+        enable(0);
+        var first = keyed(log("first"), key("a"));
+        succeed(first);
+
+        var duplicate = new CompletableFuture<Object>();
+        var entered = new CountDownLatch(1);
+        var release = new CompletableFuture<Void>();
+        var callback = duplicate.handle((result, failure) -> {
+            entered.countDown();
+            release.join();
+            return failure;
+        });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var block = executor.submit(() -> {
+                newBlock(2);
+                apply(first, duplicate);
+                assertTrue(entered.await(10, TimeUnit.SECONDS), "duplicate callback never ran");
+                return succeed(txn(log("next")));
+            });
+            try {
+                block.get(10, TimeUnit.SECONDS);
+                assertEquals(List.of("first", "next"), logged());
+            } finally {
+                release.complete(null);
+            }
+        }
+        assertInstanceOf(AlreadyAppliedException.class, callback.get(10, TimeUnit.SECONDS));
     }
 
     @Test
@@ -579,11 +612,15 @@ public class IdempotencyTest {
 
     private CompletableFuture<Object> apply(Txn txn) {
         var completion = new CompletableFuture<>();
+        apply(txn, completion);
+        return completion;
+    }
+
+    private void apply(Txn txn, CompletableFuture<Object> completion) {
         var content = txn.toByteString();
         machine.getExecutor()
                .execute(index++, DigestAlgorithm.DEFAULT.digest(content),
                         Transaction.newBuilder().setContent(content).build(), completion);
-        return completion;
     }
 
     private void enable(long retention) throws Exception {

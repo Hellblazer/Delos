@@ -66,6 +66,13 @@ abstract public class Domain {
     private static final Logger   log           = LoggerFactory.getLogger(Domain.class);
     static final         Duration STOP_PATIENCE = Duration.ofSeconds(30);
 
+    /** Workers may still own resources. Retain the domain and retry stop after they finish. */
+    public static final class IncompleteShutdownException extends IllegalStateException {
+        public IncompleteShutdownException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     /**
      * DataSource wrapper for SqlStateMachine that ensures connection reuse.
      * This prevents schema visibility issues with H2 in-memory databases.
@@ -254,15 +261,33 @@ abstract public class Domain {
      * Stop the domain, wait until none of its threads is at work, and close its block store and its database. Stopping is
      * final. A database that is not closed is taken, when it is opened
      * again, to be that of a member that was killed, and its chain is executed again.
+     *
+     * @throws IncompleteShutdownException if the wait times out or is interrupted. The database stays open in that
+     *                                     case. Call stop again to finish closing it.
      */
     public void stop() {
+        boolean terminated;
         try {
-            choam.close(STOP_PATIENCE);
+            terminated = choam.close(stopPatience());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } finally {
-            sqlStateMachine.close();
+            throw new IncompleteShutdownException("Interrupted waiting for CHOAM to stop on: " + member.getId(), e);
+        } catch (RuntimeException | Error e) {
+            closeResources();
+            throw e;
         }
+        if (!terminated) {
+            throw new IncompleteShutdownException("Timed out waiting for CHOAM to stop on: " + member.getId(), null);
+        }
+        closeResources();
+    }
+
+    Duration stopPatience() {
+        return STOP_PATIENCE;
+    }
+
+    void closeResources() {
+        sqlStateMachine.close();
     }
 
     @Override
