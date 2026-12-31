@@ -106,7 +106,9 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
  *   <li>BFT subset: Deterministically selected based on identifier digest</li>
  *   <li>Majority requirement: 3f+1 model (tolerates f Byzantine failures)</li>
  *   <li>Signature verification: All nonces, credentials, and validations cryptographically verified</li>
- *   <li>Replay prevention: Nonce-based with timestamp freshness and cache-based deduplication</li>
+ *   <li>Replay prevention: only the identifier that credentials are for can register with them, while the nonce is young.
+ *       The router has to prove who the caller is, as with MTLS and a validator that goes by the key logs. Each member
+ *       refuses in addition what it has taken before</li>
  * </ul>
  *
  * <h2>Usage Example (Builder Pattern - Recommended)</h2>
@@ -956,6 +958,15 @@ public class Gorgoneion implements Closeable {
         if (!isAuthentic(credentials, from, parameters.maxDuration())) {
             return false;
         }
+        // Each member knows only the nonces that were used with it. So that credentials are of no use to anybody else at any
+        // member, they are taken only from the one that they are for. With MTLS the certificate of the caller proves
+        // that: the current keys of the identifier have signed it. The other members are asked by a member, and so
+        // this is not a part of isAuthentic
+        if (!(identifier(credentials.getAttestation().getAttestation().getKerl()) instanceof SelfAddressingIdentifier sai)
+        || !sai.getDigest().equals(from)) {
+            log.warn("Invalid credentials, they are for another one than: {} on: {}", from, member.getId());
+            return false;
+        }
         // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
         if (!replayCache.tryAdmit(nonceKey(credentials))) {
             log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
@@ -1031,13 +1042,8 @@ public class Gorgoneion implements Closeable {
             return false;
         }
 
-        // NOTE: We do NOT check that KERL identifier matches 'from' (RPC caller)
-        // In direct client registration: 'from' is the client
-        // In BFT endorsement: 'from' is the member validating, not the client
-        // The validateChain() call above already cryptographically verifies KERL ownership
-        // through signature validation of the inception and all events. The KERL identifier
-        // is derived from the inception event digest, and all signatures prove control of
-        // that key material. This is sufficient proof of ownership across all call paths.
+        // 'from' is not compared with the identifier here: it is the member that validates if that asks. A registration
+        // compares it, see validateCredentials()
 
         var m = Identifier.from(sn.getNonce().getMember());
         if (!m.equals(identifier)) {
