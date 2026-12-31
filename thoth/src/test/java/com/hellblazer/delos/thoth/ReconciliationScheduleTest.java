@@ -381,6 +381,39 @@ public class ReconciliationScheduleTest {
         }
     }
 
+    /** The others may have the first of two changes when they are asked, and not yet the second */
+    @Test
+    public void aChangeWhileTheOneBeforeItWaitsHasThemAskedOnceMore() throws Exception {
+        var view = view(13);
+        var rounds = new Rounds(view);
+        rounds.settle();
+
+        var left = new ArrayList<Member>();
+        for (int i = 0; i < 3; i++) {
+            left.add(view.members().get(12 - i));
+            rounds.change(view.without(left.toArray(Member[]::new)));
+            rounds.run(2); // the second and the third come while the others are asked for the first
+        }
+        rounds.asked.clear();
+        rounds.settle();
+        for (var m : view.members().subList(1, 10)) {
+            assertTrue(rounds.asked.stream().filter(m::equals).count() >= 2, "not asked for each: " + m.getId());
+        }
+    }
+
+    @Test
+    public void aMemberThatIsLeftAloneWaitsAsAlways() throws Exception {
+        var view = view(4);
+        var rounds = new Rounds(view);
+        rounds.settle();
+        rounds.answer = twoStretches();
+        rounds.change(view.without(view.members().getLast()));
+        rounds.run(2);
+        rounds.change(view.without(view.members().subList(1, 4).toArray(Member[]::new)));
+        rounds.run(1);
+        assertEquals(Rounds.PERIOD.multipliedBy(5), rounds.run(5));
+    }
+
     /** One that joins takes the place of others, and leaves the rest where they were */
     @Test
     public void nobodyIsAskedAtOnceWhenAMemberHasJoined() throws Exception {

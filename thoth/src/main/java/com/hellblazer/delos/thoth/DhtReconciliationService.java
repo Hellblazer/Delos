@@ -261,6 +261,8 @@ class DhtReconciliationService implements Reconciliation {
                                 .sorted(Comparator.comparing(Member::getId))
                                 .toList();
             if (others.isEmpty()) {
+                toAsk.clear();
+                sweep.clear();
                 return;
             }
             var ids = others.stream().map(Member::getId).collect(Collectors.toSet());
