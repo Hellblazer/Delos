@@ -15,8 +15,11 @@ blocks it has missed. What to do if some of them are lost depends on which:
 - **Its key file is lost, or is an older copy**: do not start it again. Let a new member join in its place, with empty stores
   and an identifier of its own.
 - **Its `.votes` file is lost**: start it again without the file. It makes a new one, and its votes on the next view do not
-  count until a view lists it anew ([ADR-0023](adr/0023-observers-confirm-the-votes.md), rules 11 to 13). The group changes its
-  view for that by itself. Until then the member counts as a lost voter, see S-03a.
+  count until a view lists it anew ([ADR-0023](adr/0023-observers-confirm-the-votes.md), rules 11 to 13). Until then it is a lost
+  voter. The group changes its view for that by itself if the voters that are left are enough: three of four, or five of seven.
+  A group of three cannot, and one that has lost more voters than that cannot either: see S-03a. So do this with one member at
+  a time, and wait for the next view before the next one. If the same member loses the file again soon after, the next view
+  can take a long time.
 - **Its `.votes` file is an older copy**: remove the copy before you start the member, which is then as if the file was lost.
   With the older copy it could vote again in another way.
 - **Its block store, `.consensus` directory or SQL state is lost, or is an older copy**, and the key file is the latest: set

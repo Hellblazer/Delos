@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * This cache rejects the nonces that this member has seen before. It is not shared with the other members, and is empty after
  * a start. What keeps credentials from being used by somebody else is that a registration is taken only from the
- * identifier that they are for.
+ * identifier that they are for, if the router proves who the caller is.
  * It provides bounded memory usage (DoS prevention) through LRU eviction and automatic
  * TTL-based expiration.
  * </p>

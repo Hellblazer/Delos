@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.gorgoneion;
 
+import com.hellblazer.delos.gorgoneion.proto.Notarization;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -43,6 +44,26 @@ public class RegistrantTest {
 
             // and that has not used up the nonce
             assertNotNull(admissions.register(credentials, TIMEOUT));
+        }
+    }
+
+    /** The members ask each other with these calls, but the same router takes in applicants */
+    @Test
+    public void nobodyElseCanHaveTheMembersEnrolThem() throws Exception {
+        try (var harness = new GorgoneionHarness(1, 10)) {
+            var client = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+            var other = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+            var nonce = harness.admissionsFor(client).apply(client.kerl(), TIMEOUT);
+            var credentials = GorgoneionHarness.credentials(nonce, client.kerl(), client.getIdentifier().getSigner());
+
+            var endorsement = harness.endorsementFor(other);
+            var refused = assertThrows(StatusRuntimeException.class, () -> endorsement.validate(credentials, TIMEOUT));
+            assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+
+            var notarization = Notarization.newBuilder().setKerl(client.kerl()).build();
+            refused = assertThrows(StatusRuntimeException.class, () -> endorsement.enroll(notarization, TIMEOUT));
+            assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+            verify(harness.observer, never()).publish(any(), any());
         }
     }
 

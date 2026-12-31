@@ -574,10 +574,11 @@ BootstrapResult retryRegistration(Credentials credentials, Duration timeout)
 **Integration Notes**:
 - Used at cluster startup for node authentication
 - `register` compares the caller with the identifier in the credentials. A router with MTLS and a validator that goes by the
-  key logs (`StereotomyValidator`) has the caller prove that its current keys are the ones of this identifier. With
-  `CertificateValidator.NONE`, or a router without TLS, the caller only claims it
-- Each member also refuses credentials that it has taken before, until they are too old. The members do not tell each other,
-  so the same applicant can register again with another one, which admits nobody else
+  key logs (`StereotomyValidator`) has the caller prove that it has keys of this identifier. With
+  `CertificateValidator.NONE`, or a router without TLS, the caller only claims it. Then whoever has the credentials can
+  use them with another member while the nonce is young
+- Each member also refuses credentials that it has taken before, as long as its cache has them. The members do not tell each
+  other, so the same applicant can register again with another one, which admits nobody else
 - Timestamp tolerance: 5 seconds (default)
 
 **Example**:

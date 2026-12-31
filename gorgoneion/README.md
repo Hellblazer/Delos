@@ -119,12 +119,16 @@ Multi-layer defense against credential replay:
    - Probability of collision: negligible (2^-256 for SHA-256)
 2. **The Registrant**:
    - A credential is taken only from the identifier that it is for
-   - The router proves who the caller is: with MTLS and a validator that goes by the key logs, the current keys of the
-     identifier have signed the certificate of the caller. Without that the caller only claims to be the identifier
+   - The router has to prove who the caller is. With MTLS and a validator that goes by the key logs, keys of the identifier
+     have signed the certificate of the caller: the current ones, as far as the member knows. It mostly has no log of an
+     applicant, and goes by the events in the certificate then. It cannot tell whether the keys were replaced after those
+   - If the router does not prove it, whoever has the credentials can use them with another member while the nonce is young
+   - The members ask each other to validate and to enroll, and refuse this to anybody who is not a member. A faulty member
+     that has the credentials can still do both
 3. **Replay Cache Admission**:
    - Each member has a cache of its own, which is empty after a start. So the same applicant can register again with another
      member
-   - First submission of nonce admits it to cache
+   - First submission of nonce admits it to cache, which has room for a limited number
    - Subsequent submissions with same (noise, issuer, timestamp) rejected
    - Synchronized check-then-act pattern ensures atomicity
 4. **Timestamp Freshness**:
