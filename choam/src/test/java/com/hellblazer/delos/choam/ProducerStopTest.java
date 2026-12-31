@@ -66,6 +66,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -207,22 +208,31 @@ public class ProducerStopTest {
             }).get(10, TimeUnit.SECONDS);
             assertEquals(2, produced[0].height().longValue(), "a block is lost to a malformed signature");
 
-            // The units of an epoch have been made. What is submitted then waits for the next one, unless that may be the
-            // last of the view, which carries none
+            // The units of an epoch have been made. What is submitted then waits for the next one, unless that is the last of
+            // the view, which carries none. It is once the keys of the next committee are settled
             var maxEpoch = (int) field(producer, "maxEpoch");
             var units = (TxDataSource) field(producer, "ds");
             var newEpoch = Producer.class.getDeclaredMethod("newEpoch", Integer.class);
             newEpoch.setAccessible(true);
             var late = Transaction.newBuilder().setView(last.hash.toDigeste());
-            for (var epoch : List.of(maxEpoch - 2, maxEpoch - 1)) {
+            var assembled = (AtomicBoolean) field(producer, "assembled");
+            for (var epoch : List.of(maxEpoch - 2, maxEpoch - 1, maxEpoch)) {
+                assembled.set(epoch == maxEpoch);
                 newEpoch.invoke(producer, epoch);
                 serialize.submit(() -> null).get(10, TimeUnit.SECONDS);
                 for (int i = 0; i < params.producer().ethereal().getEpochLength(); i++) {
                     units.getData();
                 }
-                assertEquals(epoch < maxEpoch - 1 ? SubmitResult.Result.PUBLISHED : SubmitResult.Result.BUFFER_FULL,
+                assertEquals(epoch < maxEpoch ? SubmitResult.Result.PUBLISHED : SubmitResult.Result.BUFFER_FULL,
                              producer.submit(late.setNonce(epoch).build()).getResult(), "epoch: " + epoch);
             }
+
+            // It goes on only to draw for the next view, and does not rest then
+            var changing = Producer.class.getDeclaredMethod("isChangingViews");
+            changing.setAccessible(true);
+            assertEquals(true, changing.invoke(producer));
+            ((AtomicInteger) field(producer, "epoch")).set(maxEpoch - 1);
+            assertEquals(false, changing.invoke(producer));
 
             // drive the producer to the end of its view, as its consensus does
             var transitions = (Driven.Transitions) field(producer, "transitions");

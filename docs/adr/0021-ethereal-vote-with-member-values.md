@@ -16,7 +16,7 @@ A shared key would need the members to generate it together for every committee,
 
 ### The values
 
-A member has one value for each level of an epoch. It is the hash of its BLS signature of the hash of the block that began the view, its process id, the epoch and the level. BLS signatures are unique: for one key and message there is exactly one that verifies. So the member cannot choose its value, and nobody else can compute it before the member shows the signature. Ed25519 signatures, with which units are signed, do not have this property.
+A member has one value for each level of an epoch. It is the hash of its BLS signature of a seed, its process id, the epoch and the level. BLS signatures are unique: for one key and message there is exactly one that verifies. So the member cannot choose its value, and nobody else can compute it before the member shows the signature. Ed25519 signatures, with which units are signed, do not have this property.
 
 A unit carries the signature for its level in its salt, where it had random bytes before. The hash and the signature of the unit cover it.
 
@@ -26,7 +26,7 @@ The signature is checked when a vote needs the value, which is rare, and not whe
 
 A member makes a BLS key with each consensus key. Its join names the public key with a proof of possession, and a join without a valid one is refused. The member keeps the secret with its consensus key, so it has the same values after a restart.
 
-The signed message holds the hash of the view block, which covers the keys of all members, and the member's process id. A member that joins with a copy of another's key can therefore not use the other's signatures.
+The seed follows from what the committee before has drawn for the view, after the keys of all members were settled (ADR-0017). In the first view it follows from the hash of the genesis block, which covers the keys. The signed message also holds the member's process id. A member that joins with a copy of another's key can therefore not use the other's signatures.
 
 ### The vote
 
@@ -73,7 +73,7 @@ The first draft of this rule had unpopular at d = 3. With 7 members, all of them
 
 A coin from a shared key does not have this limit.
 
-**The last member to join can search for a key.** It sees the other keys first, and can try many of its own until the values suit it. That too costs time and not agreement.
+**The last founder to join can search for a key.** This is for the first view only, whose values depend on the hash of the genesis block. The last founder sees the other keys first, and can try many of its own until the values suit it. That too costs time and not agreement.
 
 ## Consequences
 

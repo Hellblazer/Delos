@@ -460,9 +460,9 @@ public class CHOAM implements ConsensusEngine {
         return BlockBuilders.reconfigure(nextViewId, joins, checkpointTarget);
     }
 
-    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, HashedBlock head,
+    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, Digest draw, HashedBlock head,
                                     HashedBlock lastViewChange, Parameters params, HashedBlock lastCheckpoint) {
-        return BlockBuilders.reconfigure(nextViewId, joins, head, lastViewChange, params, lastCheckpoint);
+        return BlockBuilders.reconfigure(nextViewId, joins, draw, head, lastViewChange, params, lastCheckpoint);
     }
 
     public static List<Transaction> toGenesisData(List<? extends Message> initializationData) {

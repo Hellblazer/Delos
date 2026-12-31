@@ -204,7 +204,7 @@ stateDiagram-v2
 2. **Produce Assemble block**: Assembly block signals next committee to begin Join process
 3. **Start block production**: Current view begins producing blocks for View N
 4. **Await view keys**: Wait for at least 2/3+1 of next View's members to propose their ephemeral keys
-5. **Emit Reconfiguration block**: Finalize view change with next committee's keys
+5. **Emit Reconfiguration block**: Finalize view change with next committee's keys, and with a random draw that picks the committee after it
 
 The block production for each view is blocked until View consensus happens within the current Committee. Once a View has been selected, the Assemble block provides the signal to the joining members of the next committee to start the Join process.
 
@@ -282,7 +282,7 @@ The FSM model has 3 state maps:
 The first block has a protocol of its own: the founders are named in the configuration of each of them, see
 [ADR-0020](../docs/adr/0020-named-founders.md).
 
-The view reconfiguration logic provides dynamic rotation of view/committee members based on random cuts across the underlying context membership rings on the view context ID (digest). This balances the load across all available members.
+The view reconfiguration logic provides dynamic rotation of view/committee members based on random cuts across the underlying context membership rings. The committee before draws where they are cut, see [ADR-0017](../docs/adr/0017-member-selection.md). This balances the load across all available members.
 
 ## Messaging
 

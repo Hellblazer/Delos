@@ -30,6 +30,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -95,6 +96,8 @@ public class ViewAssembly {
     private              boolean                       voted;
     private              boolean                       electing      = true; // the proposals of this attempt count
     private              int                           attempt;
+    /* Where the rings are cut to pick the committee: another place in each attempt. Null until that has been drawn */
+    private volatile     Digest                        cut;
     private              int                           unchosen; // epochs in which there was no committee to choose
     /* New attempts since this member last knew of another view, and the newest it knew then. For its pace only */
     private volatile     int                           vain;
@@ -103,11 +106,14 @@ public class ViewAssembly {
     private              long                          number; // of the last proposal of this member
 
     /**
+     * @param cut         where the rings are cut to pick the committee, in the first attempt
      * @param onConsensus told of the committee chosen, and of each that takes its place because too few of it have joined
      */
-    public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher, Consumer<Vue> onConsensus) {
+    public ViewAssembly(Digest nextViewId, Digest cut, ViewContext vc, Consumer<Assemblies> publisher,
+                        Consumer<Vue> onConsensus) {
         view = vc;
         this.nextViewId = nextViewId;
+        this.cut = Objects.requireNonNull(cut);
         this.publisher = publisher;
         this.onConsensus = onConsensus;
 
@@ -307,6 +313,7 @@ public class ViewAssembly {
             }
         } else if (lacksKeys() && --wait <= 0) {
             attempt++;
+            cut = null;
             countInVain();
             electing = true;
             viewProposals.clear();
@@ -350,16 +357,29 @@ public class ViewAssembly {
         return electing && (selected == null || lacksKeys());
     }
 
-    /** Where the rings are cut to pick the committee: another place in each attempt */
-    private Digest cut() {
-        return attempt == 0 ? nextViewId : params().digestAlgorithm().digest("%s:%s".formatted(
-        QualifiedBase64.qb64(nextViewId), attempt));
+    /**
+     * What the members have drawn in the epoch that is over. An attempt takes the first draw after it began, so nobody knows
+     * the committee it is about before the ones before it have failed.
+     *
+     * @param draw gives the draw, null if there is none, and the attempt then waits for that of the next epoch
+     */
+    void drawn(Supplier<Digest> draw) {
+        if (cut != null) {
+            return;
+        }
+        var of = draw.get();
+        if (of == null) {
+            log.warn("Nothing drawn for attempt: {} of: {} on: {}", attempt, nextViewId, params().member().getId());
+            return;
+        }
+        cut = CommitteeDraw.cut(of, params().digestAlgorithm());
+        offerAgain();
     }
 
     /** Offer what this member has to say and has not been ordered. It may have been lost at the end of an epoch */
     void offerAgain() {
         var mid = params().member().getId();
-        if (isElecting()) {
+        if (isElecting() && cut != null) {
             var views = views();
             var ordered = viewProposals.get(mid);
             if (ordered == null || !views.equals(ordered.toBuilder().clearNumber().build())) {
@@ -449,7 +469,7 @@ public class ViewAssembly {
 
     /** The views the next committee can be chosen from, as this member knows them. Not all have enough members for one */
     private Views views() {
-        var known = view.pendingViews().getViews(cut());
+        var known = view.pendingViews().getViews(cut);
         var fit = known.getViewsList().stream().filter(ViewAssembly::isCommittee).toList();
         return known.clearViews()
                     .addAllViews(fit)

@@ -96,6 +96,9 @@ message Reconfigure {
   crypto.Digeste id = 1;
   int32 checkpointTarget = 2;
   repeated Join joins = 3;
+  /* what the members before drew from their values, see CommitteeDraw. The genesis has none. Not 4, which is another field
+     of a Genesis: the bytes of one can parse as the other, and a test relies on it to see that this does no harm */
+  crypto.Digeste draw = 5;
 }
 
 message Checkpoint {

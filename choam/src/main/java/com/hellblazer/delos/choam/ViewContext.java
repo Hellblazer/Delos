@@ -203,9 +203,9 @@ public class ViewContext {
         blockProducer.publish(block.hash, block.certifiedBlock, beacon);
     }
 
-    public Block reconfigure(Map<Digest, Join> aggregate, Digest nextViewId, HashedBlock lastBlock,
-                             HashedBlock checkpoint) {
-        return blockProducer.reconfigure(aggregate, nextViewId, lastBlock, checkpoint);
+    public Block reconfigure(Map<Digest, Join> aggregate, Digest nextViewId, Digest draw,
+                             HashedBlock lastBlock, HashedBlock checkpoint) {
+        return blockProducer.reconfigure(aggregate, nextViewId, draw, lastBlock, checkpoint);
     }
 
     public Map<Digest, Short> roster() {

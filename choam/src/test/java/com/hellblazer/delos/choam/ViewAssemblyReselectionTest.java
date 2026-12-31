@@ -96,6 +96,33 @@ public class ViewAssemblyReselectionTest {
         assertEquals(one.getSlate(), other.getSlate());
     }
 
+    /** Nobody can know the next choice while the one before still waits for its keys: the members draw for it first */
+    @Test
+    public void proposesAgainOnlyOnceTheMembersHaveDrawn() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        for (var i = 0; one.chosen.size() == 1 && one.waits() && i < ViewAssembly.FIRST_WAIT; i++) {
+            one.newEpoch();
+        }
+        assertFalse(one.waits(), "the attempt has not begun");
+        assertEquals(0, one.proposal().getAttempt(), "proposed before there was a draw");
+
+        one.newEpoch();
+        one.drawn(() -> null);
+        assertEquals(0, one.proposal().getAttempt(), "proposed though nothing was drawn");
+
+        var draw = DigestAlgorithm.DEFAULT.digest("a draw");
+        one.drawn(() -> draw);
+        var again = one.proposal();
+        assertEquals(1, again.getAttempt());
+        var cut = CommitteeDraw.cut(draw, DigestAlgorithm.DEFAULT);
+        assertEquals(group().bftSubset(cut).stream().map(Member::getId).collect(Collectors.toSet()),
+                     again.getViews(0).getCommitteeList().stream().map(Digest::from).collect(Collectors.toSet()));
+
+        one.drawn(() -> DigestAlgorithm.DEFAULT.digest("a later draw"));
+        assertEquals(again, one.proposal(), "the cut of an attempt has changed");
+    }
+
     /** Members with a key are not passed over: the first committee is complete enough before the wait ends */
     @Test
     public void keepsTheCommitteeWhenEnoughJoin() {
@@ -424,6 +451,7 @@ public class ViewAssemblyReselectionTest {
             for (var assembly : assemblies) {
                 assembly.epoch++;
                 assembly.newEpoch();
+                assembly.drawn(() -> DigestAlgorithm.DEFAULT.digest("draw of " + assembly.epoch));
             }
         }
     }
@@ -484,7 +512,7 @@ public class ViewAssemblyReselectionTest {
         }
 
         private Assembly(SigningMember member, List<Vue> chosen, List<Assemblies> offered) {
-            super(nextViewId, contextOf(member), offered::add, chosen::add);
+            super(nextViewId, nextViewId, contextOf(member), offered::add, chosen::add);
             this.chosen = chosen;
             this.offered = offered;
             start();
@@ -503,6 +531,17 @@ public class ViewAssemblyReselectionTest {
         boolean complete() {
             completed = super.complete();
             return completed;
+        }
+
+        /** Whether the committee chosen last still has time for its keys */
+        private boolean waits() {
+            try {
+                var electing = ViewAssembly.class.getDeclaredField("electing");
+                electing.setAccessible(true);
+                return !electing.getBoolean(this);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
         }
 
         /** What this member has proposed last */

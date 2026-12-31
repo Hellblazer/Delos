@@ -35,6 +35,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
@@ -55,6 +56,7 @@ public class DeadPicksReconfigurationTest {
     private final List<Router>  routers = new ArrayList<>();
     private       List<CHOAM>   choams  = List.of();
     private       List<Member>  members = List.of();
+    private       DynamicContext<Member> group;
 
     @AfterEach
     public void after() {
@@ -89,6 +91,7 @@ public class DeadPicksReconfigurationTest {
         var target = height(List.of(live.getFirst())) + 8;
         assertTrue(Utils.waitForCondition(120_000, 100, () -> height(live) >= target),
                    () -> "group stopped at: " + height(live) + " wanted: " + target);
+        live.forEach(this::assertPickedByTheDraw);
     }
 
     private List<Block> blocks(CHOAM choam) {
@@ -140,6 +143,26 @@ public class DeadPicksReconfigurationTest {
         return again;
     }
 
+    /** Each view has a draw of its own, and that is what picks the first committee chosen in it */
+    private void assertPickedByTheDraw(CHOAM choam) {
+        var draws = new HashSet<Digest>();
+        Digest draw = null;
+        for (var block : blocks(choam)) {
+            if (block.hasReconfigure()) {
+                assertTrue(block.getReconfigure().hasDraw(), "no draw at height: " + block.getHeader().getHeight());
+                draw = Digest.from(block.getReconfigure().getDraw());
+                assertTrue(draws.add(draw), "the same draw again");
+            } else if (block.hasAssemble() && draw != null) {
+                var cut = CommitteeDraw.cut(draw, DigestAlgorithm.DEFAULT);
+                assertEquals(group.bftSubset(cut).stream().map(Member::getId).collect(Collectors.toSet()),
+                             block.getAssemble().getView().getCommitteeList().stream().map(Digest::from).collect(
+                             Collectors.toSet()));
+                draw = null; // the picks after the first are by later draws, which are in no block
+            }
+        }
+        assertTrue(draws.size() > 1);
+    }
+
     private long height(List<CHOAM> group) {
         return group.stream()
                     .map(CHOAM::currentHeight)
@@ -178,6 +201,7 @@ public class DeadPicksReconfigurationTest {
                                                                                .setCardinality(SEATS)
                                                                                .build();
         context.activate(members);
+        group = context;
         params.setFoundWithoutStore(true)
               .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
         assertEquals(SEATS, context.getRingCount(), "a committee seats a part of the members");
