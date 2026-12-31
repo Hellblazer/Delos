@@ -44,7 +44,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -60,9 +60,11 @@ import java.util.stream.Stream;
  * with what it has stored, whether or not it still holds those: when a change of the view replaces all the holders of an
  * identifier, only the former ones have it. Where the next request to that member starts is kept for it.
  * <p>
- * When members have left, one that may hold more than before asks each of the others at once, and for all that it has. What
- * only members had that left before that is lost to the others, until one of them comes back with its store or somebody
- * writes it again.
+ * When members have left, any of the others may hold more than before. Each then asks all others for what they have, with
+ * {@link #PACE} rounds in a period, from one or two periods after the change on. This has limits: {@link #REQUESTS},
+ * {@link #TRIES}, and one of the others that does not have the new view by then answers by the one before. What is missed is
+ * left to the turns. What only members had that left before they were asked is lost to the others, until one of them comes
+ * back with its store or somebody writes it again.
  * <p>
  * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events, of I
  * identifiers stored, and is answered with D bytes: it goes once through them in about
@@ -82,9 +84,11 @@ class DhtReconciliationService implements Reconciliation {
      * answer holds one connection of the pool while it reads its stretch.
      */
     static final int SPARE_ANSWERS = 2;
-    /** How often one of the others is asked at once before the rest is left to the rounds of each period, at most */
-    static final int SWEEPS        = 64;
-    /** How often one that does not answer is asked at once, at most */
+    /** The rounds in one period while there are some to be asked at once, so that this costs no more in a large group */
+    static final int PACE          = 32;
+    /** How often one of the others is asked at once after members have left, before it is left to its turn */
+    static final int REQUESTS      = 64;
+    /** How often in a row one that does not answer is asked at once */
     static final int TRIES         = 3;
     /** The whole logs that are asked for in one round, at most */
     static final int WHOLE_LOGS    = 4;
@@ -110,13 +114,18 @@ class DhtReconciliationService implements Reconciliation {
     // where the next request to each of the others starts, and who was asked last: used only while a round is held
     private final Map<Digest, Position>                                        cursors   = new HashMap<>();
     private       Digest                                                       asked;
-    // those that are still to be asked at once, with how often in a row they have not answered, and those of them that are
-    // left in this sweep: used only while a round is held
-    private final Map<Digest, Integer>                                         toAsk     = new HashMap<>();
+    // members have left since the last round
+    private final AtomicBoolean                                                left      = new AtomicBoolean();
+    // all of these are used only while a round is held. Those that are still to be asked at once, and those of them that
+    // are left in this sweep
+    private final Map<Digest, Pass>                                            toAsk     = new HashMap<>();
     private final Deque<Digest>                                                sweep     = new ArrayDeque<>();
-    private       int                                                          sweeps;
     private       boolean                                                      unanswered;
-    private final AtomicReference<Change>                                      change    = new AtomicReference<>(Change.NONE);
+    // how long until the others are taken to have the new view, or 0, and whether there was one more since
+    private       long                                                         due;
+    private       boolean                                                      again;
+    // the changes of the view for which the others were to be asked at once
+    private       int                                                          changes;
     private volatile boolean                                                   hasView;
     private volatile Future<?>                                                 next;
 
@@ -209,11 +218,11 @@ class DhtReconciliationService implements Reconciliation {
             // the round blocks, and the scheduler's one thread also drives the reads and writes of the DHT
             next = scheduler.schedule(() -> Thread.ofVirtual().start(() -> {
                 try {
-                    reconcile();
+                    reconcile(period, wait);
                 } catch (Throwable e) {
                     log.warn("Reconciliation failed on: {}", member.getId(), e);
                 } finally {
-                    schedule(period, isAtOnce() ? Duration.ZERO : period);
+                    schedule(period, isAtOnce() ? period.dividedBy(PACE) : period);
                 }
             }), wait.toNanos(), TimeUnit.NANOSECONDS);
         } catch (RejectedExecutionException e) {
@@ -240,7 +249,7 @@ class DhtReconciliationService implements Reconciliation {
         }
     }
 
-    private void reconcile() {
+    private void reconcile(Duration period, Duration waited) {
         round.lock();
         try {
             if (!isStarted.get()) {
@@ -258,11 +267,22 @@ class DhtReconciliationService implements Reconciliation {
             cursors.keySet().retainAll(ids);
             toAsk.keySet().retainAll(ids);
             sweep.retainAll(ids);
-            if (change.getAndUpdate(Change::next) == Change.SETTLED) {
-                cursors.clear();
-                sweep.clear();
-                sweeps = 0;
-                ids.forEach(id -> toAsk.put(id, 0));
+            if (due > 0) {
+                due -= waited.toNanos();
+                if (due <= 0) {
+                    askAll(ids);
+                    due = again ? period.toNanos() : 0;
+                    again = false;
+                }
+            }
+            if (left.getAndSet(false)) {
+                // The others may not have the view yet, and answer by the one before. A change does not put off the one
+                // before it, or members that leave one after the other would put it off for good
+                if (due > 0) {
+                    again = true;
+                } else {
+                    due = period.toNanos();
+                }
             }
             var peer = nextOf(others);
             asked = peer.getId();
@@ -291,31 +311,31 @@ class DhtReconciliationService implements Reconciliation {
         // nobody knows how long a member was away before its first view
         if (!hasView || mayHoldMore(next)) {
             hasView = true;
-            change.set(Change.NEW);
+            left.set(true);
         }
     }
 
     /**
-     * A member that joins never makes another one hold more. One that leaves is replaced on a ring by one of those that
-     * follow it there, and no more than the number of rings are passed over, as they hold the identifier already
+     * A member that joins never makes another one hold more. One that leaves can do so to any: the one that takes its place
+     * on a ring is passed over on the next one, if it was chosen there, and so on.
      */
     private boolean mayHoldMore(Context<Member> next) {
-        if (!context.isMember(member) || next.getRingCount() > context.getRingCount()) {
-            return true;
-        }
-        for (int ring = 0; ring < context.getRingCount(); ring++) {
-            Member before = member;
-            for (int i = 0; i < context.getRingCount(); i++) {
-                before = context.predecessor(ring, before);
-                if (before == null || before.equals(member)) {
-                    break;
-                }
-                if (!next.isMember(before)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return !context.isMember(member) || next.getRingCount() > context.getRingCount()
+        || context.allMembers().anyMatch(m -> !next.isMember(m));
+    }
+
+    /**
+     * Ask each of the others for all that it has. One that is being asked already goes on to the end, and then once more
+     * from the start, as this member may want more now of what it was past.
+     */
+    private void askAll(Set<Digest> others) {
+        changes++;
+        others.forEach(id -> {
+            var from = cursors.getOrDefault(id, Position.getDefaultInstance());
+            var pass = toAsk.computeIfAbsent(id, _ -> new Pass(
+            from.equals(Position.getDefaultInstance()) ? changes : changes - 1));
+            pass.requests = 0;
+        });
     }
 
     /** @return the one whose turn it is: of those to be asked at once if there are any, or else of all */
@@ -328,7 +348,6 @@ class DhtReconciliationService implements Reconciliation {
                       .map(Member::getId)
                       .filter(toAsk::containsKey)
                       .forEach(sweep::add);
-                sweeps++;
                 unanswered = false;
             }
             var id = sweep.removeFirst();
@@ -341,24 +360,17 @@ class DhtReconciliationService implements Reconciliation {
         if (answer == Answer.NONE) {
             unanswered = true;
         }
-        toAsk.computeIfPresent(peer, (_, tries) -> switch (answer) {
-            case ALL -> null;
-            case PART -> 0;
-            case NONE -> tries + 1 < TRIES ? tries + 1 : null;
-        });
-        if (sweep.isEmpty() && sweeps >= SWEEPS) {
-            toAsk.clear();
-        }
+        toAsk.computeIfPresent(peer, (_, pass) -> pass.goesOn(answer, changes) ? pass : null);
     }
 
     /**
-     * After members have left, each of the others is asked for all that it has without a period between the rounds. A
-     * sweep asks each of them once. If one has not answered, the next sweep is a period later.
+     * After members have left, each of the others is asked for all that it has, with a part of a period between the rounds.
+     * A sweep asks each of them once. If one has not answered, the next sweep is a period later.
      */
     private boolean isAtOnce() {
         round.lock();
         try {
-            return change.get() == Change.NONE && !toAsk.isEmpty() && !(sweep.isEmpty() && unanswered);
+            return !toAsk.isEmpty() && !(sweep.isEmpty() && unanswered);
         } finally {
             round.unlock();
         }
@@ -461,14 +473,27 @@ class DhtReconciliationService implements Reconciliation {
         NONE
     }
 
-    private enum Change {
-        NONE,
-        /** The others may not have the view yet, and answer by the one before. So the next round is one of those before */
-        NEW,
-        SETTLED;
+    /** One of the others that is asked at once */
+    private static class Pass {
+        /** The change of the view since which it was asked from the start */
+        private int since;
+        private int requests;
+        private int unanswered;
 
-        private Change next() {
-            return this == NEW ? SETTLED : NONE;
+        private Pass(int since) {
+            this.since = since;
+        }
+
+        /** @return whether it is to be asked again at once */
+        private boolean goesOn(Answer answer, int changes) {
+            unanswered = answer == Answer.NONE ? unanswered + 1 : 0;
+            if (answer == Answer.ALL) {
+                if (since == changes) {
+                    return false;
+                }
+                since = changes; // from the start, where the cursor is now
+            }
+            return ++requests < REQUESTS && unanswered < TRIES;
         }
     }
 }

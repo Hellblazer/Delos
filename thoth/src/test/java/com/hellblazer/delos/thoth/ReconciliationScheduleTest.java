@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -304,34 +305,80 @@ public class ReconciliationScheduleTest {
     }
 
     /**
-     * Some of those that held what this member is to hold now have left. The others are asked before they can leave too,
-     * and for all that they have, with no more than one period between two rounds that got somewhere
+     * Members have left that held what this one is to hold now. The others are asked before they can leave too, and for all
+     * that they have
      */
     @Test
-    public void theOthersAreAskedAtOnceWhenAHolderHasLeft() throws Exception {
+    public void theOthersAreAskedAtOnceWhenAMemberHasLeft() throws Exception {
         var view = view(10);
         var others = view.members().size() - 2;
         var rounds = new Rounds(view);
-        // each has two stretches
-        var middle = Position.newBuilder()
-                             .setIdentifier("c".repeat(DigestAlgorithm.DEFAULT.getOrigin().getBytes().length * 4 / 3 + 1))
-                             .build();
-        rounds.answer = holdings -> holdings.getAfter().equals(middle) ? Update.getDefaultInstance()
-                                                                       : Update.newBuilder().setReached(middle).build();
-        rounds.reconciliation.nextView(view.context());
-        rounds.run(2 + 2 * view.members().size());
-        rounds.clear();
+        rounds.settle();
+        rounds.answer = twoStretches();
 
         rounds.change(view.without(view.members().getLast()));
-        // the others may not have the new view at once, so the first one is as always
-        var periods = rounds.run(1 + 2 * others);
-        assertEquals(2, periods);
-        var asked = rounds.asked.subList(1, 1 + 2 * others);
-        assertEquals(others, new HashSet<>(asked.subList(0, others)).size());
-        assertEquals(asked.subList(0, others), asked.subList(others, 2 * others));
+        // the others may not have the new view at once, so the first round is as always
+        assertEquals(Rounds.PERIOD, rounds.run(1));
+        rounds.asked.clear();
+        // the one that was asked in that round is past its first stretch, and is asked from the start after the rest
+        assertEquals(Rounds.PACE.multipliedBy(2 * others).plus(Rounds.PERIOD), rounds.run(2 * others + 1));
+        assertEquals(others, new HashSet<>(rounds.asked.subList(0, others)).size());
+        assertEquals(rounds.asked.subList(0, others), rounds.asked.subList(others, 2 * others));
 
         // and then as always
-        assertEquals(5, rounds.run(5));
+        assertEquals(Rounds.PERIOD.multipliedBy(5), rounds.run(5));
+    }
+
+    /** The member that takes the place of one that has left can come from anywhere on the rings */
+    @Test
+    public void nobodyThatHoldsMoreIsMissed() throws Exception {
+        var view = view(13);
+        var me = view.members().getFirst();
+        var placements = IntStream.range(0, 2_000).mapToObj(i -> DigestAlgorithm.DEFAULT.digest("placement " + i)).toList();
+        var gained = 0;
+        for (var gone : view.members().subList(1, 13)) {
+            var next = view.without(gone);
+            if (placements.stream()
+                          .noneMatch(p -> next.bftSubset(p).contains(me) && !view.context().bftSubset(p).contains(me))) {
+                continue;
+            }
+            gained++;
+            var rounds = new Rounds(view);
+            rounds.settle();
+            rounds.change(next);
+            rounds.run(1);
+            assertEquals(Rounds.PACE, rounds.run(1), "nobody is asked at once without: " + gone.getId());
+        }
+        assertTrue(gained > 0, "this member never holds more");
+    }
+
+    /** One leaves in each period. Nobody waits until that has ended, and those that are being asked are asked to the end */
+    @Test
+    public void membersThatLeaveOneAfterTheOtherPutNothingOff() throws Exception {
+        var view = view(13);
+        var rounds = new Rounds(view);
+        rounds.settle();
+        rounds.answer = twoStretches();
+
+        var left = new ArrayList<Member>();
+        for (int i = 0; i < 4; i++) {
+            left.add(view.members().get(12 - i));
+            rounds.change(view.without(left.toArray(Member[]::new)));
+            for (var step = Duration.ZERO; step.compareTo(Rounds.PERIOD) < 0; ) {
+                step = step.plus(rounds.run(1));
+            }
+        }
+        var stayed = view.members().subList(1, 9);
+        for (var m : stayed) {
+            assertTrue(rounds.asked.stream().filter(m::equals).count() >= 4, "asked %s times: %s".formatted(
+            rounds.asked.stream().filter(m::equals).count(), m.getId()));
+        }
+        // each ends with a pass that has begun after the last change
+        rounds.asked.clear();
+        rounds.settle();
+        for (var m : stayed) {
+            assertTrue(rounds.asked.stream().filter(m::equals).count() >= 2, "not asked after the last: " + m.getId());
+        }
     }
 
     /** One that joins takes the place of others, and leaves the rest where they were */
@@ -340,9 +387,9 @@ public class ReconciliationScheduleTest {
         var view = view(10);
         var rounds = new Rounds(view);
         rounds.change(view.without(view.members().getLast()));
-        rounds.run(2 + view.members().size());
+        rounds.settle();
         rounds.change(view.context());
-        assertEquals(20, rounds.run(20));
+        assertEquals(Rounds.PERIOD.multipliedBy(20), rounds.run(20));
     }
 
     /** Those that do not answer, and those that never come to an end, take a part of the requests only */
@@ -351,34 +398,44 @@ public class ReconciliationScheduleTest {
         var view = view(10);
         var others = view.members().size() - 2;
         var rounds = new Rounds(view);
-        rounds.reconciliation.nextView(view.context());
-        rounds.run(2 + view.members().size());
+        rounds.settle();
 
         rounds.answer = _ -> {
             throw new IllegalStateException("gone");
         };
         rounds.change(view.without(view.members().getLast()));
+        rounds.run(1);
         var tries = DhtReconciliationService.TRIES;
-        assertEquals(1 + tries, rounds.run(1 + tries * others));
-        assertEquals(5, rounds.run(5));
+        assertEquals(Rounds.PACE.multipliedBy(others - 1).plus(Rounds.PERIOD).multipliedBy(tries),
+                     rounds.run(tries * others));
+        assertEquals(Rounds.PERIOD.multipliedBy(5), rounds.run(5));
 
         var steps = new AtomicInteger();
-        var identifier = "c".repeat(DigestAlgorithm.DEFAULT.getOrigin().getBytes().length * 4 / 3 + 1);
-        rounds.answer = _ -> Update.newBuilder()
-                                   .setReached(Position.newBuilder()
-                                                       .setIdentifier(identifier)
-                                                       .setSequenceNumber(steps.incrementAndGet()))
-                                   .build();
-        rounds.clear();
+        rounds.answer = _ -> Update.newBuilder().setReached(at(steps.incrementAndGet())).build();
         rounds.change(view.context());
         rounds.change(view.without(view.members().getLast()));
-        rounds.run(1 + (DhtReconciliationService.SWEEPS + 1) * others);
-        assertEquals(5, rounds.run(5));
+        rounds.run(1);
+        var requests = DhtReconciliationService.REQUESTS * others;
+        assertEquals(Rounds.PACE.multipliedBy(requests - 1).plus(Rounds.PERIOD), rounds.run(requests));
+        assertEquals(Rounds.PERIOD.multipliedBy(5), rounds.run(5));
     }
 
-    /** Runs the rounds one after the other, and counts the periods between them */
+    private static Position at(long sequenceNumber) {
+        return Position.newBuilder()
+                       .setIdentifier("c".repeat(DigestAlgorithm.DEFAULT.getOrigin().getBytes().length * 4 / 3 + 1))
+                       .setSequenceNumber(sequenceNumber)
+                       .build();
+    }
+
+    private static Function<Holdings, Update> twoStretches() {
+        return holdings -> holdings.getAfter().equals(at(1)) ? Update.getDefaultInstance()
+                                                             : Update.newBuilder().setReached(at(1)).build();
+    }
+
+    /** Runs the rounds one after the other, and counts the time between them */
     private static class Rounds {
-        private static final Duration PERIOD = Duration.ofSeconds(1);
+        private static final Duration PERIOD = Duration.ofSeconds(32);
+        private static final Duration PACE   = PERIOD.dividedBy(DhtReconciliationService.PACE);
 
         private final List<Member>                 asked = new CopyOnWriteArrayList<>();
         private final LinkedBlockingQueue<Callable<?>> next = new LinkedBlockingQueue<>();
@@ -419,12 +476,16 @@ public class ReconciliationScheduleTest {
             context.setContext(view);
         }
 
-        private void clear() {
-            asked.clear();
+        /** The first view, or the last, and all that follows from it */
+        private void settle() throws Exception {
+            reconciliation.nextView(context);
+            for (int ordinary = 0; ordinary < 3; ) {
+                ordinary = run(1).equals(PERIOD) ? ordinary + 1 : 0;
+            }
         }
 
-        /** @return the periods that are waited for after each of these rounds, in all */
-        private long run(int rounds) throws Exception {
+        /** @return the time that is waited after each of these rounds, in all */
+        private Duration run(int rounds) throws Exception {
             var before = waited.get();
             for (int i = 0; i < rounds; i++) {
                 var round = next.poll(10, TimeUnit.SECONDS);
@@ -434,7 +495,7 @@ public class ReconciliationScheduleTest {
                 assertNotNull(following, "no round follows");
                 next.add(following);
             }
-            return (waited.get() - before) / PERIOD.toNanos();
+            return Duration.ofNanos(waited.get() - before);
         }
     }
 
@@ -460,13 +521,13 @@ public class ReconciliationScheduleTest {
 
     /** The members of a context, and the reconciliation of the first of them */
     private record View(StaticContext<Member> context, List<SigningMember> members, int cardinality) {
-        /** The view after one has left */
-        private StaticContext<Member> without(Member gone) {
+        /** The view after some have left */
+        private StaticContext<Member> without(Member... gone) {
             DynamicContext<Member> next = DynamicContext.<Member>newBuilder()
                                                         .setpByz(0.1)
                                                         .setCardinality(cardinality)
                                                         .build();
-            members.stream().filter(m -> !m.equals(gone)).forEach(next::activate);
+            members.stream().filter(m -> !List.of(gone).contains(m)).forEach(next::activate);
             return new StaticContext<>(next);
         }
 
