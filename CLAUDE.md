@@ -416,6 +416,7 @@ The others:
 - **`simulation-short.yml`**: the Docker demo for an hour with 10 nodes. Weekly on main if it has new commits, or by hand
 - **`simulation-5h.yml`**, **`simulation-168h.yml`**: longer ones, by hand. The second needs a runner of one's own
 - **`formal.yml`**: checks the TLA+ models
+- **`pages.yml`**: checks the pages in `site`, and publishes them from main
 - **`release.yml`**: publishes a release. It edits the `**Current version**` line of the README, so keep its form
 
 **Before a push**, run the tests of the modules that changed, and of those that depend on them for changes in the lower layers.

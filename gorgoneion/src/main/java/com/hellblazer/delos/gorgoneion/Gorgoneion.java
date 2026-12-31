@@ -106,7 +106,9 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
  *   <li>BFT subset: Deterministically selected based on identifier digest</li>
  *   <li>Majority requirement: 3f+1 model (tolerates f Byzantine failures)</li>
  *   <li>Signature verification: All nonces, credentials, and validations cryptographically verified</li>
- *   <li>Replay prevention: Nonce-based with timestamp freshness and cache-based deduplication</li>
+ *   <li>Replay prevention: only the identifier that credentials are for can register with them, while the nonce is young.
+ *       The router has to prove who the caller is. If it does not, whoever has the credentials can use them. Each member
+ *       refuses in addition what it has taken before</li>
  * </ul>
  *
  * <h2>Usage Example (Builder Pattern - Recommended)</h2>
@@ -497,7 +499,7 @@ public class Gorgoneion implements Closeable {
                                                                            r, metrics));
         endorsementComm = endorsementRouter.create(member, context.getId(), service, ":endorsement",
                                                    r -> new EndorsementServer(
-                                                   admissionsRouter.getClientIdentityProvider(), r, metrics),
+                                                   endorsementRouter.getClientIdentityProvider(), r, metrics),
                                                    EndorsementClient.getCreate(metrics),
                                                    Endorsement.getLocalLoopback(member, service));
     }
@@ -956,6 +958,14 @@ public class Gorgoneion implements Closeable {
         if (!isAuthentic(credentials, from, parameters.maxDuration())) {
             return false;
         }
+        // Each member knows only the nonces that were used with it. So that credentials are of no use to anybody else at any
+        // member, they are taken only from the one that they are for. The router has to prove who that is. The other
+        // members are asked by a member, and so this is not a part of isAuthentic: see Endorse.requireMember
+        if (!(identifier(credentials.getAttestation().getAttestation().getKerl()) instanceof SelfAddressingIdentifier sai)
+        || !sai.getDigest().equals(from)) {
+            log.warn("Invalid credentials, they are for another one than: {} on: {}", from, member.getId());
+            return false;
+        }
         // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
         if (!replayCache.tryAdmit(nonceKey(credentials))) {
             log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
@@ -1031,13 +1041,8 @@ public class Gorgoneion implements Closeable {
             return false;
         }
 
-        // NOTE: We do NOT check that KERL identifier matches 'from' (RPC caller)
-        // In direct client registration: 'from' is the client
-        // In BFT endorsement: 'from' is the member validating, not the client
-        // The validateChain() call above already cryptographically verifies KERL ownership
-        // through signature validation of the inception and all events. The KERL identifier
-        // is derived from the inception event digest, and all signatures prove control of
-        // that key material. This is sufficient proof of ownership across all call paths.
+        // 'from' is not compared with the identifier here: it is the member that validates if that asks. A registration
+        // compares it, see validateCredentials()
 
         var m = Identifier.from(sn.getNonce().getMember());
         if (!m.equals(identifier)) {
@@ -1231,6 +1236,7 @@ public class Gorgoneion implements Closeable {
 
         @Override
         public void enroll(Notarization request, Digest from) {
+            requireMember(from);
             var kerl = request.getKerl();
             var identifier = identifier(kerl);
             final boolean valid;
@@ -1249,6 +1255,7 @@ public class Gorgoneion implements Closeable {
 
         @Override
         public Validation_ validate(Credentials credentials, Digest from) {
+            requireMember(from);
             // The member that asks may lie, so this is not left to it. The replay cache is: all members are asked about the
             // same nonce, and one can be asked again. They are asked one after the other, for as long as a registration can
             // take, so what the first member found recent enough is older here
@@ -1263,6 +1270,14 @@ public class Gorgoneion implements Closeable {
                 throw e;
             } catch (RuntimeException e) {
                 throw refusal(e);
+            }
+        }
+
+        /** Applicants can reach this service too. One that has somebody else's credentials could register them here */
+        private void requireMember(Digest from) {
+            if (!credentialValidator.isMember(from)) {
+                log.warn("Not a member: {} on: {}", from, member.getId());
+                throw new StatusRuntimeException(Status.PERMISSION_DENIED.withDescription("Not a member"));
             }
         }
 

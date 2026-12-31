@@ -35,7 +35,8 @@ below illustrates the protocol interaction
 5. A signed attestation is generated using the supplied Nonce information and returned to the joining member
 6. The joining member generates the Signed Attestation from the attestation service's fundamental attestation, combines
    this with the signed nonce to create the Credential for enrollment
-7. The joining member then sends the Credential to any member in the Gorgoneion cluster
+7. The joining member then sends the Credential to any member in the Gorgoneion cluster, itself: from anybody else it is
+   refused
 8. This facilitating member then passes the Credential to the validating members (the original byzantine cut) for
    validation of the included attestation
 9. Validating members of the byzantine cut call the attestation validation service (which may be local functionality,
@@ -116,15 +117,25 @@ Multi-layer defense against credential replay:
    - Each nonce contains cryptographically random noise (digest)
    - Combined with timestamp and issuer forms unique key
    - Probability of collision: negligible (2^-256 for SHA-256)
-2. **Replay Cache Admission**:
-   - First submission of nonce admits it to cache
+2. **The Registrant**:
+   - A credential is taken only from the identifier that it is for
+   - The router has to prove who the caller is. With MTLS and a validator that goes by the key logs, keys of the identifier
+     have signed the certificate of the caller: the current ones, as far as the member knows. It mostly has no log of an
+     applicant, and goes by the events in the certificate then. It cannot tell whether the keys were replaced after those
+   - If the router does not prove it, whoever has the credentials can use them with another member while the nonce is young
+   - The members ask each other to validate and to enroll, and refuse this to anybody who is not a member. A faulty member
+     that has the credentials can still do both
+3. **Replay Cache Admission**:
+   - Each member has a cache of its own, which is empty after a start. So the same applicant can register again with another
+     member
+   - First submission of nonce admits it to cache, which has room for a limited number
    - Subsequent submissions with same (noise, issuer, timestamp) rejected
    - Synchronized check-then-act pattern ensures atomicity
-3. **Timestamp Freshness**:
+4. **Timestamp Freshness**:
    - Old nonces (>maxDuration) rejected before cache check
    - Future nonces (>clockSkewTolerance) rejected
    - Limits cache pollution from invalid submissions
-4. **BFT Subset Validation**:
+5. **BFT Subset Validation**:
    - Even if replayed nonce passes cache, attestation must be fresh
    - BFT validators independently verify timestamps
    - Majority consensus required for admission

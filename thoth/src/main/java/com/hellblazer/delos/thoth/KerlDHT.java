@@ -1062,6 +1062,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             return;
         }
         log.info("Next view: {} context: {} on: {}", viewChange.diadem(), viewChange.context().getId(), member.getId());
+        reconciliation.nextView(viewChange.context());
         context.setContext(viewChange.context());
     }
 

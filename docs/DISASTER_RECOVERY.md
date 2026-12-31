@@ -12,11 +12,19 @@ another purpose, copy it out of the database with SQL.
 Start it again on its own files. It verifies its chain, takes its seat again if its committee still serves, and fetches the
 blocks it has missed. What to do if some of them are lost depends on which:
 
-- **Its key file or its `.votes` file is lost, or is an older copy**: do not start it again. Let a new member join in its place, with
-  empty stores and an identifier of its own. Without its votes the old one could vote again in another way.
-- **Its block store, `.consensus` directory or SQL state is lost, or is an older copy**, and the key file and the `.votes` file
-  are the latest: set what is left of these three aside, all of them, and start it again with its own keys and its `.votes`
-  file. It takes the state of the others, and has a seat again in a later view.
+- **Its key file is lost, or is an older copy**: do not start it again. Let a new member join in its place, with empty stores
+  and an identifier of its own.
+- **Its `.votes` file is lost**: start it again without the file. It makes a new one, and its votes on the next view do not
+  count until a view lists it anew ([ADR-0023](adr/0023-observers-confirm-the-votes.md), rules 11 to 13). Until then it is a lost
+  voter. The group changes its view for that by itself if the voters that are left are enough: three of four, or five of seven.
+  A group of three cannot, and one that has lost more voters than that cannot either: see S-03a. So do this with one member at
+  a time, and wait for the next view before the next one. If the same member loses the file again soon after, the next view
+  can take a long time.
+- **Its `.votes` file is an older copy**: remove the copy before you start the member, which is then as if the file was lost.
+  With the older copy it could vote again in another way.
+- **Its block store, `.consensus` directory or SQL state is lost, or is an older copy**, and the key file is the latest: set
+  what is left of these three aside, all of them, and start it again with its own keys and its `.votes` file. If that file is
+  lost or an older copy too, do as above. It takes the state of the others, and has a seat again in a later view.
 - **It is too far behind**: do the same. The others keep the blocks since their last checkpoint but one, and a member that was
   away for longer may need one that they have dropped. It then logs `Cannot go on from the store`, and
   `CHOAM.behindTheStores()` is not empty. If a member that is down may still have the blocks, start that one first. The signal

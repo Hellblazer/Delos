@@ -1,0 +1,56 @@
+name: Site
+
+# Checks the pages in site on every branch that changes them, and publishes them from main. Publishing needs
+# Settings > Pages > Source: GitHub Actions.
+on:
+  push:
+    branches-ignore:
+      - beads-sync
+      - '**.beads'
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: The figures in the pages are up to date
+        run: |
+          node site/tools/figures.mjs
+          git diff --exit-code -- site
+
+  publish:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Take only what the pages use
+        run: |
+          mkdir public
+          cp -r site/*.html site/css site/js site/fonts public/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4

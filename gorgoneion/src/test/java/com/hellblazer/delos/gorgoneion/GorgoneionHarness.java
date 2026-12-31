@@ -17,6 +17,10 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsServer;
 import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsService;
+import com.hellblazer.delos.gorgoneion.comm.endorsement.Endorsement;
+import com.hellblazer.delos.gorgoneion.comm.endorsement.EndorsementClient;
+import com.hellblazer.delos.gorgoneion.comm.endorsement.EndorsementServer;
+import com.hellblazer.delos.gorgoneion.comm.endorsement.EndorsementService;
 import com.hellblazer.delos.gorgoneion.proto.Attestation;
 import com.hellblazer.delos.gorgoneion.proto.Credentials;
 import com.hellblazer.delos.gorgoneion.proto.SignedAttestation;
@@ -114,6 +118,17 @@ class GorgoneionHarness implements AutoCloseable {
         var communications = router.create(client, context.getId(), mock(AdmissionsService.class), ":admissions",
                                            r -> new AdmissionsServer(router.getClientIdentityProvider(), r, null),
                                            AdmissionsClient.getCreate(), Admissions.getLocalLoopback(client));
+        return communications.connect(members.getFirst());
+    }
+
+    /** The link that the members use among themselves */
+    Endorsement endorsementFor(ControlledIdentifierMember caller) {
+        var router = router(caller);
+        var service = mock(EndorsementService.class);
+        var communications = router.create(caller, context.getId(), service, ":endorsement",
+                                           r -> new EndorsementServer(router.getClientIdentityProvider(), r, null),
+                                           EndorsementClient.getCreate(null),
+                                           Endorsement.getLocalLoopback(caller, service));
         return communications.connect(members.getFirst());
     }
 

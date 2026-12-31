@@ -75,13 +75,13 @@ public class NotarizationMajorityTest {
     private       Endorsement                      endorsement;
     private       Gorgoneion                       gorgoneion;
     private       int                              majority;
-    private       Router                           clientRouter;
+    private       Router                           memberRouter;
     private       Router                           serverRouter;
 
     @AfterEach
     public void after() {
         gorgoneion.close();
-        clientRouter.close(Duration.ofSeconds(1));
+        memberRouter.close(Duration.ofSeconds(1));
         serverRouter.close(Duration.ofSeconds(1));
     }
 
@@ -103,8 +103,9 @@ public class NotarizationMajorityTest {
 
         var prefix = UUID.randomUUID().toString();
         var server = members.getFirst();
+        var asking = members.get(1); // only members are answered
         serverRouter = new LocalServer(prefix, server).router(ServerConnectionCache.newBuilder());
-        clientRouter = new LocalServer(prefix, client).router(ServerConnectionCache.newBuilder());
+        memberRouter = new LocalServer(prefix, asking).router(ServerConnectionCache.newBuilder());
         var observer = new ProtoEventObserver() {
             @Override
             public void publish(KERL_ kerl, List<Validations> validations) {
@@ -123,12 +124,12 @@ public class NotarizationMajorityTest {
                                     Parameters.newBuilder().setKerl(readable(kerl)).build(), server, context, observer,
                                     serverRouter, null);
         EndorsementService none = null;
-        var comms = clientRouter.create(client, context.getId(), none, ":endorsement",
-                                        r -> new EndorsementServer(clientRouter.getClientIdentityProvider(), r, null),
+        var comms = memberRouter.create(asking, context.getId(), none, ":endorsement",
+                                        r -> new EndorsementServer(memberRouter.getClientIdentityProvider(), r, null),
                                         EndorsementClient.getCreate(null),
-                                        Endorsement.getLocalLoopback(client, none));
+                                        Endorsement.getLocalLoopback(asking, none));
         serverRouter.start();
-        clientRouter.start();
+        memberRouter.start();
         endorsement = comms.connect(server);
     }
 

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL state · Delos</title>
+<meta name="description" content="A replicated SQL database: why all copies are identical, with recorded results.">
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+<div class="page">
+<nav><a href="index.html">Delos</a> / SQL state</nav>
+<main>
+<h1>SQL state</h1>
+<div class="row"><div class="main"><p>SQL state is an SQL database with an identical copy on every member of a group. It executes the SQL statements of a <a href='choam.html'>CHOAM</a> chain in an embedded <a href='https://www.h2database.com/'>H2</a> database.</p><p>All members execute the same statements in the same order. This is not sufficient for identical copies, because the result of a statement can depend on more than the data: on the time, on random numbers, or on the computer. Delos therefore uses a modified version of H2, in which the result depends only on the data and the block.</p></div></div>
+
+<h2>One statement on several members</h2>
+<div class="row"><div class="main"><p>The tables compare four separate H2 databases with four members of a group. All of them have executed the same statement.</p></div></div>
+
+<figure id="try">
+<p class="js" style="margin-bottom:.4rem">Select an expression to see its results.</p>
+<div class="names js" id="names" style="margin-bottom:1rem"></div>
+<div id="results" class="pick"><!--figure results--><pre><code>insert into results values (2, rand())</code></pre><div class="pair"><table><thead><tr><th colspan="2">Separate H2 databases: four different results</th></tr></thead><tbody><tr><td>Ada</td><td>0.8105195217604277</td></tr><tr><td>Ben</td><td>0.23613014994507386</td></tr><tr><td>Cleo</td><td>0.5100259270187807</td></tr><tr><td>Dan</td><td>0.1478910200769501</td></tr></tbody></table><table><thead><tr><th colspan="2">Members of a group: equal results</th></tr></thead><tbody><tr><td>Ada</td><td>0.3242071924718911</td></tr><tr><td>Ben</td><td>0.3242071924718911</td></tr><tr><td>Cleo</td><td>0.3242071924718911</td></tr><tr><td>Dan</td><td>0.3242071924718911</td></tr></tbody></table></div><!--/figure--></div>
+<p class="said js" id="said" aria-live="polite"></p>
+</figure>
+
+<div class="row"><div class="main"></div><aside><p>The values were recorded in one run of the <a href='https://github.com/Hellblazer/Delos/blob/main/sql-state/README.md'>sql-state</a> module and of the original H2 2.2.224. They do not change when you select them again.</p></aside></div>
+
+<h2>Sources of differences</h2>
+<div class="row"><div class="main"><p>These are the sources of differences that Delos removes:</p></div></div>
+
+<div class="steps">
+<details class="step"><summary><b>Random numbers and time</b></summary>
+<div class="row"><div class="main"><p>Both are determined by the block. SQL functions such as <code>current_timestamp</code> do not return the time of day. They return a time computed from the block number: block 13 is 13 seconds after the start of 1970. Each transaction in the block adds one microsecond, so the time never decreases. If the time of day is needed, the application passes it as a parameter.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L1121-L1146"><code>SqlStateMachine:1121</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/src/main/java/org/h2/util/BlockClock.java#L65-L70"><code>BlockClock:65</code></a></p></aside></div></details>
+
+<details class="step"><summary><b>Time zone and language</b></summary>
+<div class="row"><div class="main"><p>Both are the same for all members, whatever the settings of the computer are.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/README.md#L10-L14"><code>README.md:10</code></a></p></aside></div></details>
+
+<details class="step"><summary><b>Order of rows</b></summary>
+<div class="row"><div class="main"><p>Without <code>order by</code>, the order of rows depends on how the database executes a query. H2 limits the search for the best execution plan by time, so a slow computer can use a different plan. The modified version limits it by the number of steps.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/README.md#L39-L47"><code>README.md:39</code></a></p></aside></div></details>
+
+<details class="step"><summary><b>Statements that access the computer</b></summary>
+<div class="row"><div class="main"><p>Commands that stop the database are always refused. Functions that read files, memory or settings are refused after the first block, unless the group allows them. The rules also apply to SQL in functions and triggers.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L173-L206"><code>README.md:173</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L242-L278"><code>README.md:242</code></a></p></aside></div></details>
+
+<details class="step"><summary><b>Limits of time and memory</b></summary>
+<div class="row"><div class="main"><p>If a statement took too long on one member and not on another, their copies would differ. The database therefore counts steps and bytes instead of measuring time. All members refuse a statement at the same point.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L207-L238"><code>README.md:207</code></a></p></aside></div></details>
+
+<details class="step"><summary><b>Java code</b></summary>
+<div class="row"><div class="main"><p>Java functions, triggers and migrations are accepted only in the first block, unless a setting in that block allows them afterwards. Delos cannot check whether Java code gives the same result everywhere, so this remains the responsibility of its author.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L242-L247"><code>README.md:242</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/RISKS.md#L42-L56"><code>RISKS.md:42</code></a></p></aside></div></details>
+
+</div>
+<h2>Processing of a transaction</h2>
+<div class="steps"><details class="step"><summary><b>Create the transaction</b></summary>
+<div class="row"><div class="main"><p>The application creates SQL statements, with or without parameters, with a <code>Mutator</code>. Several statements can be combined in one transaction. The transaction is submitted to <a href="choam.html">CHOAM</a>, which puts it into a block.</p><p>The first block can contain further kinds of transactions, such as Liquibase migrations and Java functions.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/Mutator.java#L59-L100"><code>Mutator:59</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L59-L100"><code>README.md:59</code></a></p></aside></div></details>
+<details class="step"><summary><b>Prepare the block</b></summary>
+<div class="row"><div class="main"><p>Before a member executes a block, it sets the random number generators to the digest (hash value) of the block. It also sets the clock of the database to the number of the block.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L1111-L1146"><code>SqlStateMachine:1111</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/src/main/java/org/h2/util/BlockClock.java#L48-L57"><code>BlockClock:48</code></a></p></aside></div></details>
+<details class="step"><summary><b>Execute the transactions</b></summary>
+<div class="row"><div class="main"><p>The transactions of a block are executed one after another in a single database session. A transaction either succeeds and is committed, or fails and is rolled back. Exceptions are schema changes, migrations and procedures that commit: what they have done before a failure remains. All members come to the same outcome.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L1240-L1283"><code>SqlStateMachine:1240</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L1315-L1330"><code>SqlStateMachine:1315</code></a></p></aside></div></details>
+<details class="step"><summary><b>Return the result</b></summary>
+<div class="row"><div class="main"><p>The member that submitted the transaction passes the result, or the error, to the application.</p><p>If the submission timed out, the application can repeat it. If the group has enabled <b>idempotency keys</b>, a transaction can carry one. The same transaction with the same key is not executed again while the key is stored, by default for 10,000 blocks. It returns the first result, except for the rows of a query, which are not stored.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L101-L130"><code>README.md:101</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/IdempotencyLedger.java#L24-L51"><code>IdempotencyLedger:24</code></a></p></aside></div></details>
+<details class="step"><summary><b>Read</b></summary>
+<div class="row"><div class="main"><p>Each member reads from its own copy with ordinary JDBC queries, without communication. These connections are read-only.</p></div><aside><p>Members can be at different blocks, so a read can return data that is slightly older than on another member.</p><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L715-L730"><code>SqlStateMachine:715</code></a></p></aside></div></details>
+<details class="step"><summary><b>Create a checkpoint</b></summary>
+<div class="row"><div class="main"><p>For a checkpoint, the database is exported as an SQL script, which is compressed. A new member runs the script to recreate the database and then executes the blocks after the checkpoint.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L652-L660"><code>SqlStateMachine:652</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/src/main/java/com/hellblazer/delos/state/SqlStateMachine.java#L622-L636"><code>SqlStateMachine:622</code></a></p></aside></div></details>
+</div>
+<h2>Use</h2>
+<div class="row"><div class="main"><p>SQL state requires a CHOAM chain. A <code>SqlStateMachine</code> contains the database of one member:</p><pre><code>var state = new SqlStateMachine(m.getId(), context.getId(),
+    "jdbc:h2:mem:member" + number, new Properties(), directory.toFile());</code></pre><p>It provides the functions that CHOAM calls to execute transactions and to create and restore checkpoints:</p><pre><code>static CHOAM member(SigningMember member, List&lt;Member&gt; founders,
+                    DynamicContext&lt;Member&gt; context, Router router,
+                    SqlStateMachine state) {
+    var parameters = Parameters.newBuilder()
+                               .setFoundWithoutStore(true);
+    parameters.setFounding(Founding.of(founders,
+        parameters.settings(joins -&gt; List.of()),
+        DigestAlgorithm.DEFAULT.digest("example")));
+    parameters.getProducer().ethereal().setSigner(member);
+    return new CHOAM(parameters.build(
+        RuntimeParameters.newBuilder()
+            .setMember(member)
+            .setContext(context)
+            .setCommunications(router)
+            .setProcessor(state.getExecutor())
+            .setCheckpointer(state.getCheckpointer())
+            .setRestorer(state.getBootstrapper())
+            .build()));
+}</code></pre><p>The application writes with a <code>Mutator</code>:</p><pre><code>var mutator = state.getMutator(choam.getSession());
+mutator.execute(Mutator.batch("create table users (id int primary key, name varchar(255))",
+                              "insert into users values (1, 'Ada')"),
+                Duration.ofSeconds(30)).get();</code></pre><p>It reads with JDBC:</p><pre><code>try (var connection = state.newConnection();
+     var query = connection.createStatement();
+     var users = query.executeQuery("select id, name from users order by id")) {
+    while (users.next()) {
+        System.out.println(users.getInt(1) + " " + users.getString(2));
+    }
+}</code></pre><p>With four members, the query returns the same row on each of them.</p></div><aside><p>The setup of the group is the same as in the example for <a href='choam.html'>CHOAM</a>. This example keeps all data in memory.</p><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/docs/API_REFERENCE.md#L272-L300"><code>API_REFERENCE.md:272</code></a></p></aside></div>
+
+<h2>Limitations</h2>
+<div class="row"><div class="main"><div class="steps"><details class="step"><summary><b>Throughput</b></summary><p>Every member executes every transaction, one after another. Adding members increases fault tolerance and does not increase the write capacity.</p></details>
+<details class="step"><summary><b>Schema changes</b></summary><p>As in H2, statements that change the schema are committed immediately and cannot be rolled back.</p></details>
+<details class="step"><summary><b>Same configuration</b></summary><p>All members must use the same version of Java from the same vendor, because the random number generator is part of it. They must also all keep the database in memory, or all in a file, because the order of equal rows can depend on it.</p></details>
+<details class="step"><summary><b>Completeness</b></summary><p>H2 is a large program. The known sources of differences have been removed, but not all of its code has been examined for others.</p></details>
+<details class="step"><summary><b>Database size</b></summary><p>A checkpoint always contains the complete database. There are no incremental checkpoints.</p></details>
+<details class="step"><summary><b>Refused functions</b></summary><p>Regular expressions, file access and some settings are not available by default.</p></details>
+</div></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/h2-deterministic/RISKS.md#L1-L41"><code>RISKS.md:1</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L47-L58"><code>README.md:47</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/sql-state/README.md#L173-L278"><code>README.md:173</code></a></p></aside></div>
+
+<h2>Use in Delos</h2>
+<div class="row"><div class="main"><p><a href='delphinius.html'>Delphinius</a> stores access rights in tables. In the <a href='https://github.com/Hellblazer/Delos/blob/main/model/README.md'>model</a> module, SQL state contains the shared data of a group, including the access rights.</p></div></div>
+
+</main>
+<nav class="end"><a href="index.html">Back to the overview</a><a href="choam.html">CHOAM</a><a href="delphinius.html">Delphinius</a></nav>
+<footer><p>Verified against <a href="https://github.com/Hellblazer/Delos/tree/4ca3f4a4be95c07ce3c52f787e8cfb9246968143">commit 4ca3f4a4</a> (December 30, 2026). Source links refer to that commit.</p></footer>
+</div>
+<script type="module" src="js/sql-state.js"></script>
+</body>
+</html>
