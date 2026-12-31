@@ -28,7 +28,6 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * </ul>
  * Next to the settings of {@link NodeConfig} it takes DELOS_LAB_WARMUP_S, DELOS_LAB_WRITE_S, DELOS_LAB_REST_S,
  * DELOS_LAB_WRITERS (how many write at once, each one after the other), DELOS_LAB_PAUSE_MS (between two writes of a
- * writer) and DELOS_LAB_PAYLOAD (bytes a transaction). DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS are the two
+ * writer) and DELOS_LAB_PAYLOAD (random bytes a transaction). DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS are the two
  * gossip intervals of CHOAM, DELOS_LAB_BATCH_MS its batch interval, DELOS_LAB_EPOCHS the number of epochs that a committee
  * serves, and DELOS_LAB_SLOWEST_PACE_MS and DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. These six stay at the defaults
  * of Delos if they are not given, and so does everything else of CHOAM.
@@ -269,12 +269,12 @@ public class LabNode extends DelosNode {
 
     private void write(long until) {
         var payload = new byte[setting("DELOS_LAB_PAYLOAD", 256)];
-        var name = getConfig().nodeId().getBytes(StandardCharsets.UTF_8);
-        System.arraycopy(name, 0, payload, 0, Math.min(name.length, payload.length));
         // Without a pause a group writes as fast as it can and fills the machines, which then hides what the network costs
         var pause = setting("DELOS_LAB_PAUSE_MS", 500);
-        var transaction = BytesValue.of(ByteString.copyFrom(payload));
         while (System.nanoTime() < until && isRunning()) {
+            // Others each time, as what is sent is compressed: the same bytes again would cost the network next to nothing
+            ThreadLocalRandom.current().nextBytes(payload);
+            var transaction = BytesValue.of(ByteString.copyFrom(payload));
             var at = System.currentTimeMillis();
             var from = System.nanoTime();
             var ok = false;
