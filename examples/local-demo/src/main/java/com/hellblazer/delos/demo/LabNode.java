@@ -55,8 +55,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * DELOS_LAB_WRITERS (how many write at once, each one after the other), DELOS_LAB_PAUSE_MS (between two writes of a
  * writer) and DELOS_LAB_PAYLOAD (random bytes a transaction). DELOS_LAB_ORDERING_MS and DELOS_LAB_BROADCAST_MS are the two
  * gossip intervals of CHOAM, DELOS_LAB_BATCH_MS its batch interval, DELOS_LAB_EPOCHS the number of epochs that a committee
- * serves, and DELOS_LAB_SLOWEST_PACE_MS and DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. These six stay at the defaults
- * of Delos if they are not given, and so does everything else of CHOAM.
+ * serves, and DELOS_LAB_SLOWEST_PACE_MS and DELOS_LAB_FASTEST_PACE_MS the paces of Ethereal. DELOS_LAB_RETRY_MS is the first
+ * pause before a transaction that was not taken is offered again. These seven stay at the defaults of Delos if they are not
+ * given, and so does everything else of CHOAM.
  * DELOS_GOSSIP_DURATION_MS is that of Fireflies only.
  *
  * @author hal.hildebrand
@@ -131,6 +132,10 @@ public class LabNode extends DelosNode {
         var broadcast = setting("DELOS_LAB_BROADCAST_MS", 0);
         if (broadcast > 0) {
             params.setGossipDuration(Duration.ofMillis(broadcast));
+        }
+        var retry = setting("DELOS_LAB_RETRY_MS", 0);
+        if (retry > 0) {
+            params.getSubmitPolicy().setInitialBackoff(Duration.ofMillis(retry));
         }
         // The nodes keep nothing, so none of them may restart while the group forms
         return params.setProducer(producer.build()).setFoundWithoutStore(true);
