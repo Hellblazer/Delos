@@ -1,0 +1,107 @@
+/* Copyright (c) 2026, Hal Hildebrand. All rights reserved. GNU Affero General Public License.
+   For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+   This file is part of the Delos Distributed Systems Framework.
+
+   Hue is only for things in Delos: blue is chosen by the rings, magenta is the write being followed, green is a key or
+   a signature, ochre is a faulty member. Everything else is ink. */
+@font-face{font-family:"Alegreya Sans";src:url(../fonts/alegreya-sans-latin-400-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Alegreya Sans";font-style:italic;src:url(../fonts/alegreya-sans-latin-400-italic.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Alegreya Sans";font-weight:500;src:url(../fonts/alegreya-sans-latin-500-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Alegreya Sans";font-weight:700;src:url(../fonts/alegreya-sans-latin-700-normal.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Commit Mono";src:url(../fonts/commit-mono-latin-400-normal.woff2) format("woff2");font-display:swap}
+:root{color-scheme:light;--bg:#f8fafb;--ink:#1b2026;--ink2:#56606b;--line:#aab4be;--hair:#d9dfe5;--com:#2458b8;--write:#cf1f80;--bad:#976300;--key:#00734f}
+:root[data-theme=dark]{color-scheme:dark;--bg:#12161b;--ink:#e4e8ec;--ink2:#9ba6b1;--line:#5a6570;--hair:#2b333c;--com:#5a94ee;--write:#e84f9f;--bad:#c18f1c;--key:#1f8f5f}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#12161b;--ink:#e4e8ec;--ink2:#9ba6b1;--line:#5a6570;--hair:#2b333c;--com:#5a94ee;--write:#e84f9f;--bad:#c18f1c;--key:#1f8f5f}}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.1875rem/1.45 "Alegreya Sans","Gill Sans",Candara,sans-serif;font-variant-numeric:oldstyle-nums;overflow-x:clip}
+.page{max-width:73.75rem;margin:0 auto;padding:1.5rem 1.875rem 4rem}
+nav{font-size:1rem;color:var(--ink2);margin-bottom:2.25rem}
+nav.end{margin:3.5rem 0 0;padding-top:1rem;border-top:1px solid var(--hair);max-width:51.5rem;display:flex;flex-wrap:wrap;gap:.25rem 2rem}
+h1{font-weight:500;font-size:2.5rem;line-height:1.1;margin:0 0 .75rem}
+h2{font-weight:500;font-size:1.625rem;line-height:1.23;margin:3rem 0 .6rem}
+h3{font-weight:700;font-size:1.1875rem;line-height:1.35;margin:0}
+p,ol,ul{margin:0 0 1rem}
+ol,ul{padding-left:1.4rem}
+li{margin-bottom:.4rem}
+a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:.18em;overflow-wrap:break-word}
+a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--com);outline-offset:3px}
+code{font:.82em "Commit Mono",monospace;overflow-wrap:anywhere}
+/* text, and beside it the margin: notes on a sentence, and sources */
+.row{display:grid;grid-template-columns:minmax(0,34rem) 15rem;column-gap:2.5rem;align-items:start}
+.row>.main>:last-child{margin-bottom:1rem}
+aside{font-size:.9375rem;line-height:1.35;color:var(--ink2)}
+aside p{margin:0 0 .6rem}
+aside .src{font-size:.875rem;display:flex;flex-wrap:wrap;gap:0 .8rem}
+.steps{max-width:var(--steps,52rem);border-bottom:1px solid var(--line);margin-top:.6rem}
+.step{border-top:1px solid var(--line)}
+.step summary{cursor:pointer;padding:.55rem 0;list-style:none;display:flex;gap:.7rem;align-items:baseline}
+.step summary::-webkit-details-marker{display:none}
+.step summary::before{content:"+";width:.8rem;flex:none;color:var(--ink2);text-align:center}
+.step[open] summary::before{content:"\2212"}
+.step summary .mod{margin-left:auto}
+.step .row{padding:0 0 .9rem 1.5rem}
+.step>p{padding-left:1.5rem;margin-bottom:.9rem}
+.main>.steps+p{margin-top:1rem}
+.mod{font-style:italic;color:var(--ink2);font-weight:400}
+figure{margin:1.75rem 0}
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{font-family:"Alegreya Sans","Gill Sans",Candara,sans-serif;fill:var(--ink)}
+svg a text{text-decoration:underline;text-decoration-color:var(--line)}
+.tall{display:none}
+.log{max-width:47.5rem}
+.s{fill:none;stroke:var(--line);stroke-width:1}.h{fill:none;stroke:var(--hair);stroke-width:1}
+.c{fill:none;stroke:var(--com);stroke-width:1.75}.w{fill:none;stroke:var(--write);stroke-width:2.25}
+.g{fill:none;stroke:var(--key);stroke-width:.9}.k{fill:none;stroke:var(--ink);stroke-width:1}
+.two{fill:var(--ink2)!important}.com{fill:var(--com)!important}
+table{border-collapse:collapse;margin:0 0 1rem;font-variant-numeric:lining-nums tabular-nums;width:100%}
+th{font-weight:400;font-style:italic;color:var(--ink2);text-align:left}
+th,td{padding:.35rem 1.25rem .35rem 0;vertical-align:baseline;border-bottom:1px solid var(--hair)}
+.dots{white-space:nowrap;line-height:1}
+.dots i{display:inline-block;width:.6em;height:.6em;border-radius:50%;background:var(--com);margin-right:.18em}
+.dots i.f{background:none;border:1.5px solid var(--bad)}
+/* the parts, and those that come along with the one pointed at */
+.parts [data-part],.parts [data-to]{transition:opacity .12s}
+.parts.on [data-part],.parts.on [data-to]{opacity:.18}
+.parts.on .in{opacity:1}
+.parts a text{text-decoration:none}.parts a:hover text{text-decoration:underline}
+dl{margin:0}dt{font-weight:700}dd{margin:0 0 .8rem}
+/* the figure one can work */
+.try{display:flex;flex-wrap:wrap;gap:.9rem 2rem;align-items:end;margin:0 0 .75rem}
+.try label{font-size:.9375rem;color:var(--ink2);display:block}
+.try input{display:block;color:var(--ink);font:inherit;font-size:1.0625rem}
+.try input[type=text]{background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;height:2.75rem;width:12rem;padding:0;color:var(--com)}
+.try input[type=range]{height:2.75rem;width:min(15rem,70vw);accent-color:var(--com);margin:0;outline-offset:0;border-radius:3px}
+button{font:inherit;font-size:1.0625rem;color:var(--ink);background:none;border:1px solid var(--line);border-radius:3px;min-height:2.75rem;padding:0 .9rem;cursor:pointer}
+button:hover{border-color:var(--ink)}
+.try button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.names{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0 0;font-size:1rem}
+.names button{padding:0 .6rem;min-width:2.75rem;font-size:1rem}
+.names[data-label]::before{content:attr(data-label);align-self:center;font-size:.9375rem;color:var(--ink2);margin-right:.4rem}
+.names .in{color:var(--com);font-weight:700}
+.names .out{text-decoration:line-through;color:var(--bad)}
+.try div>span{font-size:.9375rem;color:var(--ink2);display:block}
+button[aria-disabled=true]{color:var(--ink2);border:1px dashed var(--line)}
+button.plain{border-color:transparent;color:var(--ink2);padding:0 .25rem}
+#log{max-width:51.5rem}
+pre{margin:0 0 1rem;padding-left:.9rem;border-left:1px solid var(--line);overflow-x:auto;line-height:1.5}pre code{overflow-wrap:normal;font-size:.7em}
+.said{min-height:3.2em;max-width:51.5rem;margin:.75rem 0 1rem}
+.pt{cursor:pointer}
+footer{margin-top:1.25rem;font-size:.9375rem;color:var(--ink2);max-width:51.5rem}
+.js{display:none}.live .js{display:flex}.live p.js{display:block}.live span.js{display:inline}.live ul.js{display:block}
+@media(max-width:60rem){
+ .page{padding:1.25rem 1rem 3rem}h1{font-size:2rem}nav{margin-bottom:1.5rem}
+ .row{display:block}
+ aside{border-left:1px solid var(--line);padding-left:.75rem;margin:0 0 1.25rem}
+}
+@media(max-width:44rem){.wide{display:none}.tall{display:block}th,td{padding-right:.6rem}th{font-size:1rem}th,td{padding-right:.45rem}td:first-child:has(+.dots){white-space:nowrap}.pk{display:none}.dots i{width:.42em;height:.42em;margin-right:.1em}.dots i.f{border-width:1px}}
+/* results of one statement, side by side */
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 2.5rem;max-width:51.5rem}
+.pair td:first-child{width:4.5rem}
+.pair td:last-child{font:.8rem "Commit Mono",monospace;overflow-wrap:anywhere}
+.pair .no{color:var(--ink2)}
+.names .who{align-self:center;font-size:.9375rem;color:var(--ink2);margin:0 .4rem 0 0}.names .who~.who{margin-left:1.25rem}
+#links .out{color:var(--ink2)}
+@media(max-width:44rem){.pair{display:block}}
+@media(max-width:44rem){.said{min-height:5.8em}.names .who,.names .who~.who,.names[data-label]::before{flex-basis:100%;margin:.4rem 0 0}}

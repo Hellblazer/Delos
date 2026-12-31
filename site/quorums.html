@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quorums · Delos</title>
+<meta name="description" content="Why three of four and five of seven members have to agree, with an interactive example.">
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+<div class="page">
+<nav><a href="index.html">Delos</a> / Quorums</nav>
+<main>
+<h1>Quorums</h1>
+<div class="row"><div class="main"><p>Many decisions in Delos require the agreement of a <b>quorum</b>: three of four members, or five of seven. A simple majority is not sufficient, because some members can be faulty and send different answers to different members.</p><p>This page explains where the numbers come from. It assumes that at most <i>f</i> members are faulty, meaning that they have stopped or send false messages. The other members are called correct. The pages of Fireflies and Thoth call the same number <i>t</i>, as their code does.</p></div></div>
+
+<h2>Two quorums</h2>
+<div class="row"><div class="main"><p>Assume that one part of a group decides A and another part decides B. This is impossible if every two quorums have a correct member in common, since a correct member votes only once.</p><p>The figure shows two quorums with the smallest possible overlap. Members that can be faulty are drawn as open circles, and they are placed where they cause the most harm: in both quorums.</p></div></div>
+
+<figure id="try">
+<div class="try js"><label>Members in the group: <span id="nv" style="display:inline;color:var(--ink)">4</span><input type="range" id="n" min="4" max="13" value="4"></label><label>Members in a quorum: <span id="qv" style="display:inline;color:var(--ink)">3</span><input type="range" id="q" min="1" max="4" value="3"></label></div>
+<p class="said js" id="said" aria-live="polite"></p>
+<div id="overlap" class="log"><!--figure overlap--><div class="wide"><svg viewBox="0 0 760 150" role="img" aria-label="Two groups of 3 of 4 members. 2 members are in both, of which 1 may be faulty"><rect x="212.0" y="4" width="124.0" height="102" rx="4" style="fill:none;stroke:var(--line);stroke-dasharray:3 4"/><text x="0" y="32" font-size="16" style="paint-order:stroke;stroke:var(--bg);stroke-width:5">First quorum</text><circle cx="181" cy="26" r="13.0" style="fill:var(--com)"/><circle cx="243" cy="26" r="13.0" style="fill:var(--bg);stroke:var(--bad);stroke-width:2.5"/><circle cx="305" cy="26" r="13.0" style="fill:var(--com)"/><circle cx="367" cy="26" r="13.0" style="fill:none;stroke:var(--ink2);stroke-width:1"/><text x="0" y="90" font-size="16" style="paint-order:stroke;stroke:var(--bg);stroke-width:5">Second quorum</text><circle cx="181" cy="84" r="13.0" style="fill:none;stroke:var(--ink2);stroke-width:1"/><circle cx="243" cy="84" r="13.0" style="fill:var(--bg);stroke:var(--bad);stroke-width:2.5"/><circle cx="305" cy="84" r="13.0" style="fill:var(--com)"/><circle cx="367" cy="84" r="13.0" style="fill:var(--com)"/><text x="274" y="126" text-anchor="middle" font-size="14.5" class="two">in both: 2</text><text x="274" y="144" text-anchor="middle" font-size="14.5" style="fill:var(--bad)">1 can be faulty</text></svg></div><div class="tall"><svg viewBox="0 0 358 184" role="img" aria-label="Two groups of 3 of 4 members. 2 members are in both, of which 1 may be faulty"><rect x="44.0" y="24" width="88.0" height="118" rx="4" style="fill:none;stroke:var(--line);stroke-dasharray:3 4"/><text x="0" y="20" font-size="16" style="paint-order:stroke;stroke:var(--bg);stroke-width:5">First quorum</text><circle cx="22" cy="44" r="13.0" style="fill:var(--com)"/><circle cx="66" cy="44" r="13.0" style="fill:var(--bg);stroke:var(--bad);stroke-width:2.5"/><circle cx="110" cy="44" r="13.0" style="fill:var(--com)"/><circle cx="154" cy="44" r="13.0" style="fill:none;stroke:var(--ink2);stroke-width:1"/><text x="0" y="96" font-size="16" style="paint-order:stroke;stroke:var(--bg);stroke-width:5">Second quorum</text><circle cx="22" cy="120" r="13.0" style="fill:none;stroke:var(--ink2);stroke-width:1"/><circle cx="66" cy="120" r="13.0" style="fill:var(--bg);stroke:var(--bad);stroke-width:2.5"/><circle cx="110" cy="120" r="13.0" style="fill:var(--com)"/><circle cx="154" cy="120" r="13.0" style="fill:var(--com)"/><text x="88" y="160" text-anchor="middle" font-size="14.5" class="two">in both: 2</text><text x="88" y="178" text-anchor="middle" font-size="14.5" style="fill:var(--bad)">1 can be faulty</text></svg></div><!--/figure--></div>
+</figure>
+
+<div class="row"><div class="main"><ul class="js"><li>Set a group of four and a quorum of two. The two quorums have no member in common.</li><li>Set a group of seven and a quorum of four, which is a simple majority. The one common member can be faulty.</li><li>Increase the quorum to all members. The decision is safe, but a single stopped member prevents it.</li><li>Change the size of the group. The quorum is then set to the value that Delos uses.</li></ul></div></div>
+
+<h2>Two conditions</h2>
+<div class="row"><div class="main"><p>A quorum has to be large enough and small enough at the same time:</p><ul><li><b>Safety:</b> two quorums must have more than <i>f</i> members in common. Then at least one of these is correct.</li><li><b>Availability:</b> the members that remain when <i>f</i> have stopped must be sufficient for a quorum.</li></ul><p>Both conditions can be met only if the group has at least 3<i>f</i> + 1 members. Delos then uses all members except <i>f</i> as the quorum, which is 2<i>f</i> + 1 for a group of 3<i>f</i> + 1.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/memberships/src/main/java/com/hellblazer/delos/context/Context.java#L39-L49"><code>Context:39</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/ethereal/src/main/java/com/hellblazer/delos/ethereal/Config.java#L122-L134"><code>Config:122</code></a></p></aside></div>
+
+<table style="max-width:34rem"><thead><tr><th>Members</th><th>Quorum</th><th>Can be faulty</th></tr></thead><tbody><!--figure sizesofquorums--><tr><td>4</td><td>3</td><td>1</td></tr>
+<tr><td>5</td><td>4</td><td>1</td></tr>
+<tr><td>6</td><td>5</td><td>1</td></tr>
+<tr><td>7</td><td>5</td><td>2</td></tr>
+<tr><td>8</td><td>6</td><td>2</td></tr>
+<tr><td>9</td><td>7</td><td>2</td></tr>
+<tr><td>10</td><td>7</td><td>3</td></tr>
+<tr><td>13</td><td>9</td><td>4</td></tr><!--/figure--></tbody></table>
+<div class="row"><div class="main"><p>Adding one or two members to a group of four does not increase the number of faults that it tolerates. Seven are needed for two faults. Ethereal does not accept a committee whose size is a multiple of three.</p></div><aside><p>The values were compared with the Java implementation for all sizes from 4 to 400.</p></aside></div>
+
+<h2>More than f</h2>
+<div class="row"><div class="main"><p>Some checks do not need a quorum. If more than <i>f</i> members make the same statement, at least one of them is correct. Correct members state only what they have verified, so the statement is true.</p><p>For this reason, a member accepts a <a href='choam.html'>block</a> with signatures from more than <i>f</i> committee members. The committee itself has already collected a quorum before it published the block. An exception is the first block, which requires a quorum of the founders.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/choam/src/main/java/com/hellblazer/delos/choam/Committee.java#L59-L66"><code>Committee:59</code></a></p></aside></div>
+
+<h2>Quorums in the modules</h2>
+<div class="steps"><details class="step"><summary><b>Fireflies: a new membership</b></summary>
+<div class="row"><div class="main"><p>The observers of a view vote on the members of the next one. The view changes when a quorum of them has confirmed the same proposal. Fireflies requires about three quarters of the observers, which can be more than the minimum in a large view.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/docs/adr/0023-observers-confirm-the-votes.md#L11-L20"><code>ADR-0023:11</code></a> <a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/docs/adr/0023-observers-confirm-the-votes.md#L39-L39"><code>ADR-0023:39</code></a></p></aside></div></details>
+<details class="step"><summary><b>Thoth: a stored key event</b></summary>
+<div class="row"><div class="main"><p>A key event is stored when a quorum of its replicas has it. A read asks for the answers of a quorum. At least one correct replica has taken part in both and knows the latest event.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/thoth/src/main/java/com/hellblazer/delos/thoth/KerlDHT.java#L1178-L1184"><code>KerlDHT:1178</code></a></p></aside></div></details>
+<details class="step"><summary><b>Gorgoneion: an admission</b></summary>
+<div class="row"><div class="main"><p>A new member is admitted when a quorum of the selected members has checked its application and signed the result.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/gorgoneion/src/main/java/com/hellblazer/delos/gorgoneion/Gorgoneion.java#L746-L771"><code>Gorgoneion:746</code></a></p></aside></div></details>
+<details class="step"><summary><b>Ethereal: a unit</b></summary>
+<div class="row"><div class="main"><p>A unit is added to the graph when a quorum has committed to it. If a faulty member signs two units for the same position, at most one of them can reach a quorum.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/docs/adr/0015-ethereal-separately-signed-votes.md#L27-L37"><code>ADR-0015:27</code></a></p></aside></div></details>
+<details class="step"><summary><b>CHOAM: a block</b></summary>
+<div class="row"><div class="main"><p>A committee publishes a block when a quorum of its members has signed it.</p></div><aside><p class="src"><a href="https://github.com/Hellblazer/Delos/blob/4ca3f4a4be95c07ce3c52f787e8cfb9246968143/choam/src/main/java/com/hellblazer/delos/choam/Committee.java#L44-L57"><code>Committee:44</code></a></p></aside></div></details>
+</div>
+<h2>Quorums of selected members</h2>
+<div class="row"><div class="main"><p>In a large group, the members that decide are a <a href='rings.html'>selected subset</a>. The numbers in the table then refer to this subset, not to the entire group. The size of the subset increases with the size of the group.</p><p>If more than <i>f</i> of the selected members have stopped, no new decisions are possible until enough of them return.</p></div></div>
+
+</main>
+<nav class="end"><a href="index.html">Back to the overview</a><a href="rings.html">Ring-based selection</a><a href="recovery.html">Recovery</a></nav>
+<footer><p>Verified against <a href="https://github.com/Hellblazer/Delos/tree/4ca3f4a4be95c07ce3c52f787e8cfb9246968143">commit 4ca3f4a4</a> (December 30, 2026). Source links refer to that commit.</p></footer>
+</div>
+<script type="module" src="js/quorums.js"></script>
+</body>
+</html>
