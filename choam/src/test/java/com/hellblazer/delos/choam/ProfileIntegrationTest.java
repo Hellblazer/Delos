@@ -168,7 +168,7 @@ class ProfileIntegrationTest {
 
         // Development should have default backoff
         var devPolicy = devBuilder.getSubmitPolicy();
-        assertThat(devPolicy.getInitialBackoff()).isEqualTo(Duration.ofMillis(500));
+        assertThat(devPolicy.getInitialBackoff()).isEqualTo(Duration.ofMillis(25));
         assertThat(devPolicy.getMaxBackoff()).isEqualTo(Duration.ofSeconds(5));
         assertThat(devPolicy.getMultiplier()).isEqualTo(1.6);
 
