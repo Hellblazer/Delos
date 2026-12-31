@@ -35,18 +35,24 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -297,6 +303,141 @@ public class ReconciliationScheduleTest {
         assertEquals(List.of(start, good, start, good, start), seen);
     }
 
+    /**
+     * Some of those that held what this member is to hold now have left. The others are asked before they can leave too,
+     * and for all that they have, with no more than one period between two rounds that got somewhere
+     */
+    @Test
+    public void theOthersAreAskedAtOnceWhenAHolderHasLeft() throws Exception {
+        var view = view(10);
+        var others = view.members().size() - 2;
+        var rounds = new Rounds(view);
+        // each has two stretches
+        var middle = Position.newBuilder()
+                             .setIdentifier("c".repeat(DigestAlgorithm.DEFAULT.getOrigin().getBytes().length * 4 / 3 + 1))
+                             .build();
+        rounds.answer = holdings -> holdings.getAfter().equals(middle) ? Update.getDefaultInstance()
+                                                                       : Update.newBuilder().setReached(middle).build();
+        rounds.reconciliation.nextView(view.context());
+        rounds.run(2 + 2 * view.members().size());
+        rounds.clear();
+
+        rounds.change(view.without(view.members().getLast()));
+        // the others may not have the new view at once, so the first one is as always
+        var periods = rounds.run(1 + 2 * others);
+        assertEquals(2, periods);
+        var asked = rounds.asked.subList(1, 1 + 2 * others);
+        assertEquals(others, new HashSet<>(asked.subList(0, others)).size());
+        assertEquals(asked.subList(0, others), asked.subList(others, 2 * others));
+
+        // and then as always
+        assertEquals(5, rounds.run(5));
+    }
+
+    /** One that joins takes the place of others, and leaves the rest where they were */
+    @Test
+    public void nobodyIsAskedAtOnceWhenAMemberHasJoined() throws Exception {
+        var view = view(10);
+        var rounds = new Rounds(view);
+        rounds.change(view.without(view.members().getLast()));
+        rounds.run(2 + view.members().size());
+        rounds.change(view.context());
+        assertEquals(20, rounds.run(20));
+    }
+
+    /** Those that do not answer, and those that never come to an end, take a part of the requests only */
+    @Test
+    public void nobodyKeepsAMemberAskingAtOnce() throws Exception {
+        var view = view(10);
+        var others = view.members().size() - 2;
+        var rounds = new Rounds(view);
+        rounds.reconciliation.nextView(view.context());
+        rounds.run(2 + view.members().size());
+
+        rounds.answer = _ -> {
+            throw new IllegalStateException("gone");
+        };
+        rounds.change(view.without(view.members().getLast()));
+        var tries = DhtReconciliationService.TRIES;
+        assertEquals(1 + tries, rounds.run(1 + tries * others));
+        assertEquals(5, rounds.run(5));
+
+        var steps = new AtomicInteger();
+        var identifier = "c".repeat(DigestAlgorithm.DEFAULT.getOrigin().getBytes().length * 4 / 3 + 1);
+        rounds.answer = _ -> Update.newBuilder()
+                                   .setReached(Position.newBuilder()
+                                                       .setIdentifier(identifier)
+                                                       .setSequenceNumber(steps.incrementAndGet()))
+                                   .build();
+        rounds.clear();
+        rounds.change(view.context());
+        rounds.change(view.without(view.members().getLast()));
+        rounds.run(1 + (DhtReconciliationService.SWEEPS + 1) * others);
+        assertEquals(5, rounds.run(5));
+    }
+
+    /** Runs the rounds one after the other, and counts the periods between them */
+    private static class Rounds {
+        private static final Duration PERIOD = Duration.ofSeconds(1);
+
+        private final List<Member>                 asked = new CopyOnWriteArrayList<>();
+        private final LinkedBlockingQueue<Callable<?>> next = new LinkedBlockingQueue<>();
+        private final AtomicLong                   waited = new AtomicLong();
+        private final DelegatedContext<Member>     context;
+        private final DhtReconciliationService     reconciliation;
+        private volatile Function<Holdings, Update> answer = _ -> Update.getDefaultInstance();
+
+        @SuppressWarnings("unchecked")
+        private Rounds(View view) {
+            context = new DelegatedContext<>((Context<Member>) view.context());
+            var space = mock(KerlSpace.class);
+            when(space.populate(anyLong(), any(), any(), anyDouble())).thenAnswer(
+            invocation -> Holdings.newBuilder().setAfter((Position) invocation.getArgument(1)).build());
+            var link = mock(ReconciliationService.class);
+            when(link.reconcile(any())).thenAnswer(invocation -> answer.apply(invocation.getArgument(0)));
+            CommonCommunications<ReconciliationService, Reconciliation> comms = mock(CommonCommunications.class);
+            when(comms.connect(any())).thenAnswer(invocation -> {
+                asked.add(invocation.getArgument(0));
+                return link;
+            });
+            var scheduler = mock(ScheduledExecutorService.class);
+            when(scheduler.schedule(any(Callable.class), anyLong(), any())).thenAnswer(invocation -> {
+                TimeUnit unit = invocation.getArgument(2);
+                waited.addAndGet(unit.toNanos(invocation.getArgument(1)));
+                next.add(invocation.getArgument(0));
+                return null;
+            });
+            reconciliation = new DhtReconciliationService(() -> true, view.members().getFirst(), context, space, null,
+                                                          0.01, null, null, KerlDhtMetrics.noOp(),
+                                                          DigestAlgorithm.DEFAULT, scheduler);
+            reconciliation.bind(comms);
+            reconciliation.schedule(PERIOD);
+        }
+
+        private void change(Context<Member> view) {
+            reconciliation.nextView(view);
+            context.setContext(view);
+        }
+
+        private void clear() {
+            asked.clear();
+        }
+
+        /** @return the periods that are waited for after each of these rounds, in all */
+        private long run(int rounds) throws Exception {
+            var before = waited.get();
+            for (int i = 0; i < rounds; i++) {
+                var round = next.poll(10, TimeUnit.SECONDS);
+                assertNotNull(round, "no round follows");
+                round.call();
+                var following = next.poll(10, TimeUnit.SECONDS);
+                assertNotNull(following, "no round follows");
+                next.add(following);
+            }
+            return (waited.get() - before) / PERIOD.toNanos();
+        }
+    }
+
     private View view(int size) throws Exception {
         return view(size, size);
     }
@@ -314,11 +455,21 @@ public class ReconciliationScheduleTest {
             members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             context.activate(members.getLast());
         }
-        return new View(new StaticContext<Member>(context), members);
+        return new View(new StaticContext<Member>(context), members, cardinality);
     }
 
     /** The members of a context, and the reconciliation of the first of them */
-    private record View(StaticContext<Member> context, List<SigningMember> members) {
+    private record View(StaticContext<Member> context, List<SigningMember> members, int cardinality) {
+        /** The view after one has left */
+        private StaticContext<Member> without(Member gone) {
+            DynamicContext<Member> next = DynamicContext.<Member>newBuilder()
+                                                        .setpByz(0.1)
+                                                        .setCardinality(cardinality)
+                                                        .build();
+            members.stream().filter(m -> !m.equals(gone)).forEach(next::activate);
+            return new StaticContext<>(next);
+        }
+
         @SuppressWarnings("unchecked")
         private DhtReconciliationService reconciliation(Supplier<Boolean> started, KerlSpace space,
                                                         ScheduledExecutorService scheduler) {

@@ -10,7 +10,11 @@ ring, keep its log in an H2 database.
 - **A write** goes to those members and counts once a majority has taken it.
 - **A read** asks them, and takes the answer that a majority gives.
 - **Reconciliation** runs at an interval: a member compares what it should hold with another and fetches what it lacks.
-  This also moves the logs when the membership changes.
+  This also moves the logs when the membership changes. When members have left, one that may hold more than before asks all
+  others without waiting for the interval.
+- **Lost logs**: if all members that hold a log leave before another one has fetched it, the group does not have it any
+  more. That can happen only in a group with more members than hold each log. It is back when one of them comes back with
+  its store, or when somebody writes it again. Nothing reports the loss.
 - **Every member checks** an event before it stores it, by the rules in
   [ADR-0018](../docs/adr/0018-key-history-rules.md). An event of a delegated identifier counts only with the seal of its
   delegator.
