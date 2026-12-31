@@ -169,12 +169,12 @@ Add to your project's `pom.xml`:
   <dependency>
     <groupId>com.hellblazer.delos</groupId>
     <artifactId>fireflies</artifactId>
-    <version>0.5.7</version>
+    <version>0.5.8</version>
   </dependency>
   <dependency>
     <groupId>com.hellblazer.delos</groupId>
     <artifactId>stereotomy</artifactId>
-    <version>0.5.7</version>
+    <version>0.5.8</version>
   </dependency>
 </dependencies>
 ```
