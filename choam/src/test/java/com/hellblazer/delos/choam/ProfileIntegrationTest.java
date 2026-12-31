@@ -160,9 +160,9 @@ class ProfileIntegrationTest {
         assertThat(testPolicy.getMaxBackoff()).isEqualTo(Duration.ofSeconds(2));
         assertThat(testPolicy.getMultiplier()).isEqualTo(1.5);
 
-        // Production should have slower backoff
+        // Production should begin as soon as the default, and wait longer in the end
         var prodPolicy = prodBuilder.getSubmitPolicy();
-        assertThat(prodPolicy.getInitialBackoff()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(prodPolicy.getInitialBackoff()).isEqualTo(Duration.ofMillis(25));
         assertThat(prodPolicy.getMaxBackoff()).isEqualTo(Duration.ofSeconds(10));
         assertThat(prodPolicy.getMultiplier()).isEqualTo(2.0);
 

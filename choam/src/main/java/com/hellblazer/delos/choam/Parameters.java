@@ -913,7 +913,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                             .setMaxBackoff(Duration.ofSeconds(2))
                             .setMultiplier(1.5);
             } else if (profile.isProduction()) {
-                policyBuilder.setInitialBackoff(Duration.ofSeconds(1))
+                policyBuilder.setInitialBackoff(Duration.ofMillis(25))
                             .setMaxBackoff(Duration.ofSeconds(10))
                             .setMultiplier(2.0);
             } else {
