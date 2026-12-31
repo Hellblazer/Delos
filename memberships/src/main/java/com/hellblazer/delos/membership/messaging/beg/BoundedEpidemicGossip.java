@@ -99,6 +99,8 @@ public class BoundedEpidemicGossip {
     private final SigningMember                                    member;
     /** The position up to which this member needs no messages, or null */
     private final Supplier<Long>                                   reached;
+    /** For a new message: which members have it without gossip, and so are not passed it at once */
+    private final Function<ByteString, Predicate<Digest>>          supplied;
     private final BegMetrics                                       metrics;
     private final Parameters                                       params;
     private final Map<UUID, Consumer<Integer>>                     roundListeners  = new ConcurrentHashMap<>();
@@ -141,7 +143,18 @@ public class BoundedEpidemicGossip {
     public BoundedEpidemicGossip(Context<Member> context, SigningMember member, Parameters parameters,
                                  Router communications, BegMetrics metrics, MessageAdapter adapter,
                                  Supplier<Long> reached) {
+        this(context, member, parameters, communications, metrics, adapter, reached, _ -> _ -> false);
+    }
+
+    /**
+     * @param supplied for a new message, which members have it without gossip, as they make it themselves. It is not passed
+     *                 on to these at once. If one lacks it after all, it gets it in the rounds
+     */
+    public BoundedEpidemicGossip(Context<Member> context, SigningMember member, Parameters parameters,
+                                 Router communications, BegMetrics metrics, MessageAdapter adapter,
+                                 Supplier<Long> reached, Function<ByteString, Predicate<Digest>> supplied) {
         this.reached = reached;
+        this.supplied = supplied;
         this.params = parameters;
         this.context = context;
         this.member = member;
@@ -627,6 +640,7 @@ public class BoundedEpidemicGossip {
         while (pushed.size() > PUSHED_BEFORE) {
             pushed.pollFirst();
         }
+        var has = suppliedWith(state);
         var successors = context.successors(member.getId(), _ -> true, member);
         Collections.shuffle(successors);
         var chosen = new HashSet<Digest>();
@@ -635,9 +649,19 @@ public class BoundedEpidemicGossip {
             if (chosen.size() == PUSHED_TO) {
                 return;
             }
-            if (with != null && !with.equals(member) && chosen.add(with.getId())) {
+            if (with != null && !with.equals(member) && !has.test(with.getId()) && chosen.add(with.getId())) {
                 pushTo(with, successor.ring(), state);
             }
+        }
+    }
+
+    /** @return whether a member has the message. If that cannot be told, all are passed it: no copy of it is tried again */
+    private Predicate<Digest> suppliedWith(MessageBuffer.State state) {
+        try {
+            return supplied.apply(state.msg().getContent());
+        } catch (RuntimeException e) {
+            log.warn("Cannot tell who has message: {} on: {}", state.hash(), member.getId(), e);
+            return _ -> false;
         }
     }
 

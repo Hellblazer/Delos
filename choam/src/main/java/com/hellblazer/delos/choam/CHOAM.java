@@ -178,7 +178,7 @@ public class CHOAM implements ConsensusEngine {
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
                                             gossipAdapter(params.digestAlgorithm(), this::judge),
-                                            new AppliedHeight(blockChainState::getHead));
+                                            new AppliedHeight(blockChainState::getHead), new BlockMakers(this::isSeated));
         combine.registerHandler((_, messages) -> Threads.start(scheduler, () -> {
             if (!controlState.isStarted()) {
                 return;
@@ -1039,8 +1039,17 @@ public class CHOAM implements ConsensusEngine {
     /** The view and its committee are in place: gossip can tell of the blocks of this view whether they are genuine */
     private void present() {
         var view = blockChainState.getView();
-        presentView = new PresentView(view, committeeState.getCommittee(), seatsOf(view).size());
+        var seats = seatsOf(view);
+        var seated = seats.stream()
+                          .map(j -> Digest.from(j.getMember().getVm().getId()))
+                          .collect(Collectors.toUnmodifiableSet());
+        presentView = new PresentView(view, committeeState.getCommittee(), seats.size(), seated);
         Threads.start(scheduler, combine::recheck);
+    }
+
+    private boolean isSeated(Digest member) {
+        var present = presentView;
+        return present != null && present.seated.contains(member);
     }
 
     /**
@@ -2093,7 +2102,7 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /** The block that began the view this node is in, and the committee that certifies the blocks after it */
-    private record PresentView(HashedCertifiedBlock view, Committee committee, int seats) {
+    private record PresentView(HashedCertifiedBlock view, Committee committee, int seats, Set<Digest> seated) {
     }
 
     /** Blocks stored before they are applied, and the committee that certifies them, or null if they are to be validated */

@@ -66,7 +66,7 @@ import java.util.function.Supplier;
  * @param producer              producer parameters
  * @param mvBuilder             MVStore builder configuration
  * @param txnLimiterBuilder     transaction rate limiter builder
- * @param submitPolicy          exponential backoff policy for submissions
+ * @param submitPolicy          how long to wait before a transaction that no member took is offered again
  * @param checkpointSegmentSize checkpoint segment size in bytes
  * @param founding              who forms the genesis, and from what. Null on a member that is told its digest only
  * @param foundWithoutStore     whether to take part in the founding though the block store has no file, for tests only
@@ -817,9 +817,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         private int                              maxCheckpointSegments = 200;
         private MvStoreBuilder                   mvBuilder             = new MvStoreBuilder();
         private ProducerParameters               producer              = ProducerParameters.newBuilder().build();
+        // Short at first: most refusals are from a new committee, of which not all have begun
         private ExponentialBackoffPolicy.Builder submitPolicy          = ExponentialBackoffPolicy.newBuilder()
                                                                                                  .setInitialBackoff(
-                                                                                                 Duration.ofMillis(500))
+                                                                                                 Duration.ofMillis(25))
                                                                                                  .setJitter(0.2)
                                                                                                  .setMultiplier(1.6)
                                                                                                  .setMaxBackoff(
@@ -912,11 +913,11 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                             .setMaxBackoff(Duration.ofSeconds(2))
                             .setMultiplier(1.5);
             } else if (profile.isProduction()) {
-                policyBuilder.setInitialBackoff(Duration.ofSeconds(1))
+                policyBuilder.setInitialBackoff(Duration.ofMillis(25))
                             .setMaxBackoff(Duration.ofSeconds(10))
                             .setMultiplier(2.0);
             } else {
-                policyBuilder.setInitialBackoff(Duration.ofMillis(500))
+                policyBuilder.setInitialBackoff(Duration.ofMillis(25))
                             .setMaxBackoff(Duration.ofSeconds(5))
                             .setMultiplier(1.6);
             }
