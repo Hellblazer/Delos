@@ -21,7 +21,8 @@ import java.util.Optional;
 
 /**
  * Keeps the votes of one member in one context in a file. Do not restore an older copy of it: the member could then vote
- * for a second time. Without the file it is silent until the next view, which is safe.
+ * for a second time. Without the file it is another run, and its votes do not count until a view lists that one, which is
+ * safe.
  * <p>
  * One process has the file at a time, from when it loads the votes until it closes this or ends. Another one finds nothing
  * and can store nothing, and so it is silent. This holds on one host only.

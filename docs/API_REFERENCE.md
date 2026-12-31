@@ -568,12 +568,17 @@ BootstrapResult retryRegistration(Credentials credentials, Duration timeout)
 
 **Properties**:
 - **Byzantine-Safe**: Requires threshold of witness signatures
-- **Replay-Protected**: Prevents replay attacks
+- **Replay-Protected**: Only the identifier that the credentials are for can register with them, see below
 - **Timestamp-Validated**: Clock skew tolerance
 
 **Integration Notes**:
 - Used at cluster startup for node authentication
-- Credentials are cached to prevent replay
+- `register` compares the caller with the identifier in the credentials. A router with MTLS and a validator that goes by the
+  key logs (`StereotomyValidator`) has the caller prove that it has keys of this identifier. With
+  `CertificateValidator.NONE`, or a router without TLS, the caller only claims it. Then whoever has the credentials can
+  use them with another member while the nonce is young
+- Each member also refuses credentials that it has taken before, as long as its cache has them. The members do not tell each
+  other, so the same applicant can register again with another one, which admits nobody else
 - Timestamp tolerance: 5 seconds (default)
 
 **Example**:

@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.thoth;
 
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DelegatedContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -29,9 +30,11 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -41,10 +44,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Manages DHT reconciliation protocol — both server-side (responding to reconcile requests)
@@ -54,6 +59,12 @@ import java.util.stream.Collectors;
  * other member, each in turn, for what it lacks of one stretch of the identifiers that it holds. The one asked answers
  * with what it has stored, whether or not it still holds those: when a change of the view replaces all the holders of an
  * identifier, only the former ones have it. Where the next request to that member starts is kept for it.
+ * <p>
+ * When members have left, any of the others may hold more than before. Each then asks all others for what they have, with
+ * {@link #PACE} rounds in a period, from one or two periods after the change on. This has limits: {@link #REQUESTS},
+ * {@link #TRIES}, and one of the others that does not have the new view by then answers by the one before. What is missed is
+ * left to the turns. What only members had that left before they were asked is lost to the others, until one of them comes
+ * back with its store or somebody writes it again.
  * <p>
  * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events, of I
  * identifiers stored, and is answered with D bytes: it goes once through them in about
@@ -73,6 +84,12 @@ class DhtReconciliationService implements Reconciliation {
      * answer holds one connection of the pool while it reads its stretch.
      */
     static final int SPARE_ANSWERS = 2;
+    /** The rounds in one period while there are some to be asked at once, so that this costs no more in a large group */
+    static final int PACE          = 32;
+    /** How often one of the others is asked at once after members have left, before it is left to its turn */
+    static final int REQUESTS      = 64;
+    /** How often in a row one that does not answer is asked at once */
+    static final int TRIES         = 3;
     /** The whole logs that are asked for in one round, at most */
     static final int WHOLE_LOGS    = 4;
 
@@ -97,6 +114,19 @@ class DhtReconciliationService implements Reconciliation {
     // where the next request to each of the others starts, and who was asked last: used only while a round is held
     private final Map<Digest, Position>                                        cursors   = new HashMap<>();
     private       Digest                                                       asked;
+    // members have left since the last round
+    private final AtomicBoolean                                                left      = new AtomicBoolean();
+    // all of these are used only while a round is held. Those that are still to be asked at once, and those of them that
+    // are left in this sweep
+    private final Map<Digest, Pass>                                            toAsk     = new HashMap<>();
+    private final Deque<Digest>                                                sweep     = new ArrayDeque<>();
+    private       boolean                                                      unanswered;
+    // how long until the others are taken to have the new view, or 0, and whether there was one more since
+    private       long                                                         due;
+    private       boolean                                                      again;
+    // the changes of the view for which the others were to be asked at once
+    private       int                                                          changes;
+    private volatile boolean                                                   hasView;
     private volatile Future<?>                                                 next;
 
     // Late-bound: set after construction to break circular dependency with communications.create()
@@ -177,6 +207,10 @@ class DhtReconciliationService implements Reconciliation {
      * Run a round every period, the next one a period after the last has ended, however that one ended
      */
     void schedule(Duration period) {
+        schedule(period, period);
+    }
+
+    private void schedule(Duration period, Duration wait) {
         if (!isStarted.get()) {
             return;
         }
@@ -184,13 +218,13 @@ class DhtReconciliationService implements Reconciliation {
             // the round blocks, and the scheduler's one thread also drives the reads and writes of the DHT
             next = scheduler.schedule(() -> Thread.ofVirtual().start(() -> {
                 try {
-                    reconcile();
+                    reconcile(period, wait);
                 } catch (Throwable e) {
                     log.warn("Reconciliation failed on: {}", member.getId(), e);
                 } finally {
-                    schedule(period);
+                    schedule(period, isAtOnce() ? period.dividedBy(PACE) : period);
                 }
-            }), period.toNanos(), TimeUnit.NANOSECONDS);
+            }), wait.toNanos(), TimeUnit.NANOSECONDS);
         } catch (RejectedExecutionException e) {
             log.trace("Stopped on: {}", member.getId(), e);
         }
@@ -215,7 +249,7 @@ class DhtReconciliationService implements Reconciliation {
         }
     }
 
-    private void reconcile() {
+    private void reconcile(Duration period, Duration waited) {
         round.lock();
         try {
             if (!isStarted.get()) {
@@ -227,22 +261,43 @@ class DhtReconciliationService implements Reconciliation {
                                 .sorted(Comparator.comparing(Member::getId))
                                 .toList();
             if (others.isEmpty()) {
+                toAsk.clear();
+                sweep.clear();
                 return;
             }
-            var peer = others.stream()
-                             .filter(m -> m.getId().compareTo(asked) > 0)
-                             .findFirst()
-                             .orElse(others.getFirst());
+            var ids = others.stream().map(Member::getId).collect(Collectors.toSet());
+            cursors.keySet().retainAll(ids);
+            toAsk.keySet().retainAll(ids);
+            sweep.retainAll(ids);
+            if (due > 0) {
+                due -= waited.toNanos();
+                if (due <= 0) {
+                    askAll(ids);
+                    due = again ? period.toNanos() : 0;
+                    again = false;
+                }
+            }
+            if (left.getAndSet(false)) {
+                // The others may not have the view yet, and answer by the one before. A change does not put off the one
+                // before it, or members that leave one after the other would put it off for good
+                if (due > 0) {
+                    again = true;
+                } else {
+                    due = period.toNanos();
+                }
+            }
+            var peer = nextOf(others);
             asked = peer.getId();
-            cursors.keySet().retainAll(others.stream().map(Member::getId).collect(Collectors.toSet()));
             var startNanos = System.nanoTime();
+            var answer = Answer.NONE;
             try (var link = reconcileComms.connect(peer)) {
                 if (link != null) {
-                    pull(link, peer);
+                    answer = pull(link, peer);
                 }
             } catch (IOException e) {
                 log.debug("Error reconciling with: {} on: {}", peer.getId(), member.getId(), e);
             } finally {
+                answered(peer.getId(), answer);
                 dhtMetrics.recordReconciliationLatency(System.nanoTime() - startNanos);
             }
         } finally {
@@ -250,7 +305,81 @@ class DhtReconciliationService implements Reconciliation {
         }
     }
 
-    private void pull(ReconciliationService link, Member peer) {
+    /**
+     * The view is to change. If members have left, this one may hold identifiers from now on that only one of the others
+     * still has. It does not wait for the turn of each then, as that one may leave too: see {@link #isAtOnce}.
+     */
+    void nextView(Context<Member> next) {
+        // nobody knows how long a member was away before its first view
+        if (!hasView || mayHoldMore(next)) {
+            hasView = true;
+            left.set(true);
+        }
+    }
+
+    /**
+     * A member that joins never makes another one hold more. One that leaves can do so to any: the one that takes its place
+     * on a ring is passed over on the next one, if it was chosen there, and so on.
+     */
+    private boolean mayHoldMore(Context<Member> next) {
+        return !context.isMember(member) || next.getRingCount() > context.getRingCount()
+        || context.allMembers().anyMatch(m -> !next.isMember(m));
+    }
+
+    /**
+     * Ask each of the others for all that it has. One that is being asked already goes on to the end, and then once more
+     * from the start, as this member may want more now of what it was past.
+     */
+    private void askAll(Set<Digest> others) {
+        changes++;
+        others.forEach(id -> {
+            var from = cursors.getOrDefault(id, Position.getDefaultInstance());
+            var pass = toAsk.computeIfAbsent(id, _ -> new Pass(
+            from.equals(Position.getDefaultInstance()) ? changes : changes - 1));
+            pass.requests = 0;
+        });
+    }
+
+    /** @return the one whose turn it is: of those to be asked at once if there are any, or else of all */
+    private Member nextOf(List<Member> others) {
+        if (!toAsk.isEmpty()) {
+            if (sweep.isEmpty()) {
+                // from the one after the last, so that the members do not all start with the same one
+                Stream.concat(others.stream().filter(m -> m.getId().compareTo(asked) > 0),
+                              others.stream().filter(m -> m.getId().compareTo(asked) <= 0))
+                      .map(Member::getId)
+                      .filter(toAsk::containsKey)
+                      .forEach(sweep::add);
+                unanswered = false;
+            }
+            var id = sweep.removeFirst();
+            return others.stream().filter(m -> m.getId().equals(id)).findFirst().orElseThrow();
+        }
+        return others.stream().filter(m -> m.getId().compareTo(asked) > 0).findFirst().orElse(others.getFirst());
+    }
+
+    private void answered(Digest peer, Answer answer) {
+        if (answer == Answer.NONE) {
+            unanswered = true;
+        }
+        toAsk.computeIfPresent(peer, (_, pass) -> pass.goesOn(answer, changes) ? pass : null);
+    }
+
+    /**
+     * After members have left, each of the others is asked for all that it has, with a part of a period between the rounds.
+     * A sweep asks each of them once. If one has not answered, the next sweep is a period later.
+     */
+    private boolean isAtOnce() {
+        round.lock();
+        try {
+            return !toAsk.isEmpty() && !(sweep.isEmpty() && unanswered);
+        } finally {
+            round.unlock();
+        }
+    }
+
+    /** @return how much of what the peer has it was asked about by now */
+    private Answer pull(ReconciliationService link, Member peer) {
         var holdings = kerlSpace.populate(Entropy.nextBitsStreamLong(),
                                           cursors.getOrDefault(peer.getId(), Position.getDefaultInstance()),
                                           heldBy(member), fpr);
@@ -258,12 +387,19 @@ class DhtReconciliationService implements Reconciliation {
         cursors.put(peer.getId(), KerlSpace.next(holdings, Update.getDefaultInstance(), digestAlgorithm));
         var update = link.reconcile(holdings);
         if (update == null || !isStarted.get()) {
-            return;
+            return Answer.NONE;
         }
         // on to the next stretch whatever becomes of this one's events: what is not taken is found again next time round
-        cursors.put(peer.getId(), KerlSpace.next(holdings, update, digestAlgorithm));
+        var cursor = KerlSpace.next(holdings, update, digestAlgorithm);
+        cursors.put(peer.getId(), cursor);
+        var answer = Answer.PART;
+        if (update.hasReached() && cursor.equals(holdings.getAfter())) {
+            answer = Answer.NONE; // it is busy, or has got no further
+        } else if (cursor.equals(Position.getDefaultInstance())) {
+            answer = Answer.ALL;
+        }
         if (update.getEventsCount() == 0) {
-            return;
+            return answer;
         }
         reconcileLog.trace("Received: {} events in reconciliation from: {} on: {}", update.getEventsCount(),
                            link.getMember().getId(), member.getId());
@@ -273,6 +409,7 @@ class DhtReconciliationService implements Reconciliation {
         // of the other may have a rotation that is never taken here
         Entropy.secureShuffle(lacking);
         lacking.stream().limit(WHOLE_LOGS).forEach(identifier -> pullLog(link, identifier));
+        return answer;
     }
 
     private void pullLog(ReconciliationService link, Identifier identifier) {
@@ -327,5 +464,38 @@ class DhtReconciliationService implements Reconciliation {
         }).toList();
         var validated = validationPipeline.validateReconciliationBatch(wanted, from);
         return validated.isEmpty() ? Collections.emptySet() : kerlSpace.update(conflicts.settle(validated), kerl);
+    }
+
+    private enum Answer {
+        /** To the end of what the peer has */
+        ALL,
+        /** To somewhere before the end */
+        PART,
+        /** It did not answer, or not now */
+        NONE
+    }
+
+    /** One of the others that is asked at once */
+    private static class Pass {
+        /** The change of the view since which it was asked from the start */
+        private int since;
+        private int requests;
+        private int unanswered;
+
+        private Pass(int since) {
+            this.since = since;
+        }
+
+        /** @return whether it is to be asked again at once */
+        private boolean goesOn(Answer answer, int changes) {
+            unanswered = answer == Answer.NONE ? unanswered + 1 : 0;
+            if (answer == Answer.ALL) {
+                if (since == changes) {
+                    return false;
+                }
+                since = changes; // from the start, where the cursor is now
+            }
+            return ++requests < REQUESTS && unanswered < TRIES;
+        }
     }
 }
