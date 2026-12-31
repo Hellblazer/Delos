@@ -138,7 +138,8 @@ The naming reflects what the protocol provides:
 - Where messages have an order, a member can say up to which position it needs none, and is not sent those. It passes on
   only what it was sent
 - Where messages have an order, the first at a position is passed on to three others as it comes in, and does not wait for
-  the next round. A member keeps five genuine messages of a position at most, besides its own
+  the next round. Whoever uses the gossip can name those that have a message already, and they are left out. A member keeps
+  five genuine messages of a position at most, besides its own
 
 ### Implementation
 

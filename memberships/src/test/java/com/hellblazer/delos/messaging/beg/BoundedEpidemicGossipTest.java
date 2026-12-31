@@ -324,6 +324,48 @@ class BoundedEpidemicGossipUnitTest {
         assertThat(received).contains("1<40");
     }
 
+    /** A member that has the message already is not sent it. The others do not wait for a round because of it */
+    @Test
+    void aNewMessageIsNotPassedOnToThoseThatHaveIt() throws Exception {
+        var received = new ConcurrentLinkedQueue<String>();
+        var prefix = UUID.randomUUID().toString();
+        var four = members.subList(0, 4);
+        var group = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, new ArrayList<Member>(four), 3);
+        for (int i = 0; i < four.size(); i++) {
+            var router = new LocalServer(prefix, four.get(i)).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var to = i;
+            var adapter = new BoundedEpidemicGossip.MessageAdapter(_ -> Verdict.GENUINE, DigestAlgorithm.DEFAULT::digest,
+                                                                   _ -> List.of(), (_, any) -> any,
+                                                                   AgedMessageOrBuilder::getContent, null,
+                                                                   any -> Long.valueOf(textOf(any).trim()));
+            // the last member has those with an even number
+            var gossip = new BoundedEpidemicGossip(group, four.get(i), Parameters.newBuilder().build(), router, null,
+                                                   adapter, () -> null, any -> {
+                if (textOf(any).trim().equals("7")) {
+                    throw new IllegalArgumentException("cannot tell who has this one");
+                }
+                return id -> four.getLast().getId().equals(id) && Integer.parseInt(textOf(any).trim()) % 2 == 0;
+            });
+            gossip.registerHandler(
+            (_, messages) -> messages.forEach(m -> received.add(to + "<" + textOf(m.content()).trim())));
+            broadcasters.add(gossip);
+        }
+        broadcasters.forEach(b -> b.start(Duration.ofMinutes(10)));
+        assertThat(Utils.waitForCondition(20_000, () -> broadcasters.stream()
+                                                                    .allMatch(b -> !b.recentContacts().isEmpty()))).isTrue();
+        var expected = new ArrayList<String>();
+        for (int n = 1; n < 21; n++) {
+            broadcasters.getFirst().publish(numbered(n, 10));
+            for (int to = 1; to < (n % 2 == 0 ? 3 : 4); to++) {
+                expected.add(to + "<" + n);
+            }
+        }
+        Utils.waitForCondition(20_000, () -> received.containsAll(expected));
+        assertThat(received).containsExactlyInAnyOrderElementsOf(expected);
+    }
+
     /** The members may change at that moment */
     @Test
     void isDeliveredEvenIfItCannotBePassedOn() throws Exception {
