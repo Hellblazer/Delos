@@ -122,6 +122,38 @@ public class SessionTest {
         assertNotKept(session, session.submit(TXN, null));
     }
 
+    /** With the default pauses. The members of a new committee do not all begin at once, and until then they refuse */
+    @Test
+    public void aRefusedTransactionIsOfferedAgainSoon() throws Exception {
+        var clock = new Clockless();
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.NO_COMMITTEE).build(), clock,
+                              new Parameters.LimiterBuilder(), Parameters.newBuilder().getSubmitPolicy());
+        session.submit(TXN, Duration.ofMinutes(1));
+
+        var waited = Duration.ZERO;
+        var offers = 0;
+        while (waited.toMillis() < 100) {
+            waited = waited.plus(refusedAgain(clock));
+            offers++;
+        }
+        assertTrue(waited.toMillis() < 200, "a committee there after 100 ms is asked after: " + waited);
+
+        // but members that go on refusing are left in peace
+        var pause = Duration.ZERO;
+        while (offers++ < 10) {
+            pause = refusedAgain(clock);
+        }
+        assertTrue(pause.toMillis() > 1_000, "still asked after: " + pause);
+        session.cancelAll();
+    }
+
+    /** @return the pause before the offer that was made now */
+    private static Duration refusedAgain(Clockless clock) throws Exception {
+        var next = clock.nextBackoff();
+        next.getValue().call();
+        return next.getKey();
+    }
+
     /** One member can be faulty, and it can be asked any number of times */
     @Test
     public void aRefusalByOneMemberDoesNotEndTheSubmission() throws Exception {
@@ -823,6 +855,15 @@ public class SessionTest {
 
     private Session session(Function<SubmittedTransaction, SubmitResult> service, ScheduledExecutorService scheduler,
                             Parameters.LimiterBuilder limiter) throws Exception {
+        // up to 2.4 s, so that Clockless never takes a pause for OFFER_AGAIN
+        return session(service, scheduler, limiter, ExponentialBackoffPolicy.newBuilder()
+                                                                            .setInitialBackoff(Duration.ofMillis(500))
+                                                                            .setMaxBackoff(Duration.ofSeconds(2)));
+    }
+
+    private Session session(Function<SubmittedTransaction, SubmitResult> service, ScheduledExecutorService scheduler,
+                            Parameters.LimiterBuilder limiter, ExponentialBackoffPolicy.Builder pauses)
+    throws Exception {
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
@@ -830,10 +871,7 @@ public class SessionTest {
         new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
         var params = Parameters.newBuilder()
                                .setTxnLimiterBuilder(limiter)
-                               // up to 2.4 s, so that Clockless never takes a pause for OFFER_AGAIN
-                               .setSubmitPolicy(ExponentialBackoffPolicy.newBuilder()
-                                                                        .setInitialBackoff(Duration.ofMillis(500))
-                                                                        .setMaxBackoff(Duration.ofSeconds(2)))
+                               .setSubmitPolicy(pauses)
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
                                                        .setMember(member)
