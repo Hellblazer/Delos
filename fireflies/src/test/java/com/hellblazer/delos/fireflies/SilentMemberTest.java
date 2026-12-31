@@ -89,6 +89,8 @@ public class SilentMemberTest {
     @Test
     public void theOthersGoOn() throws Exception {
         start(4, Duration.ofMillis(10));
+        var last = views.getLast();
+        var epoch = last.stable(() -> last.getNode().getEpoch()); // see aMemberThatMissesSomeCallsIsNotAccused
         silent.set(true);
         var others = others();
         var before = others.stream().map(View::currentRound).toList();
@@ -97,10 +99,7 @@ public class SilentMemberTest {
             var rounds = others.get(i).currentRound() - before.get(i);
             assertTrue(rounds > 50, "rounds of: " + i + " in 3 seconds: " + rounds);
         }
-        var id = members.getLast().getId();
-        assertTrue(Utils.waitForCondition(60_000, () -> others.stream().anyMatch(
-        v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id))
-        || v.getContext().getMember(id) == null)), "nobody accuses the silent member");
+        assertTrue(Utils.waitForCondition(60_000, () -> isAccused(last, epoch)), "nobody accuses the silent member");
     }
 
     /** Members can have different settings. They shun a dead one at different times, and agree all the same */
@@ -130,11 +129,10 @@ public class SilentMemberTest {
     public void theTimeForACallCanBeSet() throws Exception {
         parameters.setCallTimeout(Duration.ofMillis(300));
         start(4, Duration.ofMillis(10));
+        var last = views.getLast();
+        var epoch = last.stable(() -> last.getNode().getEpoch());
         silent.set(true);
-        var id = members.getLast().getId();
-        assertTrue(Utils.waitForCondition(4_000, () -> others().stream().anyMatch(
-        v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id)))),
-                   "nobody accuses the silent member in time");
+        assertTrue(Utils.waitForCondition(4_000, () -> isAccused(last, epoch)), "nobody accuses the silent member in time");
     }
 
     /** What it does not answer is asked again on another connection, and it answers that */
@@ -667,6 +665,19 @@ public class SilentMemberTest {
         assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
                                                              .allMatch(v -> v.getContext().activeCount() == size)
         && views.stream().map(View::getCurrentViewId).distinct().count() == 1), "not in one view");
+    }
+
+    /**
+     * The silent member still calls the others, hears from them that it is accused, and rebuts within some 10 ms. That is
+     * easily missed, but the epoch of its note tells of it afterwards.
+     *
+     * @param epoch - of its note, before it was silent
+     */
+    private boolean isAccused(View member, long epoch) {
+        var id = member.getNode().getId();
+        return member.getNode().getEpoch() > epoch || others().stream().anyMatch(
+        v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id))
+        || v.getContext().getMember(id) == null);
     }
 
     /** Start a view of the member. The last of the views and what closes it are its */
