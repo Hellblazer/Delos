@@ -206,6 +206,8 @@ stateDiagram-v2
 4. **Await view keys**: Wait for at least 2/3+1 of next View's members to propose their ephemeral keys
 5. **Emit Reconfiguration block**: Finalize view change with next committee's keys, and with a random draw that picks the committee after it
 
+If a member of the current committee is gone from the Fireflies view, the view ends early, and if one of the next committee is, that is chosen again. See [ADR-0017](../docs/adr/0017-member-selection.md).
+
 The block production for each view is blocked until View consensus happens within the current Committee. Once a View has been selected, the Assemble block provides the signal to the joining members of the next committee to start the Join process.
 
 CHOAM uses **ephemeral keys** for each member per view and the Join protocol is the process of collecting these keys from the next View's members and recording these keys in the corresponding Reconfiguration block produced at the end of processing for this view. The emitting of the Reconfiguration block is the end of the current view. The processing of the Reconfiguration block is the beginning of the processing of the next View.

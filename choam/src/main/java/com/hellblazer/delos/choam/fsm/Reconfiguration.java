@@ -61,6 +61,11 @@ public interface Reconfiguration {
                 context().convened();
             }
         }, CERTIFICATION {
+            @Override
+            public Transitions givenUp() {
+                return GATHER;
+            }
+
             // We have a full complement of the committee view proposals
             @Override
             public Transitions certified() {
@@ -86,6 +91,11 @@ public interface Reconfiguration {
             }
         }, GATHER {
             @Override
+            public Transitions givenUp() {
+                return null;
+            }
+
+            @Override
             public Transitions chill() {
                 return CHILLIN;
             }
@@ -108,6 +118,11 @@ public interface Reconfiguration {
                 return null;
             }
         }, CHILLIN {
+            @Override
+            public Transitions givenUp() {
+                return GATHER;
+            }
+
             @Override
             public Transitions countdownCompleted() {
                 return certified();
@@ -168,6 +183,11 @@ public interface Reconfiguration {
             }
 
             @Override
+            public Transitions givenUp() {
+                return null;
+            }
+
+            @Override
             public Transitions proposed() {
                 return null;
             }
@@ -182,6 +202,12 @@ public interface Reconfiguration {
                 context().failed();
             }
         }, RECONFIGURED {
+            // A member that was chosen is gone, and there is still time to choose again
+            @Override
+            public Transitions givenUp() {
+                return GATHER;
+            }
+
             // A join may arrive after the assembly has its slate
             @Override
             public Transitions checkAssembly() {
@@ -253,6 +279,10 @@ public interface Reconfiguration {
 
         default Transitions failed() {
             return Reconfigure.PROTOCOL_FAILURE;
+        }
+
+        default Transitions givenUp() {
+            throw fsm().invalidTransitionOn();
         }
 
         default Transitions proposed() {

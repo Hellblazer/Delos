@@ -54,6 +54,10 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * they know by then. An epoch ends only when a quorum has moved consensus on: the majority, and no clock, decides that a
  * member is too slow. Each wait is twice as long as the one before, and until there is another choice the committee
  * chosen last can still complete.
+ * <p>
+ * Members can also be gone from the group, which more members of the committee than can be faulty have to say, see
+ * {@link GoneMembers}. No key is waited for from those. If one of the chosen committee is gone, that is given up while there
+ * is time, and the members choose again: a committee with a dead member from its beginning tolerates a fault less.
  *
  * @author hal.hildebrand
  */
@@ -75,6 +79,8 @@ public class ViewAssembly {
     static final         int                           KEYS_WAIT     = 12;
     /* New attempts, without news of the membership, after which more of them in haste are of little use */
     static final         int                           LAST_IN_HASTE = 6;
+    /* Choices given up in a view because a member is gone, as long as enough others are left */
+    static final         int                           MOST_GIVEN_UP = 2;
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -104,6 +110,9 @@ public class ViewAssembly {
     private volatile     Digest                        newest;
     private              int                           wait          = FIRST_WAIT; // epochs until the next attempt
     private              long                          number; // of the last proposal of this member
+    private final        GoneMembers                   members;
+    private              int                           timesGivenUp;
+    private volatile     boolean                       givenUp; // the committee chosen last, so it cannot complete
 
     /**
      * @param cut         where the rings are cut to pick the committee, in the first attempt
@@ -116,6 +125,7 @@ public class ViewAssembly {
         this.cut = Objects.requireNonNull(cut);
         this.publisher = publisher;
         this.onConsensus = onConsensus;
+        members = new GoneMembers((vc.roster().size() - 1) / 3);
 
         final Fsm<Reconfiguration, Transitions> fsm = Fsm.construct(new Recon(), Transitions.class,
                                                                     Reconfigure.AWAIT_ASSEMBLY, true);
@@ -172,6 +182,13 @@ public class ViewAssembly {
             relayed(join);
             return join;
         }));
+        asses.stream()
+             .flatMap(a -> a.getGoneList().stream())
+             .filter(SignedGone::hasGone)
+             .forEach(gone -> view.wellFormed("list of members gone", () -> {
+                 said(gone);
+                 return gone;
+             }));
         if (selected != null && !joinz.isEmpty()) {
             transitions.checkAssembly();
         }
@@ -223,6 +240,30 @@ public class ViewAssembly {
                   views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(), from,
                   params().member().getId());
         viewProposals.merge(from, views, (held, v) -> v.getNumber() > held.getNumber() ? v : held);
+    }
+
+    private void said(SignedGone signed) {
+        var gone = signed.getGone();
+        var by = Digest.from(gone.getMember());
+        if (!nextViewId.equals(Digest.from(gone.getVid())) || !view.validate(signed)) {
+            log.warn("Invalid list of members gone, from: {} on: {}", by, params().member().getId());
+            return;
+        }
+        members.said(by, gone);
+    }
+
+    /** Whether members of this committee are gone, so that it is to end as soon as there is another */
+    boolean hasLostSeats() {
+        return members.gone().stream().anyMatch(view.roster()::containsKey);
+    }
+
+    /** Whether more members will count as gone with the next epoch */
+    boolean hasNews() {
+        return members.hasNews();
+    }
+
+    /** The committee chosen last will not take over, though it may have been settled */
+    protected void givenUp() {
     }
 
     boolean complete() {
@@ -295,6 +336,17 @@ public class ViewAssembly {
      * join, and too few have.
      */
     void newEpoch() {
+        newEpoch(true);
+    }
+
+    /** @param canChoose whether there is time to choose the next committee again, also if it was settled */
+    void newEpoch(boolean canChoose) {
+        members.newEpoch();
+        if (canChoose && isToBeGivenUp()) {
+            giveUp();
+        } else if (countdown.get() > 1 && isNobodyToWaitFor()) {
+            countdown.set(1);
+        }
         var again = voted;
         var current = countdown.decrementAndGet();
         if (current == 0) {
@@ -312,11 +364,7 @@ public class ViewAssembly {
                 vote();
             }
         } else if (lacksKeys() && --wait <= 0) {
-            attempt++;
-            cut = null;
-            countInVain();
-            electing = true;
-            viewProposals.clear();
+            chooseAgain();
             log.info("Too few keys: {} required: {} for: {} choosing again, attempt: {} on: {}",
                      proposals.keySet().stream().sorted().toList(), required(), nextViewId, attempt,
                      params().member().getId());
@@ -336,6 +384,43 @@ public class ViewAssembly {
         return vain > LAST_IN_HASTE && (selected == null || lacksKeys()) && Objects.equals(newest, newest());
     }
 
+    /** Whether members of the committee chosen last are gone. Not if the members vote on another already */
+    private boolean isToBeGivenUp() {
+        if (selected == null || isElecting()) {
+            return false;
+        }
+        var gone = Sets.intersection(selected.assembly, members.gone()).size();
+        return gone > 0 && (timesGivenUp < MOST_GIVEN_UP || selected.assembly.size() - gone < required());
+    }
+
+    private void giveUp() {
+        log.info("Members gone: {} of the next committee: {} for: {} choosing again, attempt: {} on: {}",
+                 Sets.intersection(selected.assembly, members.gone()), selected, nextViewId, attempt + 1,
+                 params().member().getId());
+        timesGivenUp++;
+        givenUp = true;
+        slate.clear();
+        givenUp();
+        countdown.set(-1);
+        chooseAgain();
+        transitions.givenUp();
+    }
+
+    private void chooseAgain() {
+        attempt++;
+        cut = null;
+        countInVain();
+        electing = true;
+        viewProposals.clear();
+    }
+
+    /** Whether there are enough keys, and those still lacking are of members that are gone */
+    private boolean isNobodyToWaitFor() {
+        return selected != null && !lacksKeys() && selected.assembly.stream()
+                                                                    .filter(id -> !proposals.containsKey(id))
+                                                                    .allMatch(members.gone()::contains);
+    }
+
     private void countInVain() {
         var now = newest();
         vain = Objects.equals(newest, now) ? vain + 1 : 1;
@@ -349,7 +434,7 @@ public class ViewAssembly {
 
     /** Whether the committee chosen last has too few keys to complete */
     private boolean lacksKeys() {
-        return selected != null && proposals.size() < required();
+        return selected != null && (givenUp || proposals.size() < required());
     }
 
     /** Whether the proposals of views count. Not if the committee chosen has got its keys while there was another vote */
@@ -379,6 +464,7 @@ public class ViewAssembly {
     /** Offer what this member has to say and has not been ordered. It may have been lost at the end of an epoch */
     void offerAgain() {
         var mid = params().member().getId();
+        tellOfGone();
         if (isElecting() && cut != null) {
             var views = views();
             var ordered = viewProposals.get(mid);
@@ -403,6 +489,40 @@ public class ViewAssembly {
     }
 
     /**
+     * Tell the others which members of this committee and of the next are not in the newest view of the group that this
+     * member knows, if that is not what it said last. Nothing is gained by it if there are too few for another committee.
+     * <p>
+     * This member may be behind, so that some of them are not in its view yet. They are gone only if it has known them.
+     */
+    void tellOfGone() {
+        var newest = view.pendingViews().last();
+        if (newest == null) {
+            return;
+        }
+        var last = members.lastOf(params().member().getId());
+        var before = last == null ? Set.<Digest>of() : last.gone();
+        var chosen = selected;
+        var gone = Stream.concat(view.roster().keySet().stream(),
+                                 chosen == null ? Stream.<Digest>of() : chosen.assembly.stream())
+                         .filter(id -> !newest.context().isMember(id))
+                         .filter(id -> before.contains(id) || view.hasKnown(id))
+                         .collect(Collectors.toCollection(TreeSet::new));
+        if (gone.equals(before) || !isCommittee(newest.getView(nextViewId))) {
+            return;
+        }
+        var list = Gone.newBuilder()
+                       .setMember(params().member().getId().toDigeste())
+                       .setVid(nextViewId.toDigeste())
+                       .setNumber(last == null ? 1 : last.number() + 1)
+                       .addAllGone(gone.stream().map(Digest::toDigeste).toList())
+                       .build();
+        log.info("Not in the group any more: {} on: {}", gone, params().member().getId());
+        publisher.accept(Assemblies.newBuilder()
+                                   .addGone(SignedGone.newBuilder().setGone(list).setSignature(view.sign(list).toSig()))
+                                   .build());
+    }
+
+    /**
      * Seat the committee of the chosen view as the proposals have it. More members than can be faulty have proposed the
      * very same view in this attempt, so a correct member has found this committee and majority. This member may not know
      * that view, nor all of its members.
@@ -412,10 +532,15 @@ public class ViewAssembly {
                              winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toUnmodifiableSet()),
                              winner.getMajority());
         var previous = selected;
+        var again = givenUp;
+        givenUp = false;
         electing = false;
-        wait = Math.min(LONGEST_WAIT, FIRST_WAIT << Math.min(attempt, 16));
+        wait = Math.min(LONGEST_WAIT, FIRST_WAIT << Math.min(attempt - timesGivenUp, 16));
         if (previous != null && previous.assembly.equals(chosen.assembly)) {
             log.debug("Selected the same: {} attempt: {} on: {}", chosen, attempt, params().member().getId());
+            if (again) {
+                transitions.checkAssembly();
+            }
             return;
         }
         proposals.clear();
@@ -437,10 +562,10 @@ public class ViewAssembly {
     }
 
     private boolean checkAssembly() {
-        if (selected == null) {
+        if (selected == null || givenUp) {
             return false;
         }
-        if (proposals.size() == selected.assembly.size()) {
+        if (proposals.size() == selected.assembly.size() || isNobodyToWaitFor()) {
             transitions.certified();
             return true;
         }
@@ -609,7 +734,7 @@ public class ViewAssembly {
         @Override
         public void certify() {
             countdown.set(-1);
-            if (proposals.size() == selected.assembly.size()) {
+            if (proposals.size() == selected.assembly.size() || isNobodyToWaitFor()) {
                 log.info("Certifying: {} majority: {} of: {} slate: {}  on: {}", nextViewId, selected.majority,
                          nextViewId, proposals.keySet().stream().sorted().toList(), params().member().getId());
                 transitions.certified();
@@ -624,7 +749,7 @@ public class ViewAssembly {
             if (ViewAssembly.this.checkAssembly()) {
                 return;
             }
-            if (proposals.size() >= required()) {
+            if (selected != null && !lacksKeys()) {
                 transitions.chill();
             } else {
                 log.trace("Check assembly: {} on: {}", proposals.size(), params().member().getId());

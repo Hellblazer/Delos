@@ -4,7 +4,7 @@
 
 Implemented; provisionally accepted by the owner on 2026-12-25, review to come. The rule for seats without a consensus key was decided by the owner on 2026-12-23 (PR 119 decision 1): the committee keeps every seat, and it forms when the keyed seats reach quorum. That part is accepted as built. Choosing the next committee again was added after the provisional acceptance, and is not part of it. The owner decided its principle on 2026-12-25: the majority decides who is too slow, by the progress of consensus. The numbers of epochs, and which membership a later choice is made from, were not decided by the owner.
 
-The owner approved building the draw that picks a committee on 2026-12-30.
+The draw that picks a committee and the early end of a term were added in December 2026.
 
 ## Context
 
@@ -68,7 +68,7 @@ A reconfiguration names every seat of its committee, and the committee keeps all
 
 The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys, with the majority named in the chosen view (`ViewAssembly.required`). A block is accepted only if more certifications verify than the tolerance level of the node's context (`Committee.validate`).
 
-With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. A selected member that does not return keeps its seat until a later rotation. Only a next committee that cannot form, because too few of it have joined, is chosen again (see below). Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
+With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. A selected member that does not return keeps its seat until a later rotation, which comes early once the group has removed it. A next committee is chosen again if it cannot form, because too few of it have joined, or if one of its members is gone (see below). Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
 
 Once a quorum of the seats has keys, the assembly waits for the others for 12 epochs (`ViewAssembly.KEYS_WAIT`) and then 4 more, and ends at once when it has them all. The present committee goes on with transactions meanwhile. A selected member outside of the present committee hears of the choice by gossip of the blocks, up to a second or two later, and one that was cut off for a moment has to get the blocks it missed first. Until December 2026 the first of the two waits was 2 epochs. Members that had come back, and now and then others that were never away, were then seated without a key, and the next loss of a member stopped the group until that one was back. The members of a committee have to wait equally long, so all of them run the same version.
 
@@ -80,6 +80,26 @@ The next committee is picked by a cut of the rings, and any of its picks can be 
 - What: the members propose the views they know by then, and vote as they did the first time. The first choice cuts the rings by the draw in the block that began the view. A later one cuts them by the draw of the epoch in which it begins, and the members propose once they have that. So nobody knows where before the choice is made. A proposal names its attempt. A view is chosen from those that a majority proposes in this attempt. It is enough as well that more members propose it in this attempt than can be faulty, if a majority has shown that it knows the view, in whatever attempt: a member whose proposals are always ordered after the vote would otherwise hold up a newer view for good. The committee and its majority are part of the view, so a correct member has found the ones chosen in this attempt.
 - Meanwhile the committee chosen last can still complete. Joins stay valid for a member that is chosen again.
 - Each new committee is published in an `ASSEMBLE` block of its own, from which its members learn that they are to join. A node that restarts replays all of them.
+
+### Members that are gone
+
+A committee keeps the seat of a dead member to the end of its term. With long terms a second death would then meet a committee that tolerates none. So the committee acts once its members agree that one is gone.
+
+- Who says so: a member of the committee, once its newest Fireflies view lacks a member of this committee or of the one chosen to be the next. It signs a list of all of them (`Gone`), and its newest list counts. It says so only if that view has enough members for a committee. It lists only members that it has had in a view, in this term or the one before, as it may be behind.
+- When it counts: once more members of the committee than can be faulty list the same member, and from the next epoch on (`GoneMembers`). The values shown in an epoch tell what it draws. If a list still counted in that epoch, the member that sends the last one could decide whether that draw picks the committee.
+- A member of the present committee: the term ends as soon as the next committee is settled, but not before 3 epochs (`NextDraw.SHORTEST`), or `numberOfEpochs` if that is less.
+- A member of the next committee: the members choose again as above, also after its keys were settled, until the epoch of the draw has begun. They do so twice in a term, and further only if the committee could not work with those left. The keys that have been sent stay good.
+- No key is waited for from a member that is gone.
+- Members do not rest until the term has ended. A new Fireflies view makes them say at once who is gone.
+
+What this does not cover:
+
+- A member that has restarted since the other left does not list it, as it has not known it. If no more members are left that have than can be faulty, the term goes on to its end. In a committee of four with one gone, two restarts are enough for that.
+- A second death before Fireflies has removed the first member.
+- A member of the next committee that dies in the last two epochs of a term keeps its seat. The next term then ends early.
+- A member that left and has joined again counts as gone until enough others have the view with it.
+- If most members of the committee do not have the new Fireflies view yet as they choose again, they choose from the one before, and may seat the same member again.
+- A faulty member with a seat can leave the group on purpose. That ends the term, or has the next committee chosen again, and so gives another draw. It costs the member its place in the group until it has joined again.
 
 This needs a live quorum of the current committee, and enough live members in the group for a quorum of seats. A group whose committee seats every member has nobody else to choose. The length of an epoch has not been measured, so 8 and 64 are estimates.
 
@@ -113,9 +133,10 @@ A seat without a key is not filled again once its committee has formed, so a com
 4. An assembly waits for a quorum of keys. `ViewAssemblyQuorumTest.waitsForAQuorumOfKeys` and `waitsForAQuorumOfKeysWhenTheMajorityIsLess` cover it, and `seatsAMemberWhichHasLeftTheLatestView` covers the placeholder seat.
 5. The cut depends on the draw alone, and no key or transaction can be made for it. `NextDrawTest` covers the epoch it is of, `EtherealRestartTest` and `EpochKeptLiveTest` that all members have the same, also after a restart and in an epoch they were given, and `DeadPicksReconfigurationTest` that it picks the committee.
 6. Every member chooses again at the same point of what consensus has ordered, and comes to the same committee. `ViewAssemblyReselectionTest` covers the choice, and `DeadPicksReconfigurationTest` a group in which more picks are dead than the committee tolerates. That test stops at the third pick when the choice is not made again.
-7. A split vote has a deterministic result. `ViewAssemblyQuorumTest.takesTheLowestDiademOfASplitVote` and `takesTheMostProposedViewOfASplitVote` cover it.
-8. A joined node takes its seat, and a restored node takes part in the next assembly. `DynamicTest.joinersTakeTheirSeats` fails when `restoredCommitteeOf` is reverted, as a review run recorded.
-9. A reconfiguration executes whatever the heap holds. `DynamicTest.aFullHeapDoesNotStopAReconfiguration` fails when the heap rejection is restored.
+7. What the members say of others that are gone counts from the next epoch on, and is taken only from what consensus has ordered, so all members end the term in the same epoch. `GoneMembersTest` and `NextDrawTest` cover the counting, `ViewAssemblyReselectionTest` the choice, and `EarlyTermEndTest` groups in which members die or restart. Its tests with deaths fail when nobody counts as gone.
+8. A split vote has a deterministic result. `ViewAssemblyQuorumTest.takesTheLowestDiademOfASplitVote` and `takesTheMostProposedViewOfASplitVote` cover it.
+9. A joined node takes its seat, and a restored node takes part in the next assembly. `DynamicTest.joinersTakeTheirSeats` fails when `restoredCommitteeOf` is reverted, as a review run recorded.
+10. A reconfiguration executes whatever the heap holds. `DynamicTest.aFullHeapDoesNotStopAReconfiguration` fails when the heap rejection is restored.
 
 No test was checked for the placement of key holders in Leyden or of slices in Thoth. Those rely on invariant 1 through `bftSubset`.
 

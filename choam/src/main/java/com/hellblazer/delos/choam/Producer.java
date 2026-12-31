@@ -192,6 +192,11 @@ public class Producer {
                 }
                 return false;
             }
+
+            @Override
+            protected void givenUp() {
+                assembled.set(false);
+            }
         };
 
         final var identity = params().communications().getClientIdentityProvider();
@@ -241,6 +246,15 @@ public class Producer {
     /** @return false if this member cannot verify the join, which may change */
     public boolean join(SignedViewMember viewMember) {
         return assembly.joined(viewMember);
+    }
+
+    /** This member knows of another view of the group. Members of this committee or of the next may be gone from it */
+    void viewChanged() {
+        inSequence(() -> {
+            if (!isReplaying()) {
+                assembly.tellOfGone();
+            }
+        });
     }
 
     /** Transactions can come from these members. Their keys are looked up, which can take a while */
@@ -389,6 +403,9 @@ public class Producer {
         }
         var aggregate = aggregate(preblock);
         processAssemblies(aggregate);
+        if (assembly.hasNews()) {
+            ds.wake(); // it counts from the next epoch on, which members that rest would be slow to come to
+        }
         processTransactions(last, aggregate);
         if (last && !finalBlock.hasPassed()) {
             finalBlock.passed();
@@ -400,14 +417,15 @@ public class Producer {
     /**
      * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
      * there is data or not, and until the next committee is there no transaction is taken. Likewise if the epochs of the view
-     * are over, and it goes on only to draw for the next. They do rest once committee after
+     * are over, and it goes on only to draw for the next, or if it ends early. They do rest once committee after
      * committee has had too few members, as what they write down in each epoch is kept until the next view.
      */
     private boolean isChangingViews() {
         if (!assembled.get()) {
             return !assembly.isWaitingLong();
         }
-        return (finalBlock.isEnding() || epoch.get() >= maxEpoch) && !finalBlock.hasPassed();
+        return (finalBlock.isEnding() || epoch.get() >= maxEpoch || assembly.hasLostSeats() || assembly.hasNews())
+        && !finalBlock.hasPassed();
     }
 
     private Digest getViewId() {
@@ -431,11 +449,12 @@ public class Producer {
         inSequence(() -> {
             this.epoch.set(e);
             log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
-            assembly.newEpoch();
+            // What the next view gets from the draw is settled once that has been made
+            assembly.newEpoch(canChooseAgain());
             forgetPublished(e);
             // Epochs go on after the last one of the view, until the next committee takes over. That has been drawn for in
             // an epoch which began when the keys of the next committee were settled, so none of them was made for the draw
-            var last = nextDraw.begins(e, assembled.get()) && !finalBlock.isEnding();
+            var last = nextDraw.begins(e, assembled.get(), assembly.hasLostSeats()) && !finalBlock.isEnding();
             if (nextDraw.isNow()) {
                 // The next epoch is the last. The last block of a view is made as that begins, so it carries no transactions
                 ds.lastEpoch();
@@ -445,8 +464,16 @@ public class Producer {
                 ds.wake();
                 Producer.this.transitions.viewComplete();
             }
+            if (isChangingViews()) {
+                ds.wake();
+            }
             transitions.newEpoch(e, last);
         });
+    }
+
+    /** Not once there is a draw for the next view, as nothing may depend on what that is */
+    private boolean canChooseAgain() {
+        return nextDraw.get() == null && !finalBlock.isEnding();
     }
 
     /** Consensus has the draw of the epoch, told in the sequence of the preblocks */

@@ -25,7 +25,9 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
 
@@ -42,9 +44,20 @@ public class ViewContext {
     private final        Signer                       signer;
     private final        Map<Member, Verifier>        validators;
     private final        Supplier<PendingViews> pendingViews;
+    private final        Predicate<Digest>            known;
 
     public ViewContext(Context<Member> context, Parameters params, Supplier<PendingViews> pendingViews,
                        Signer signer, Map<Member, Verifier> validators, BlockProducer blockProducer) {
+        this(context, params, pendingViews, signer, validators, blockProducer,
+             id -> Stream.concat(Stream.of(params.context()), pendingViews.get().contexts())
+                         .anyMatch(c -> c.isMember(id)));
+    }
+
+    /** @param known whether this member has had the other in a view of the group */
+    public ViewContext(Context<Member> context, Parameters params, Supplier<PendingViews> pendingViews,
+                       Signer signer, Map<Member, Verifier> validators, BlockProducer blockProducer,
+                       Predicate<Digest> known) {
+        this.known = known;
         this.blockProducer = blockProducer;
         this.context = context;
         this.roster = new HashMap<>();
@@ -185,6 +198,10 @@ public class ViewContext {
 
     public Parameters params() {
         return params;
+    }
+
+    boolean hasKnown(Digest member) {
+        return known.test(member);
     }
 
     public PendingViews pendingViews() {
@@ -410,6 +427,15 @@ public class ViewContext {
                       params().member().getId());
         }
         return validated;
+    }
+
+    public JohnHancock sign(Gone gone) {
+        return signer.sign(gone.toByteString());
+    }
+
+    public boolean validate(SignedGone sg) {
+        Verifier v = getVerifier(context.getMember(Digest.from(sg.getGone().getMember())));
+        return v != null && v.verify(JohnHancock.from(sg.getSignature()), sg.getGone().toByteString());
     }
 
     protected Verifier verifierOf(Validate validate) {

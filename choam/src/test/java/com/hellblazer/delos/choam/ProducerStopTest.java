@@ -21,6 +21,7 @@ import com.hellblazer.delos.choam.fsm.Driven;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Gone;
 import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SubmitResult;
@@ -34,6 +35,7 @@ import com.hellblazer.delos.choam.support.TxDataSource;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
@@ -60,6 +62,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -68,6 +71,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -94,6 +98,12 @@ public class ProducerStopTest {
             }
         }
         throw new NoSuchFieldException(name);
+    }
+
+    private static void set(Object target, String name, Object value) throws Exception {
+        Field f = ViewAssembly.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
     }
 
     private static long errors(ListAppender<ILoggingEvent> logged) {
@@ -234,6 +244,20 @@ public class ProducerStopTest {
             ((AtomicInteger) field(producer, "epoch")).set(maxEpoch - 1);
             assertEquals(false, changing.invoke(producer));
 
+            // The next committee can be given up until there is a draw, and is not settled then
+            var canChooseAgain = Producer.class.getDeclaredMethod("canChooseAgain");
+            canChooseAgain.setAccessible(true);
+            ((ViewAssembly) field(producer, "assembly")).givenUp();
+            assertFalse(assembled.get());
+            assertEquals(true, changing.invoke(producer));
+            assembled.set(true);
+            assertEquals(true, canChooseAgain.invoke(producer));
+            var drawn = Producer.class.getDeclaredMethod("drawn", Integer.class, Supplier.class);
+            drawn.setAccessible(true);
+            drawn.invoke(producer, maxEpoch, (Supplier<Digest>) () -> DigestAlgorithm.DEFAULT.digest("a draw"));
+            serialize.submit(() -> null).get(10, TimeUnit.SECONDS);
+            assertEquals(false, canChooseAgain.invoke(producer));
+
             // drive the producer to the end of its view, as its consensus does
             var transitions = (Driven.Transitions) field(producer, "transitions");
             var finalBlock = (FinalBlock) field(producer, "finalBlock");
@@ -246,6 +270,20 @@ public class ProducerStopTest {
                 create.invoke(producer, List.of(), true);
                 return null;
             }).get(10, TimeUnit.SECONDS);
+
+            // A chosen member that is found gone now is seated all the same
+            var assembly = (ViewAssembly) field(producer, "assembly");
+            var chosen = members.stream().map(Member::getId).collect(Collectors.toSet());
+            set(assembly, "selected", new ViewAssembly.Vue(viewId, chosen, 3));
+            set(assembly, "electing", false);
+            var gone = (GoneMembers) field(assembly, "members");
+            var list = Gone.newBuilder().setNumber(1).addGone(second.toDigeste()).build();
+            serialize.submit(() -> List.of(0, 2).forEach(i -> gone.said(members.get(i).getId(), list)))
+                     .get(10, TimeUnit.SECONDS);
+            newEpoch.invoke(producer, maxEpoch + 1);
+            serialize.submit(() -> null).get(10, TimeUnit.SECONDS);
+            assertEquals(Set.of(second), gone.gone());
+            assertTrue(assembled.get(), "another committee is chosen after the draw");
 
             assertEquals(SubmitResult.Result.NO_COMMITTEE,
                          producer.submit(Transaction.getDefaultInstance()).getResult());

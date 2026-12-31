@@ -31,7 +31,7 @@ public class NextDrawTest {
     /** @return the last epoch, if the keys are settled by what is ordered in the epoch given */
     private static int last(NextDraw next, int settledIn) {
         for (int e = 0; e < 100; e++) {
-            if (next.begins(e, e > settledIn)) {
+            if (next.begins(e, e > settledIn, false)) {
                 return e;
             }
             var epoch = e;
@@ -47,6 +47,34 @@ public class NextDrawTest {
         assertEquals(draw(5), next.get());
     }
 
+    /** Which epoch is the last shows as it begins, and by then the draw is made */
+    @Test
+    public void anEarlyEndIsAsSoonAsTheKeysAreSettledButNotBeforeTheThirdEpoch() {
+        for (int from = 0; from < 40; from++) {
+            for (int settledIn = 0; settledIn < 40; settledIn++) {
+                var next = new NextDraw(30);
+                var e = 0;
+                while (!next.begins(e, e > settledIn, e >= from)) {
+                    var epoch = e++;
+                    next.drawn(() -> draw(epoch));
+                }
+                var usual = Math.max(30, settledIn + 2);
+                assertEquals(Math.min(usual, Math.max(3, Math.max(from, settledIn + 1) + 1)), e,
+                             "from: " + from + " settled in: " + settledIn);
+                assertEquals(draw(e - 1), next.get());
+            }
+        }
+    }
+
+    @Test
+    public void anEarlyEndIsNotLaterThanTheUsualOne() {
+        var next = new NextDraw(2);
+        assertFalse(next.begins(0, true, true));
+        assertFalse(next.begins(1, true, true));
+        next.drawn(() -> draw(1));
+        assertTrue(next.begins(2, true, true));
+    }
+
     /** What is drawn in the epoch in which the keys are settled may be known to the last who sends one */
     @Test
     public void keysThatAreLateMakeTheViewLonger() {
@@ -60,13 +88,13 @@ public class NextDrawTest {
     @Test
     public void theViewGoesOnUntilSomethingIsDrawn() {
         var next = new NextDraw(1);
-        assertFalse(next.begins(0, true));
+        assertFalse(next.begins(0, true, false));
         next.drawn(() -> null);
         assertTrue(next.isNow());
-        assertFalse(next.begins(1, true));
+        assertFalse(next.begins(1, true, false));
         next.drawn(() -> draw(1));
         assertFalse(next.isNow());
-        assertTrue(next.begins(2, true));
+        assertTrue(next.begins(2, true, false));
         assertEquals(draw(1), next.get());
     }
 
@@ -74,11 +102,11 @@ public class NextDrawTest {
     @Test
     public void asksOnlyForTheDrawThatCounts() {
         var next = new NextDraw(3);
-        next.begins(0, true);
+        next.begins(0, true, false);
         next.drawn(() -> fail("too early"));
-        next.begins(1, false);
+        next.begins(1, false, false);
         next.drawn(() -> fail("too early"));
-        next.begins(2, false);
+        next.begins(2, false, false);
         next.drawn(() -> fail("the keys are not settled"));
     }
 

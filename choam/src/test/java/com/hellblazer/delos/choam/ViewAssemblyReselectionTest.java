@@ -8,6 +8,7 @@
 package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.fsm.Reconfiguration;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.context.Context;
@@ -54,6 +55,7 @@ public class ViewAssemblyReselectionTest {
     private       List<SigningMember>         committee; // the current one
     private       PendingViews                pending;
     private       long                        number;
+    private final Set<Digest>                 gone       = new HashSet<>();
 
     @BeforeEach
     public void before() throws Exception {
@@ -406,9 +408,245 @@ public class ViewAssemblyReselectionTest {
         assertEquals(List.of(8, 16, 32, 64, 64), waits);
     }
 
+    /** The slate is there, and the committee has only to take over */
+    @Test
+    public void choosesAgainWhenAMemberOfTheNextCommitteeIsGone() {
+        var one = new Assembly(committee.get(0));
+        var other = new Assembly(committee.get(1));
+        elect(one, other);
+        var first = one.chosen.getFirst().assembly();
+        first.forEach(id -> join(id, one, other));
+        epochs(2, one, other);
+        assertTrue(one.completed);
+        assertEquals(first, one.getSlate().keySet());
+
+        var gone = first.stream().sorted().toList().getFirst();
+        leave(gone);
+        one.tellOfGone();
+        assertEquals(List.of(gone), one.gone());
+        gone(Set.of(gone), committee.subList(0, 1), one, other);
+        epochs(2, one, other);
+        assertEquals(0, one.timesGivenUp, "on the word of one member, which can be faulty");
+
+        gone(Set.of(gone), committee.subList(0, 2), one, other);
+        assertTrue(one.hasNews());
+        assertEquals(0, one.timesGivenUp, "it counts from the next epoch on");
+        epochs(1, one, other);
+        assertFalse(one.hasNews());
+        assertEquals(1, one.timesGivenUp);
+        assertTrue(one.getSlate().isEmpty());
+        assertEquals(1, one.proposal().getAttempt());
+
+        one.completed = other.completed = false;
+        elect(one, other);
+        assertEquals(one.chosen, other.chosen);
+        var second = one.chosen.getLast().assembly();
+        assertNotEquals(first, second);
+        assertFalse(second.contains(gone));
+
+        // The keys that are there stay good
+        second.stream().filter(id -> !first.contains(id)).forEach(id -> join(id, one, other));
+        epochs(2, one, other);
+        assertTrue(one.completed);
+        assertTrue(other.completed);
+        assertEquals(second, one.getSlate().keySet());
+        assertEquals(one.getSlate(), other.getSlate());
+        assertEquals(1, one.timesGivenUp);
+    }
+
+    /** Once the epoch has begun whose draw the next view gets, everything is settled */
+    @Test
+    public void doesNotChooseAgainWhenItIsTooLate() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var first = one.chosen.getFirst().assembly();
+        first.forEach(id -> join(id, one));
+        epochs(2, one);
+        assertTrue(one.completed);
+        gone(Set.of(first.iterator().next()), committee.subList(0, 2), one);
+        for (var i = 0; i < 4; i++) {
+            one.newEpoch(false);
+        }
+        assertEquals(0, one.timesGivenUp);
+        assertEquals(first, one.getSlate().keySet());
+    }
+
+    /** Members that leave on purpose could have it chosen again and again. If it could not work, there is no other way */
+    @Test
+    public void choosesAgainTwiceUnlessTheCommitteeCouldNotWork() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        for (var i = 1; i <= ViewAssembly.MOST_GIVEN_UP + 1; i++) {
+            gone(Set.of(one.chosen.getLast().assembly().iterator().next()), committee.subList(0, 2), one);
+            epochs(1, one);
+            assertEquals(Math.min(i, ViewAssembly.MOST_GIVEN_UP), one.timesGivenUp);
+            elect(one);
+        }
+        gone(one.chosen.getLast().assembly().stream().limit(2).collect(Collectors.toSet()), committee.subList(0, 2), one);
+        epochs(1, one);
+        assertEquals(ViewAssembly.MOST_GIVEN_UP + 1, one.timesGivenUp);
+    }
+
+    @Test
+    public void doesNotWaitForTheKeyOfAMemberThatIsGone() {
+        for (var isGone : List.of(true, false)) {
+            var one = new Assembly(committee.getFirst());
+            elect(one);
+            var ids = one.chosen.getFirst().assembly().stream().sorted().toList();
+            ids.subList(0, 3).forEach(id -> join(id, one));
+            one.newEpoch(false);
+            if (isGone) {
+                gone(Set.of(ids.getLast()), committee.subList(0, 2), one);
+            }
+            for (var i = 0; i < 2; i++) {
+                one.newEpoch(false);
+            }
+            assertEquals(isGone, one.completed);
+            assertEquals(isGone ? 4 : 0, one.getSlate().size());
+        }
+    }
+
+    /** Votes over another committee, and the one before gets its keys late after all */
+    @Test
+    public void choosesAgainAlsoAfterAVoteThatWasNotNeeded() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        epochsUntilAnotherVote(one);
+        var first = one.chosen.getFirst().assembly();
+        first.forEach(id -> join(id, one));
+        epochs(2, one);
+        assertTrue(one.completed);
+        assertEquals(1, one.chosen.size());
+        gone(Set.of(first.iterator().next()), committee.subList(0, 2), one);
+        epochs(1, one);
+        assertEquals(1, one.timesGivenUp);
+    }
+
+    @Test
+    public void tellsOfThoseGoneOnlyWhatIsNew() {
+        var one = new Assembly(committee.getFirst());
+        one.tellOfGone();
+        assertEquals(List.of(), one.gone());
+
+        var gone = committee.getLast().getId();
+        leave(gone);
+        one.tellOfGone();
+        assertEquals(List.of(gone), one.gone());
+        one.assemble(List.of(one.offered.getLast())); // ordered
+        var said = one.offered.size();
+        one.tellOfGone();
+        assertEquals(said, one.offered.size());
+
+        // It is back
+        this.gone.clear();
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem.prefix("back"), group()));
+        one.tellOfGone();
+        assertEquals(List.of(), one.gone());
+        assertEquals(said + 1, one.offered.size());
+    }
+
+    @Test
+    public void doesNotAskWhenThereAreTooFewForAnotherCommittee() {
+        var one = new Assembly(committee.getFirst());
+        members.keySet().stream().skip(3).toList().forEach(this::leave);
+        var said = one.offered.size();
+        one.tellOfGone();
+        assertEquals(said, one.offered.size());
+    }
+
+    /** The others have chosen members which this one doesn't know yet. That doesn't make them gone */
+    @Test
+    public void aMemberThatIsBehindDoesNotTakeNewOnesForGone() {
+        var known = new Assembly(committee.get(1)).proposal();
+        var chosen = known.getViews(0).getCommitteeList().stream().map(Digest::from).toList();
+        var added = chosen.stream().filter(id -> committee.stream().noneMatch(m -> m.getId().equals(id))).toList();
+        assertFalse(added.isEmpty());
+        gone.addAll(added);
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group()));
+        var one = new Assembly(committee.getFirst());
+        everyMemberProposes(known, one);
+        epochs(3, one);
+        assertEquals(Set.copyOf(chosen), one.chosen.getFirst().assembly());
+        assertEquals(List.of(), one.gone());
+    }
+
+    /** It may itself be seated by a view that this one doesn't know yet, or have left before this one restarted */
+    @Test
+    public void aMemberOfThePresentCommitteeThatWasNeverKnownIsNotGone() {
+        gone.add(committee.getLast().getId());
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group()));
+        var one = new Assembly(committee.getFirst());
+        one.tellOfGone();
+        assertEquals(List.of(), one.gone());
+
+        // It is known then, and leaves
+        gone.clear();
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem.prefix("newer"), group()));
+        one.tellOfGone();
+        leave(committee.getLast().getId());
+        one.tellOfGone();
+        assertEquals(List.of(committee.getLast().getId()), one.gone());
+    }
+
+    /** Three keys are there, and the assembly waits for the fourth, in the one way and then in the other */
+    @Test
+    public void choosesAgainWhileItWaitsForTheLastKey() {
+        for (var after : List.of(1, ViewAssembly.KEYS_WAIT + 2)) {
+            var one = new Assembly(committee.getFirst());
+            elect(one);
+            var ids = one.chosen.getFirst().assembly().stream().sorted().toList();
+            ids.subList(0, 3).forEach(id -> join(id, one));
+            epochs(after, one);
+            assertFalse(one.completed);
+            assertEquals(after == 1 ? Reconfiguration.Reconfigure.CHILLIN : Reconfiguration.Reconfigure.CERTIFICATION,
+                         one.transitions.fsm().getCurrentState());
+            gone(Set.of(ids.getLast()), committee.subList(0, 2), one);
+            epochs(1, one);
+            assertEquals(1, one.timesGivenUp);
+            epochs(ViewAssembly.KEYS_WAIT + 6, one);
+            assertFalse(one.completed, "completed though it was given up");
+            elect(one);
+            one.chosen.getLast().assembly().forEach(id -> join(id, one));
+            epochs(2, one);
+            assertTrue(one.completed);
+        }
+    }
+
+    private void leave(Digest id) {
+        var before = group();
+        gone.add(id);
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, before)
+                                                              .add(diadem.prefix("without " + gone.size()), group()));
+    }
+
+    /** These members of the current committee say so */
+    private void gone(Set<Digest> ids, List<SigningMember> by, Assembly... assemblies) {
+        number++;
+        for (var m : by) {
+            var list = Gone.newBuilder()
+                           .setMember(m.getId().toDigeste())
+                           .setVid(nextViewId.toDigeste())
+                           .setNumber(1_000 + number)
+                           .addAllGone(ids.stream().map(Digest::toDigeste).toList())
+                           .build();
+            var signed = Assemblies.newBuilder()
+                                   .addGone(SignedGone.newBuilder()
+                                                      .setGone(list)
+                                                      .setSignature(signer(m).sign(list.toByteString()).toSig()))
+                                   .build();
+            for (var assembly : assemblies) {
+                assembly.assemble(List.of(signed));
+            }
+        }
+    }
+
     private StaticContext<Member> group() {
-        return new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), new ArrayList<Member>(members.values()), (short) 4,
-                                   3, Context.DEFAULT_EPSILON, 0.2, GROUP);
+        return new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), members.values()
+                                                                                      .stream()
+                                                                                      .filter(m -> !gone.contains(m.getId()))
+                                                                                      .map(m -> (Member) m)
+                                                                                      .collect(Collectors.toList()),
+                                   (short) 4, 3, Context.DEFAULT_EPSILON, 0.2, GROUP - gone.size());
     }
 
     /** Every member of the current committee proposes what the first assembly does, and the epoch ends */
@@ -506,6 +744,7 @@ public class ViewAssemblyReselectionTest {
         private       int              epoch;
         private       int              chosenAt;
         private       boolean          completed;
+        private       int              timesGivenUp;
 
         private Assembly(SigningMember member) {
             this(member, new ArrayList<>(), new ArrayList<>());
@@ -531,6 +770,20 @@ public class ViewAssemblyReselectionTest {
         boolean complete() {
             completed = super.complete();
             return completed;
+        }
+
+        @Override
+        protected void givenUp() {
+            timesGivenUp++;
+        }
+
+        /** Those gone, as this member has said last */
+        private List<Digest> gone() {
+            return offered.stream()
+                          .flatMap(a -> a.getGoneList().stream())
+                          .map(s -> s.getGone().getGoneList().stream().map(Digest::from).toList())
+                          .reduce((_, last) -> last)
+                          .orElse(List.of());
         }
 
         /** Whether the committee chosen last still has time for its keys */

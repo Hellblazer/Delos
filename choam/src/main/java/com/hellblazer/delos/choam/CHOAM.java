@@ -2026,6 +2026,11 @@ public class CHOAM implements ConsensusEngine {
         return memberships().flatMap(Context::allMembers).distinct();
     }
 
+    /** Whether the member is or was in a view of the group that this member has had, in this term or the one before */
+    boolean hasKnown(Digest member) {
+        return memberships().anyMatch(context -> context.isMember(member));
+    }
+
     private Stream<Context<Member>> memberships() {
         return Stream.concat(Stream.of(params.context(), combine.getContext()),
                              Stream.of(viewStateHolder.getPendingViews(), viewStateHolder.getFormerViews())

@@ -22,9 +22,13 @@ import java.util.function.Supplier;
  * @author hal.hildebrand
  */
 final class NextDraw {
+    /* The last epoch of a view that ends early, at the earliest */
+    static final  int     SHORTEST = 3;
+
     private final int     maxEpoch;
     private       int     epoch = -1;
     private       boolean settled;
+    private       boolean early;
     private       Digest  draw;
 
     /** @param maxEpoch the epoch that is to be the last. It is a later one if the keys are settled too late for that */
@@ -36,17 +40,19 @@ final class NextDraw {
      * An epoch begins
      *
      * @param settled whether the keys of the next committee are, by what was ordered before this epoch
+     * @param early   whether the view is to end as soon as it can, likewise
      * @return whether it is the last one. The draw is there then
      */
-    boolean begins(int epoch, boolean settled) {
+    boolean begins(int epoch, boolean settled, boolean early) {
         this.epoch = epoch;
         this.settled = settled;
+        this.early = early;
         return draw != null;
     }
 
     /** Whether the draw is to be that of the epoch that has begun, so that the next is the last */
     boolean isNow() {
-        return settled && draw == null && epoch + 1 >= maxEpoch;
+        return settled && draw == null && epoch + 1 >= (early ? Math.min(SHORTEST, maxEpoch) : maxEpoch);
     }
 
     /**
