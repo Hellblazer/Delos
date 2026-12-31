@@ -8,6 +8,8 @@ Delos is a set of Java libraries for Byzantine fault-tolerant distributed system
 
 **Current version**: `0.5.8-SNAPSHOT`
 
+**Site**: [hellblazer.github.io/Delos](https://hellblazer.github.io/Delos/) explains the modules one by one, with figures to try
+
 > Not A Coin Platform™ — Delos is a distributed database, not a cryptocurrency.
 
 ## What is in it

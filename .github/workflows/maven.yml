@@ -11,6 +11,8 @@ on:
       - 'docs/rdr/**'
       - 'docs/tla-recovery/**'
       - 'formal/**'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
 
 jobs:
   compile:
