@@ -6,12 +6,11 @@
 import {MEMBERS} from './members.js';
 import {KINDS, newStore, nextView, reconcile, state, write} from './replicas.js';
 import {logFigure} from './log-figure.js';
+import {isOff, off} from './panel.js';
 
 const $ = id => document.getElementById(id);
 const list = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
 let s, width = 0;
-// Not the attribute disabled, which would take the focus from the button
-const off = (id, is) => $(id).setAttribute('aria-disabled', !!is), isOff = id => $(id).getAttribute('aria-disabled') === 'true';
 
 function draw(said) {
     const {all, answers, needed, result, behind} = state(s), {last} = s;
@@ -25,10 +24,10 @@ function draw(said) {
         b.setAttribute('aria-label', `Stop ${m.name}${all.includes(m) ? ', replica' : ''}`);
         return b;
     }));
-    off('write', s.written === KINDS.length && last?.stored !== false);
+    off($('write'), s.written === KINDS.length && last?.stored !== false);
     $('write').textContent = last?.stored === false ? 'Retry write' : 'Write event';
-    off('repair', !behind);
-    off('next', !s.stopped.size || behind);
+    off($('repair'), !behind);
+    off($('next'), !s.stopped.size || behind);
     const reads = answers.length < needed ? ` Only ${answers.length} ${answers.length === 1 ? 'replica answers' : 'replicas answer'} and ${needed} are required, so a read fails.`
         : result ? ` A read returns event ${result - 1}.` : result === 0 ? ' The replicas do not have the log.' : ' The answers do not confirm any log, so a read fails.';
     $('said').textContent = said + reads;
@@ -57,19 +56,19 @@ function reset() {
 $('names').addEventListener('click', e => toggle(e.target.dataset.name));
 $('log').addEventListener('click', e => toggle(e.target.dataset.name));
 $('write').addEventListener('click', () => {
-    if (isOff('write')) return;
+    if (isOff($('write'))) return draw(`The example ends with event ${KINDS.length - 1}. Select Reset to start again.`);
     write(s);
     const {all, answers, needed} = state(s), {event, took, stored} = s.last, lag = answers.length - took;
     draw(`${took} of ${all.length} replicas took event ${event}, and ${needed} are required, so the write ${stored ? 'succeeded' : 'failed'}.`
         + (lag > 0 ? ` ${lag === 1 ? 'One running replica' : `${lag} running replicas`} could not take it, because an earlier event is missing there.` : ''));
 });
 $('repair').addEventListener('click', () => {
-    if (isOff('repair')) return;
+    if (isOff($('repair'))) return draw('Nothing to reconcile: no running replica lacks an event. For an example, stop a replica, write an event, and restart the replica.');
     const n = reconcile(s);
     draw(`The running replicas fetched ${n} missing ${n === 1 ? 'event' : 'events'} from other members.`);
 });
 $('next').addEventListener('click', () => {
-    if (isOff('next')) return;
+    if (isOff($('next'))) return draw(s.stopped.size ? 'A running replica lacks events. In this example, reconcile first.' : 'All members are running, so there is no new view to install. Stop a member first.');
     const {gone, added} = nextView(s);
     draw(`View ${s.view} is installed without ${list(gone.map(m => m.name))}.`
         + (added.length ? ` ${list(added.map(m => m.name))} ${added.length > 1 ? 'are new replicas and do' : 'is a new replica and does'} not have the log yet.` : ' The replicas are the same.'));

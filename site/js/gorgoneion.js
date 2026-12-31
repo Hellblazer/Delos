@@ -4,6 +4,7 @@
 
 // The admission, for the reader to disturb.
 import {admission, admissionFigure, VALIDATORS} from './admission.js';
+import './panel.js';
 
 const $ = id => document.getElementById(id);
 let state, width = 0;

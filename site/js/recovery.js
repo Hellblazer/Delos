@@ -4,6 +4,7 @@
 
 // The recovery of a member, for the reader to select where it stopped.
 import {HEAD, recover, recoveryFigure} from './recovery-figure.js';
+import './panel.js';
 
 const $ = id => document.getElementById(id);
 let empty = false, width = 0;

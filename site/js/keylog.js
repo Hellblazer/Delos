@@ -27,8 +27,9 @@ export const ACTIONS = {
             + (gone ? ` ${gone === 1 ? 'The attacker’s event is' : `The attacker’s ${gone} events are`} removed.` : '')];
     },
     steal(log) {
+        const had = log.stolen === keyOf(log);
         log.stolen = keyOf(log);
-        return [true, `The attacker has the current key, key ${log.stolen}, but not the next key.`];
+        return [true, `The attacker ${had ? 'already ' : ''}has the current key, key ${log.stolen}, but not the next key.`];
     },
     thiefWrites(log) {
         if (log.stolen !== keyOf(log))

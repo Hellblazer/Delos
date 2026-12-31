@@ -4,6 +4,7 @@
 
 // The figure of the picks, for the reader to work.
 import {MEMBERS} from './members.js';
+import './panel.js';
 import {pickFigure} from './rings-figure.js';
 
 const $ = id => document.getElementById(id);
@@ -45,7 +46,7 @@ function toggle(name) {
     const focused = document.activeElement?.dataset?.name;
     const back = out.delete(name);
     if (!back) {
-        if (+$('size').value - out.size <= 1) return;
+        if (+$('size').value - out.size <= 1) return draw('The last member cannot be removed.');
         out.add(name);
     }
     draw(back ? `${name} restored.` : `${name} removed.`);

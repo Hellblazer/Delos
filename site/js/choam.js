@@ -5,6 +5,7 @@
 // The chain, for the reader to extend.
 import {change, GROUP, newChain, signers, submit, toggle, works} from './chain.js';
 import {chainFigure} from './chain-figure.js';
+import './panel.js';
 
 const $ = id => document.getElementById(id);
 let chain, width = 0, said, no;

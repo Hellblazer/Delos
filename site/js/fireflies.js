@@ -4,6 +4,7 @@
 
 // The view, for the reader to stop members in.
 import {MEMBERS} from './members.js';
+import {off} from './panel.js';
 import {outcome, viewFigure} from './view-figure.js';
 
 const $ = id => document.getElementById(id);
@@ -22,7 +23,7 @@ function draw(what = '') {
         b.setAttribute('aria-label', `Stop ${m.name}${observers.includes(m) ? ', observer' : ''}`);
         return b;
     }));
-    $('install').setAttribute('aria-disabled', !changes);
+    off($('install'), !changes);
     let said = what;
     if (!said && !stopped.size) said = `View ${view} has ${members.length} members, and all of them respond.`;
     if (stopped.size && !state.wrong) {
@@ -43,7 +44,7 @@ function toggle(name) {
     else if (state.stopped.size < state.members.length - 1) {
         state.stopped.add(m);
         draw();
-    }
+    } else draw('One member has to keep running in this example.');
     if (focused) $('names').querySelector(`[data-name="${focused}"]`)?.focus();
 }
 function reset() {
@@ -53,7 +54,10 @@ function reset() {
 $('names').addEventListener('click', e => toggle(e.target.dataset.name));
 $('view').addEventListener('click', e => toggle(e.target.dataset.name));
 $('install').addEventListener('click', () => {
-    if (!outcome(state).changes) return;
+    if (!outcome(state).changes) {
+        state.wrong = null;
+        return draw(state.stopped.size ? '' : 'All members respond, so there is no new view to install. Stop a member first.');
+    }
     const gone = [...state.stopped].map(m => m.name);
     state = {members: state.members.filter(m => !state.stopped.has(m)), view: state.view + 1, stopped: new Set(), wrong: null};
     const {observers} = outcome(state);
@@ -61,7 +65,7 @@ $('install').addEventListener('click', () => {
 });
 $('wrong').addEventListener('click', () => {
     const live = state.members.filter(m => !state.stopped.has(m));
-    if (live.length < 2) return;
+    if (live.length < 2) return draw('An accusation requires two running members.');
     state.wrong = {ring: count % 4, accused: live[count++ % live.length]};
     const {by, accused, ring} = outcome(state).accusations.at(-1);
     draw(`${by.name} falsely accuses ${accused.name} on ring ${ring}. ${accused.name} is running, so it rebuts with a new note that disables ring ${ring}. It stays in the view.`);

@@ -4,6 +4,7 @@
 
 // Access rights, for the reader to query and change.
 import {accessFigure, answer, DOCUMENTS, LINKS, newRights, PEOPLE} from './access-figure.js';
+import './panel.js';
 
 const $ = id => document.getElementById(id);
 let state = newRights(), width = 0;

@@ -5,6 +5,7 @@
 // The graph of units, for the reader to extend.
 import {decide, extend, grow, newGraph} from './order.js';
 import {graphFigure, NAMES} from './graph-figure.js';
+import './panel.js';
 
 const $ = id => document.getElementById(id);
 let state, width = 0, said;
@@ -78,6 +79,7 @@ $('graph').addEventListener('click', e => {
     const [p, l] = id.split('-'), u = state.graph.levels[l][p];
     state.picked = state.picked === u ? null : u;
     if (state.picked) said = `${name(u)} is above ${u.below.size} other unit${u.below.size === 1 ? '' : 's'}.`;
+    else said = 'No unit is selected.';
     draw();
 });
 // One unit takes the focus, and the arrow keys move it

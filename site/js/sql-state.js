@@ -3,6 +3,7 @@
 // This file is part of the Delos Distributed Systems Framework.
 
 // The statements, for the reader to select.
+import './panel.js';
 import {resultsFigure, STATEMENTS} from './statements.js';
 
 const $ = id => document.getElementById(id);
