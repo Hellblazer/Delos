@@ -23,6 +23,10 @@ public interface FireflyMetrics extends EndpointMetrics {
 
     void recordAccusation();
 
+    /** An exchange in which the partner compared the digest of all that this member offers with its own */
+    default void recordCompared(boolean same) {
+    }
+
     void recordFilteredNote();
 
     void recordJoin();
