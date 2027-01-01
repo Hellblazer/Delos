@@ -282,12 +282,16 @@ public class SilentMemberTest {
     /** All calls end in time, though the network is slow. Then a rebuttal is slow as well, and is to be waited for */
     @Test
     public void nobodyIsDroppedOverASlowNetwork() throws Exception {
-        nobodyIsDroppedWithADelayOf(500);
+        nobodyIsDroppedWithADelayOf(500, false);
     }
 
+    /**
+     * An answer takes up to some 9 seconds and 70 rounds here, and can come after both the 5 seconds and the 81 rounds that
+     * it has. Then a member gives up on the accused for a moment, and takes it back with its note
+     */
     @Test
     public void nobodyIsDroppedOverAVerySlowNetwork() throws Exception {
-        nobodyIsDroppedWithADelayOf(1_500);
+        nobodyIsDroppedWithADelayOf(1_500, true);
     }
 
     /** The rounds follow the others, and are over long before the slow one can answer */
@@ -295,16 +299,19 @@ public class SilentMemberTest {
     public void aSlowMemberOfASmallGroupIsNotDropped() throws Exception {
         start(4, Duration.ofMillis(10));
         slow.add(members.get(1).getId());
-        nobodyIsDroppedWithADelayOf(1_500, views.get(1));
+        nobodyIsDroppedWithADelayOf(1_500, views.get(1), true);
     }
 
-    private void nobodyIsDroppedWithADelayOf(long delay) throws Exception {
+    private void nobodyIsDroppedWithADelayOf(long delay, boolean forAMoment) throws Exception {
         start(12, Duration.ofMillis(10));
         slow.addAll(members.stream().map(ControlledIdentifierMember::getId).toList());
-        nobodyIsDroppedWithADelayOf(delay, views.get(3));
+        nobodyIsDroppedWithADelayOf(delay, views.get(3), forAMoment);
     }
 
-    private void nobodyIsDroppedWithADelayOf(long delay, View accused) throws Exception {
+    /**
+     * @param forAMoment - whether others may give up on the accused, if they take it back before a vote may leave it out
+     */
+    private void nobodyIsDroppedWithADelayOf(long delay, View accused, boolean forAMoment) throws Exception {
         var before = views.getFirst().getCurrentViewId();
         latency.set(delay);
         Thread.sleep(5_000); // until no call of before is under way
@@ -315,10 +322,14 @@ public class SilentMemberTest {
 
         var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < end) {
-            assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty()),
+            assertTrue(views.stream()
+                            .allMatch(v -> forAMoment ? v.streamLeaving().findAny().isEmpty()
+                                                      : v.getShunnedMembers().isEmpty()),
                        () -> "dropped: " + views.stream().map(View::getShunnedMembers).toList());
             Thread.sleep(50);
         }
+        assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty()),
+                   () -> "not taken back: " + views.stream().map(View::getShunnedMembers).toList());
         assertTrue(accused.getNode().getEpoch() > epoch, "did not rebut");
         assertTrue(views.stream().allMatch(v -> v.getCurrentViewId().equals(before)), "another view");
     }
