@@ -86,7 +86,8 @@ scheme is incredibly cheap as this BFT Subset cardinality is way, way less - in 
 Votes alone do not change the view. The observers confirm that they have seen a quorum of the votes, and a quorum of these
 confirmations changes it. The observers stay the same until the view changes. An observer keeps what it says in a
 `VoteStore`. Without one, an observer that starts again does not count until the view has changed, which its restart is a
-reason for. The view stays for good if too many observers are lost at once (two of four, three of seven, four of ten). See
+reason for. The view stays as it is while too many observers are missing at once (two of four, three of seven, four of ten),
+and goes on once one of these is back with its `VoteStore`. If still more were lost it stays for good. See
 [ADR-0023](../docs/adr/0023-observers-confirm-the-votes.md).
 
 In the original Rapid paper, a 3/4+1 consensus is used and Fireflies had that for a while as well.  However, this would
@@ -139,8 +140,10 @@ starts again. From the first call it has the time that an accused member has to 
 whichever is longer, and an observer answers in the first half of it. Once the member is in, it makes a later note, which
 ends that time. Halfway it is asked whether it is in. If it is not back at the end it is shunned for its silence, and is
 held until the next view, or until it is heard after all. An observer that has already said that the member is to leave
-holds it as well. No observer holds a member that the view cannot do without. One that does not know what it has voted for
-refuses, as does one that is in another view than the member asks for.
+holds it as well, and gives it the same time. No observer holds a member that the view cannot do without, whatever it has
+said. To tell, it counts the other observers that are there: none that it has given up on, that still has to come back, or
+that is another run than the view lists. One that does not know what it has voted for refuses, as does one that is in
+another view than the member asks for.
 
 When more join at once than the observers have places for (`maxPending`), a member can be let in by one observer while
 the others refused it. It then asks them again for the view that it wanted to join. For half of the time to rebut after
@@ -258,8 +261,8 @@ it is back with a later note. The next view leaves it out if enough of the obser
 A partner whose process answers that it has no such view may be starting, or binding its services again. It has as long
 as an accused member has to rebut, across view changes too. If it still says so after that, and its view has said nothing
 and made no note meanwhile, it is accused like one that cannot be reached. So a member whose view was stopped while its
-process goes on is left out as well. If that happens to too many observers at once, the group is stuck as after a crash of
-as many, even if they start again later.
+process goes on is left out as well. If that happens to too many observers at once, the group waits for them as after a crash of
+as many.
 
 ### `Context<Member>`
 
