@@ -333,9 +333,12 @@ public class EtherealRestartTest {
                            .setPid(pid)
                            .build();
         DataSource ds = () -> ByteString.copyFromUtf8(pid + ":" + sequence.incrementAndGet());
-        return new Ethereal(config, 1024 * 1024, ds, (data, _) -> preblocks.add(
+        var controller = new Ethereal(config, 1024 * 1024, ds, (data, _) -> preblocks.add(
         String.join(",", data.stream().map(ByteString::toStringUtf8).toList())), _ -> {
         }, "Restart: " + pid, verifiers, _ -> true, log);
+        // the draws are to be the same as well, and in the same places
+        controller.whenDrawn((epoch, draw) -> preblocks.add("draw of " + epoch + ": " + draw.get()));
+        return controller;
     }
 
     private List<LogEntry> entriesOf(short pid) {

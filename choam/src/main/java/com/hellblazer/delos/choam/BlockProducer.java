@@ -46,5 +46,7 @@ public interface BlockProducer {
 
     void publish(Digest hash, CertifiedBlock cb, boolean beacon);
 
-    Block reconfigure(Map<Digest, Join> joining, Digest nextViewId, HashedBlock previous, HashedBlock checkpoint);
+    /** @param draw what this committee has drawn for the next view, see {@link CommitteeDraw} */
+    Block reconfigure(Map<Digest, Join> joining, Digest nextViewId, Digest draw, HashedBlock previous,
+                      HashedBlock checkpoint);
 }

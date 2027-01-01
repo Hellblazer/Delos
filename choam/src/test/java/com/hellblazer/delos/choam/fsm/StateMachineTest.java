@@ -136,19 +136,23 @@ public class StateMachineTest {
                     GATHER checkAssembly GATHER checkAssembly
                     GATHER chill CHILLIN chill
                     GATHER certified CERTIFICATION certify
+                    GATHER givenUp GATHER
                     GATHER failed PROTOCOL_FAILURE failed
                     CHILLIN checkAssembly CHILLIN checkAssembly
                     CHILLIN chill CHILLIN
                     CHILLIN certified CERTIFICATION certify
                     CHILLIN countdownCompleted CERTIFICATION certify
+                    CHILLIN givenUp GATHER checkAssembly
                     CHILLIN failed PROTOCOL_FAILURE failed
                     CERTIFICATION checkAssembly CERTIFICATION
                     CERTIFICATION certified RECONFIGURED complete
                     CERTIFICATION countdownCompleted RECONFIGURED complete
+                    CERTIFICATION givenUp GATHER checkAssembly
                     CERTIFICATION failed PROTOCOL_FAILURE failed
                     RECONFIGURED checkAssembly RECONFIGURED
                     RECONFIGURED countdownCompleted RECONFIGURED
                     RECONFIGURED complete RECONFIGURED finish
+                    RECONFIGURED givenUp GATHER checkAssembly
                     RECONFIGURED failed PROTOCOL_FAILURE failed
                     """ + ignored(Reconfigure.PROTOCOL_FAILURE, Reconfiguration.Transitions.class),
                     fired(Reconfiguration.class, Reconfiguration.Transitions.class, Reconfigure.values()));

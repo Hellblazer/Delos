@@ -96,6 +96,9 @@ message Reconfigure {
   crypto.Digeste id = 1;
   int32 checkpointTarget = 2;
   repeated Join joins = 3;
+  /* what the members before drew from their values, see CommitteeDraw. The genesis has none. Not 4, which is another field
+     of a Genesis: the bytes of one can parse as the other, and a test relies on it to see that this does no harm */
+  crypto.Digeste draw = 5;
 }
 
 message Checkpoint {
@@ -135,6 +138,22 @@ message UnitData {
 message Assemblies {
   repeated SignedJoin joins = 1;
   repeated SignedViews views = 2;
+  repeated SignedGone gone = 3;
+}
+
+message SignedGone {
+  Gone gone = 1;
+  crypto.Sig signature = 2;
+}
+
+/* The members of the present committee and of the next which a member does not find in the group any more */
+message Gone {
+  /* Numbers that Views does not have: both are signed with the same key, and neither may pass for the other */
+  crypto.Digeste member = 11;
+  crypto.Digeste vid = 12;
+  /* Of the lists of a member the one with the highest number counts */
+  uint64 number = 13;
+  repeated crypto.Digeste gone = 14;
 }
 
 message Join {

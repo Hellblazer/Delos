@@ -230,7 +230,7 @@ public class ViewAssemblyRestartTest {
         }
 
         private Assembly(ViewContext context, CompletableFuture<Vue> selected) {
-            super(nextViewId, context, _ -> {
+            super(nextViewId, nextViewId, context, _ -> {
             }, selected::complete);
             this.selected = selected;
         }

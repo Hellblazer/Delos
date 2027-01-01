@@ -87,7 +87,7 @@ jobs:
       - name: Push changes and tags
         if: success()
         run: |
-          git push origin HEAD:main
+          git push origin "HEAD:${{ github.ref_name }}"
           git push origin v${{ github.event.inputs.releaseVersion }}
 
       - name: Create GitHub Release

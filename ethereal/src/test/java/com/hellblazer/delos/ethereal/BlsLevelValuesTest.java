@@ -20,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -55,6 +57,41 @@ public class BlsLevelValuesTest {
     private static Unit unit(int creator, int epoch, int level, byte[] proof) {
         return PreUnit.newFreeUnit((short) creator, epoch, new Unit[MEMBERS], level, ByteString.EMPTY, ALGO,
                                    new Signer.MockSigner(SignatureAlgorithm.DEFAULT, ULong.MIN), proof);
+    }
+
+    private List<Unit> dealt(int epoch, int... creators) {
+        return IntStream.of(creators).mapToObj(c -> unit(c, epoch, 0, values[c].prove(epoch, 0))).toList();
+    }
+
+    /** One value for each member that shows one, whatever the order, and all of them count */
+    @Test
+    public void everyValueCountsForTheDraw() {
+        var all = Ethereal.drawOf(dealt(1, 0, 1, 2, 3), values[0], 1, ALGO);
+        assertNotNull(all);
+        assertEquals(all, Ethereal.drawOf(dealt(1, 3, 1, 0, 2), values[2], 1, ALGO));
+        assertNotEquals(all, Ethereal.drawOf(dealt(2, 0, 1, 2, 3), values[0], 1, ALGO));
+        var without = new HashSet<Digest>();
+        without.add(all);
+        for (var three : new int[][] { { 1, 2, 3 }, { 0, 2, 3 }, { 0, 1, 3 }, { 0, 1, 2 } }) {
+            assertTrue(without.add(Ethereal.drawOf(dealt(1, three), values[0], 1, ALGO)));
+        }
+    }
+
+    /** With a false proof a member gets nothing but to be left out */
+    @Test
+    public void aFalseProofIsLeftOutOfTheDraw() {
+        var units = new ArrayList<>(dealt(1, 0, 1, 2));
+        var expected = Ethereal.drawOf(units, values[0], 1, ALGO);
+        units.add(unit(3, 1, 0, values[2].prove(1, 0)));
+        assertEquals(expected, Ethereal.drawOf(units, values[0], 1, ALGO));
+    }
+
+    /** As many members as may be faulty would know the draw before it is made */
+    @Test
+    public void thereIsNoDrawOfAsManyAsMayBeFaulty() {
+        assertNull(Ethereal.drawOf(dealt(1, 2), values[0], 1, ALGO));
+        assertNotNull(Ethereal.drawOf(dealt(1, 2, 3), values[0], 1, ALGO));
+        assertNull(Ethereal.drawOf(List.of(), values[0], 0, ALGO));
     }
 
     @Test

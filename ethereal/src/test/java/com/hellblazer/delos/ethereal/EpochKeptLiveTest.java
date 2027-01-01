@@ -8,6 +8,7 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.proto.Gossip;
@@ -51,6 +52,7 @@ public class EpochKeptLiveTest {
 
     private final List<Member> started = new ArrayList<>();
     private       int          withheld = -1; // the epoch of which the third member keeps its share of the end
+    private       int          proving = 4; // the members whose values can be checked, from the first
     private       boolean      asking; // whether those that have lost epochs ask for them
 
     @BeforeAll
@@ -190,7 +192,8 @@ public class EpochKeptLiveTest {
         // Between the two, at the member which lagged as at the others, whose preblocks and these compare above
         assertEquals("begins|0", late.out.getFirst());
         var begins = late.out.indexOf("begins|1");
-        assertEquals(late.out.indexOf(late.preblocks(0).getLast()) + 1, begins, late.out.toString());
+        assertEquals(late.out.indexOf(late.preblocks(0).getLast()) + 2, begins, late.out.toString());
+        assertTrue(late.out.get(begins - 1).startsWith("draw|0|"), late.out.toString());
         assertEquals(late.out.indexOf(late.preblocks(1).getFirst()) - 1, begins, late.out.toString());
         var firstOfTheNext = late.out.indexOf(late.preblocks(1).getFirst());
         assertFalse(late.saidLast.isEmpty(), "no preblock said it was the last");
@@ -939,6 +942,82 @@ public class EpochKeptLiveTest {
         return all.stream().anyMatch(m -> !m.lost.isEmpty());
     }
 
+    /** All first units count for the draw that are ordered in the epoch, not only those that the first rounds had */
+    @Test
+    public void aFirstUnitThatComesLateCountsForTheDraw() throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid));
+        }
+        var first = all.getFirst();
+        for (var i = 0; i < 60 && first.preblocks(0).size() < 2; i++) {
+            rounds(all.subList(0, 3), null, 1, new AtomicInteger());
+        }
+        assertTrue(first.preblocks(0).size() >= 2, "setup: nothing ordered without the last member");
+        var dealt = new TreeMap<Short, Unit>();
+        for (var m : all) {
+            adder(m.ethereal, 0).getDag().iterateUnitsOnLevel(0, u -> {
+                dealt.put(u.creator(), u);
+                return true;
+            });
+            if (m == all.get(2)) {
+                assertEquals(3, dealt.size(), "setup: the last member's is there already");
+            }
+        }
+        assertEquals(4, dealt.size());
+
+        for (var i = 0; i < 60 && !first.out.contains("begins|1"); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+            for (var m : all) {
+                var open = m.creatorEpoch();
+                assertTrue(open == 0 || all.stream().filter(o -> !o.draws(0).isEmpty()).count() >= 3,
+                           "shows its value before a quorum has ordered the epoch before");
+            }
+        }
+
+        var values = first.config.levelValues();
+        var expected = Ethereal.drawOf(List.copyOf(dealt.values()), values, 1, DigestAlgorithm.DEFAULT);
+        assertEquals(List.of("draw|0|" + expected), first.draws(0));
+    }
+
+    /** As many values as may be of faulty members make no draw. The epochs go on */
+    @Test
+    public void nothingIsDrawnFromTheValueOfOneMember() throws Exception {
+        proving = 1;
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid));
+        }
+        for (var i = 0; i < 90 && !all.stream().allMatch(m -> m.out.contains("begins|1")); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        for (var m : all) {
+            assertEquals(List.of("draw|0|null"), m.draws(0), m.out.toString());
+        }
+    }
+
+    /** Only those of the first so many members have proofs that hold */
+    private LevelValues values() {
+        var any = LevelValues.unproven(DigestAlgorithm.DEFAULT);
+        var valid = proving;
+        return new LevelValues() {
+            @Override
+            public int proofLength() {
+                return any.proofLength();
+            }
+
+            @Override
+            public byte[] prove(int epoch, int level) {
+                return any.prove(epoch, level);
+            }
+
+            @Override
+            public Digest value(Unit unit) {
+                return unit.creator() < valid ? any.value(unit) : null;
+            }
+        };
+    }
+
     /** Full mesh exchanges, the one given getting nothing of epoch 0 */
     private void rounds(List<Member> all, Member late, int count, AtomicInteger publishedAndStillThere) throws Exception {
         for (var i = 0; i < count; i++) {
@@ -993,6 +1072,7 @@ public class EpochKeptLiveTest {
                            .setEpochsHeld(epochsHeld)
                            .setConsumerThreadCount(1)
                            .setSigner(members.get(pid))
+                           .setLevelValues(values())
                            .build();
             var made = new AtomicInteger();
             ethereal = new Ethereal(config, MAX_SIZE, () -> {
@@ -1012,6 +1092,7 @@ public class EpochKeptLiveTest {
                 }
             }, opened::add, "m" + pid, members.toArray(Verifier[]::new), _ -> true, log);
             ethereal.whenEpochBegins(epoch -> out.add("begins|" + epoch));
+            ethereal.whenDrawn((epoch, draw) -> out.add("draw|" + epoch + "|" + draw.get()));
             ethereal.whenLost(data -> data.forEach(d -> lost.add(d.toStringUtf8())));
             started.add(this);
             ethereal.start();
@@ -1040,6 +1121,10 @@ public class EpochKeptLiveTest {
 
         int creatorEpoch() throws ReflectiveOperationException {
             return ((AtomicInteger) field(Creator.class, creator(), "epoch")).get();
+        }
+
+        List<String> draws(int epoch) {
+            return out.stream().filter(p -> p.startsWith("draw|" + epoch + "|")).toList();
         }
 
         List<String> preblocks(int epoch) {

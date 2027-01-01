@@ -12,6 +12,9 @@ import com.hellblazer.delos.choam.proto.Join;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.ViewMember;
+import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSKeyPair;
@@ -32,6 +35,8 @@ import static org.mockito.Mockito.*;
 public class ValueKeysTest {
     private static final DigestAlgorithm    ALGO   = DigestAlgorithm.DEFAULT;
     private static final Map<Digest, Short> ROSTER = Map.of(ALGO.digest("a"), (short) 1, ALGO.digest("b"), (short) 0);
+
+    private static       int                blocks;
 
     /** The same key each time for the member */
     static BLSKeyPair keyOf(Digest member) {
@@ -58,8 +63,13 @@ public class ValueKeysTest {
         assertNull(ValueKeys.of(join.clone().setValueKey(ByteString.copyFrom(new byte[48])).build()), "not a key");
     }
 
-    private static LevelValues valuesOf(String member, Reconfigure view, String block) {
-        return ValueKeys.values(view, ALGO.digest(block), ROSTER, ALGO.digest(member), keyOf(ALGO.digest(member)), ALGO);
+    private static LevelValues valuesOf(String member, Reconfigure view, String draw) {
+        // Of another block each time, as for one with other transactions before it
+        var block = Block.newBuilder()
+                         .setHeader(Header.newBuilder().setHeight(blocks++))
+                         .setReconfigure(view.toBuilder().setDraw(ALGO.digest(draw).toDigeste()));
+        return ValueKeys.values(new HashedBlock(ALGO, block.build()), ROSTER, ALGO.digest(member),
+                                keyOf(ALGO.digest(member)), ALGO);
     }
 
     private static Reconfigure view(ViewMember.Builder... joins) {
@@ -83,21 +93,21 @@ public class ValueKeysTest {
     @Test
     public void theMembersOfAViewGetEachOthersValues() {
         var view = view(join("a"), join("b"));
-        var proof = valuesOf("a", view, "block").prove(3, 5);
-        var value = valuesOf("b", view, "block").value(unit("a", proof));
+        var proof = valuesOf("a", view, "draw").prove(3, 5);
+        var value = valuesOf("b", view, "draw").value(unit("a", proof));
         assertNotNull(value);
-        assertEquals(value, valuesOf("a", view, "block").value(unit("a", proof)));
+        assertEquals(value, valuesOf("a", view, "draw").value(unit("a", proof)));
 
-        assertNull(valuesOf("b", view, "block").value(unit("b", proof)), "of another member");
-        assertNull(valuesOf("b", view, "another block").value(unit("a", proof)), "of another view");
+        assertNull(valuesOf("b", view, "draw").value(unit("b", proof)), "of another member");
+        assertNull(valuesOf("b", view, "another draw").value(unit("a", proof)), "of another view");
     }
 
     @Test
     public void aSeatWithoutAKeyLeavesTheOthersTheirValues() {
         var view = view(join("a"), ViewMember.newBuilder().setId(ALGO.digest("b").toDigeste()));
-        var values = valuesOf("a", view, "block");
+        var values = valuesOf("a", view, "draw");
         assertNotNull(values.value(unit("a", values.prove(3, 5))));
-        assertNull(values.value(unit("b", valuesOf("b", view, "block").prove(3, 5))));
+        assertNull(values.value(unit("b", valuesOf("b", view, "draw").prove(3, 5))));
     }
 
     @Test

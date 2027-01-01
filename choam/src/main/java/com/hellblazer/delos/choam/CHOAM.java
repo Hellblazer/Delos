@@ -460,9 +460,9 @@ public class CHOAM implements ConsensusEngine {
         return BlockBuilders.reconfigure(nextViewId, joins, checkpointTarget);
     }
 
-    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, HashedBlock head,
+    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, Digest draw, HashedBlock head,
                                     HashedBlock lastViewChange, Parameters params, HashedBlock lastCheckpoint) {
-        return BlockBuilders.reconfigure(nextViewId, joins, head, lastViewChange, params, lastCheckpoint);
+        return BlockBuilders.reconfigure(nextViewId, joins, draw, head, lastViewChange, params, lastCheckpoint);
     }
 
     public static List<Transaction> toGenesisData(List<? extends Message> initializationData) {
@@ -2024,6 +2024,11 @@ public class CHOAM implements ConsensusEngine {
     /** The members that transactions can come from */
     Stream<Member> knownMembers() {
         return memberships().flatMap(Context::allMembers).distinct();
+    }
+
+    /** Whether the member is or was in a view of the group that this member has had, in this term or the one before */
+    boolean hasKnown(Digest member) {
+        return memberships().anyMatch(context -> context.isMember(member));
     }
 
     private Stream<Context<Member>> memberships() {
