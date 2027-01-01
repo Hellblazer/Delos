@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -7,8 +7,11 @@ package org.h2.table;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -84,12 +87,6 @@ public abstract class Table extends SchemaObject {
      */
     protected CompareMode compareMode;
 
-    /**
-     * Protected tables are not listed in the meta data and are excluded when
-     * using the SCRIPT command.
-     */
-    protected boolean isHidden;
-
     private final HashMap<String, Column> columnMap;
     private final boolean persistIndexes;
     private final boolean persistData;
@@ -110,7 +107,6 @@ public abstract class Table extends SchemaObject {
     private boolean onCommitDrop, onCommitTruncate;
     private volatile Row nullRow;
     private RowFactory rowFactory = RowFactory.getRowFactory();
-    private boolean tableExpression;
 
     protected Table(Schema schema, int id, String name, boolean persistIndexes, boolean persistData) {
         super(schema, id, name, Trace.TABLE);
@@ -123,10 +119,8 @@ public abstract class Table extends SchemaObject {
     @Override
     public void rename(String newName) {
         super.rename(newName);
-        if (constraints != null) {
-            for (Constraint constraint : constraints) {
-                constraint.rebuild();
-            }
+        for (Constraint constraint : getConstraints()) {
+            constraint.rebuild();
         }
         if (triggers != null) {
             triggers.forEach(TriggerObject::initAgain); // Delos
@@ -250,7 +244,7 @@ public abstract class Table extends SchemaObject {
      * @throws DbException if a constraint was violated
      */
     public void updateRow(SessionLocal session, Row oldRow, Row newRow) {
-        newRow.setKey(oldRow.getKey());
+        assert oldRow.getKey() == newRow.getKey();
         removeRow(session, oldRow);
         addRow(session, newRow);
     }
@@ -315,7 +309,7 @@ public abstract class Table extends SchemaObject {
      *
      * @return the list of indexes
      */
-    public abstract ArrayList<Index> getIndexes();
+    public abstract List<Index> getIndexes();
 
     /**
      * Get an index by name.
@@ -324,12 +318,9 @@ public abstract class Table extends SchemaObject {
      * @return the found index
      */
     public Index getIndex(String indexName) {
-        ArrayList<Index> indexes = getIndexes();
-        if (indexes != null) {
-            for (Index index : indexes) {
-                if (index.getName().equals(indexName)) {
-                    return index;
-                }
+        for (Index index : getIndexes()) {
+            if (index.getName().equals(indexName)) {
+                return index;
             }
         }
         throw DbException.get(ErrorCode.INDEX_NOT_FOUND_1, indexName);
@@ -398,7 +389,7 @@ public abstract class Table extends SchemaObject {
      */
     public abstract long getRowCountApproximation(SessionLocal session);
 
-    public long getDiskSpaceUsed() {
+    public long getDiskSpaceUsed(boolean total, boolean approximate) {
         return 0L;
     }
 
@@ -440,10 +431,8 @@ public abstract class Table extends SchemaObject {
         for (Column col : columns) {
             col.isEverything(visitor);
         }
-        if (constraints != null) {
-            for (Constraint c : constraints) {
-                c.isEverything(visitor);
-            }
+        for (Constraint c : getConstraints()) {
+            c.isEverything(visitor);
         }
         dependencies.add(this);
     }
@@ -451,10 +440,7 @@ public abstract class Table extends SchemaObject {
     @Override
     public ArrayList<DbObject> getChildren() {
         ArrayList<DbObject> children = Utils.newSmallArrayList();
-        ArrayList<Index> indexes = getIndexes();
-        if (indexes != null) {
-            children.addAll(indexes);
-        }
+        children.addAll(getIndexes());
         if (constraints != null) {
             children.addAll(constraints);
         }
@@ -482,7 +468,7 @@ public abstract class Table extends SchemaObject {
             throw DbException.get(ErrorCode.TOO_MANY_COLUMNS_1, "" + Constants.MAX_COLUMNS);
         }
         this.columns = columns;
-        if (columnMap.size() > 0) {
+        if (!columnMap.isEmpty()) {
             columnMap.clear();
         }
         for (int i = 0; i < columns.length; i++) {
@@ -531,7 +517,6 @@ public abstract class Table extends SchemaObject {
      * @param session the session
      * @return true if it is
      */
-    @SuppressWarnings("unused")
     public boolean isLockedExclusivelyBy(SessionLocal session) {
         return false;
     }
@@ -539,19 +524,19 @@ public abstract class Table extends SchemaObject {
     /**
      * Update a list of rows in this table.
      *
-     * @param prepared the prepared statement
      * @param session the session
      * @param rows a list of row pairs of the form old row, new row, old row,
      *            new row,...
+     * @param cancellationCheck action executed periodically to check cancellation
      */
-    public void updateRows(Prepared prepared, SessionLocal session, LocalResult rows) {
+    public void updateRows(SessionLocal session, LocalResult rows, Runnable cancellationCheck) {
         // in case we need to undo the update
         SessionLocal.Savepoint rollback = session.setSavepoint();
         // remove the old rows
         int rowScanCount = 0;
         while (rows.next()) {
             if ((++rowScanCount & 127) == 0) {
-                prepared.checkCanceled();
+                cancellationCheck.run();
             }
             Row o = rows.currentRowForTable();
             rows.next();
@@ -569,7 +554,7 @@ public abstract class Table extends SchemaObject {
         rows.reset();
         while (rows.next()) {
             if ((++rowScanCount & 127) == 0) {
-                prepared.checkCanceled();
+                cancellationCheck.run();
             }
             rows.next();
             Row n = rows.currentRowForTable();
@@ -651,43 +636,28 @@ public abstract class Table extends SchemaObject {
      *
      * @param session the session
      * @param columnsToDrop the columns to drop
-     * @throws DbException if the column is referenced by multi-column
-     *             constraints or indexes
+     * @throws DbException if some columns are referenced by multi-column constraints or indexes,
+     *                     but such constraint or index is not fully covered by deleted columns
      */
-    public void dropMultipleColumnsConstraintsAndIndexes(SessionLocal session,
-            ArrayList<Column> columnsToDrop) {
+    public void dropMultipleColumnsConstraintsAndIndexes(SessionLocal session, ArrayList<Column> columnsToDrop) {
+        HashSet<Column> columnSetToDrop = new HashSet<>(columnsToDrop);
         HashSet<Constraint> constraintsToDrop = new HashSet<>();
-        if (constraints != null) {
-            for (Column col : columnsToDrop) {
-                for (Constraint constraint : constraints) {
-                    HashSet<Column> columns = constraint.getReferencedColumns(this);
-                    if (!columns.contains(col)) {
-                        continue;
-                    }
-                    if (columns.size() == 1) {
-                        constraintsToDrop.add(constraint);
-                    } else {
-                        throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, constraint.getTraceSQL());
-                    }
-                }
+        for (Constraint constraint : getConstraints()) {
+            Boolean partiallyCovered = isPartiallyCovered(columnSetToDrop, constraint.getReferencedColumns(this));
+            if (partiallyCovered == null) { // fully covered
+                constraintsToDrop.add(constraint);
+            } else if (partiallyCovered) {
+                throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, constraint.getTraceSQL());
             }
         }
         HashSet<Index> indexesToDrop = new HashSet<>();
-        ArrayList<Index> indexes = getIndexes();
-        if (indexes != null) {
-            for (Column col : columnsToDrop) {
-                for (Index index : indexes) {
-                    if (index.getCreateSQL() == null) {
-                        continue;
-                    }
-                    if (index.getColumnIndex(col) < 0) {
-                        continue;
-                    }
-                    if (index.getColumns().length == 1) {
-                        indexesToDrop.add(index);
-                    } else {
-                        throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, index.getTraceSQL());
-                    }
+        for (Index index : getIndexes()) {
+            if (index.getCreateSQL() != null) {
+                Boolean partiallyCovered = isPartiallyCovered(columnSetToDrop, Arrays.asList(index.getColumns()));
+                if (partiallyCovered == null) { // fully covered
+                    indexesToDrop.add(index);
+                } else if (partiallyCovered) {
+                    throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, index.getTraceSQL());
                 }
             }
         }
@@ -697,12 +667,27 @@ public abstract class Table extends SchemaObject {
             }
         }
         for (Index i : indexesToDrop) {
-            // the index may already have been dropped when dropping the
-            // constraint
+            // the index may already have been dropped when dropping the constraint
             if (getIndexes().contains(i)) {
                 session.getDatabase().removeSchemaObject(session, i);
             }
         }
+    }
+
+    /**
+     * @return null if fully covered, TRUE if partially covered, FALSE if not covered at all
+     */
+    private static <T> Boolean isPartiallyCovered(Collection<T> cover, Collection<T> covered) {
+        boolean containsNone = true;
+        boolean containsAll = true;
+        for (T item : covered) {
+            if (cover.contains(item)) {
+                containsNone = false;
+            } else {
+                containsAll = false;
+            }
+        }
+        return containsAll ? null : !containsNone;
     }
 
     public RowFactory getRowFactory() {
@@ -749,7 +734,41 @@ public abstract class Table extends SchemaObject {
         return row;
     }
 
-    public Column[] getColumns() {
+    public final Column[] getColumns() {
+        return columns;
+    }
+
+    public final Column[] getVisibleColumns() {
+        Column[] columns = this.columns;
+        for (int i = 0, count = columns.length; i < count; i++) {
+            Column column = columns[i];
+            if (!column.getVisible()) {
+                return excludeInvisible(columns, count, i);
+            }
+        }
+        return columns;
+    }
+
+    private static Column[] excludeInvisible(Column[] allColumns, int count, int i) {
+        int invisibleCount = 1;
+        for (int j = i + 1; j < count; j++) {
+            Column column = allColumns[j];
+            if (!column.getVisible()) {
+                invisibleCount++;
+            }
+        }
+        Column[] columns = new Column[count - invisibleCount];
+        System.arraycopy(allColumns, 0, columns, 0, i);
+        if (invisibleCount == 1) {
+            System.arraycopy(allColumns, i + 1, columns, i, count - i - 1);
+        } else {
+            for (int j = i + 1; j < count; j++) {
+                Column column = allColumns[j];
+                if (column.getVisible()) {
+                    columns[i++] = column;
+                }
+            }
+        }
         return columns;
     }
 
@@ -847,28 +866,25 @@ public abstract class Table extends SchemaObject {
      */
     public PlanItem getBestPlanItem(SessionLocal session, int[] masks,
             TableFilter[] filters, int filter, SortOrder sortOrder,
-            AllColumnsForPlan allColumnsSet) {
+            AllColumnsForPlan allColumnsSet, boolean isSelectCommand) {
         PlanItem item = new PlanItem();
-        item.setIndex(getScanIndex(session));
-        item.cost = item.getIndex().getCost(session, null, filters, filter, null, allColumnsSet);
+        Index scanIndex = getScanIndex(session);
+        item.setIndex(scanIndex);
+        item.cost = item.getIndex().getCost(session, null, filters, filter, null, allColumnsSet, isSelectCommand);
         Trace t = session.getTrace();
         if (t.isDebugEnabled()) {
             t.debug("Table      :     potential plan item cost {0} index {1}",
                     item.cost, item.getIndex().getPlanSQL());
         }
-        ArrayList<Index> indexes = getIndexes();
-        IndexHints indexHints = getIndexHints(filters, filter);
-
-        if (indexes != null && masks != null) {
-            for (int i = 1, size = indexes.size(); i < size; i++) {
-                Index index = indexes.get(i);
-
-                if (isIndexExcludedByHints(indexHints, index)) {
+        if (masks != null) {
+            IndexHints indexHints = getIndexHints(filters, filter);
+            for (Index index : getIndexes()) {
+                if (index == scanIndex || isIndexExcludedByHints(indexHints, index)) {
                     continue;
                 }
 
                 double cost = index.getCost(session, masks, filters, filter,
-                        sortOrder, allColumnsSet);
+                        sortOrder, allColumnsSet, isSelectCommand);
                 if (t.isDebugEnabled()) {
                     t.debug("Table      :     potential plan item cost {0} index {1}",
                             cost, index.getPlanSQL());
@@ -896,12 +912,9 @@ public abstract class Table extends SchemaObject {
      * @return the primary key index or null
      */
     public Index findPrimaryKey() {
-        ArrayList<Index> indexes = getIndexes();
-        if (indexes != null) {
-            for (Index idx : indexes) {
-                if (idx.getIndexType().isPrimaryKey()) {
-                    return idx;
-                }
+        for (Index idx : getIndexes()) {
+            if (idx.getIndexType().isPrimaryKey()) {
+                return idx;
             }
         }
         return null;
@@ -918,7 +931,6 @@ public abstract class Table extends SchemaObject {
 
     /**
      * Prepares the specified row for INSERT operation.
-     *
      * Identity, default, and generated values are evaluated, all values are
      * converted to target data types and validated. Base value of identity
      * column is updated when required by compatibility mode.
@@ -972,7 +984,6 @@ public abstract class Table extends SchemaObject {
 
     /**
      * Prepares the specified row for UPDATE operation.
-     *
      * Default and generated values are evaluated, all values are converted to
      * target data types and validated. Base value of identity column is updated
      * when required by compatibility mode.
@@ -1024,13 +1035,10 @@ public abstract class Table extends SchemaObject {
      * @param index the index to remove
      */
     public void removeIndex(Index index) {
-        ArrayList<Index> indexes = getIndexes();
-        if (indexes != null) {
-            remove(indexes, index);
-            if (index.getIndexType().isPrimaryKey()) {
-                for (Column col : index.getColumns()) {
-                    col.setPrimaryKey(false);
-                }
+        getIndexes().remove(index);
+        if (index.getIndexType().isPrimaryKey()) {
+            for (Column col : index.getColumns()) {
+                col.setPrimaryKey(false);
             }
         }
     }
@@ -1124,11 +1132,14 @@ public abstract class Table extends SchemaObject {
     public void addConstraint(Constraint constraint) {
         if (constraints == null || !constraints.contains(constraint)) {
             constraints = add(constraints, constraint);
+            // Delos: in one order, whenever they were added. ALTER TABLE makes them again in this order, a referential
+            // constraint refers to the first that fits, and a script has the primary keys first
+            constraints.sort(Comparator.comparing(Constraint::getConstraintType).thenComparingInt(Constraint::getId));
         }
     }
 
-    public ArrayList<Constraint> getConstraints() {
-        return constraints;
+    public final Iterable<Constraint> getConstraints() {
+        return constraints == null ? List.of() : constraints;
     }
 
     /**
@@ -1208,7 +1219,7 @@ public abstract class Table extends SchemaObject {
      *
      * @param session the session
      * @param oldRow the old data or null for an insert
-     * @param newRow the new data or null for a delete
+     * @param newRow the new data or null for a deletion
      * @return true if no further action is required (for 'instead of' triggers)
      */
     public boolean fireBeforeRow(SessionLocal session, Row oldRow, Row newRow) {
@@ -1233,7 +1244,7 @@ public abstract class Table extends SchemaObject {
      *
      *  @param session the session
      *  @param oldRow the old data or null for an insert
-     *  @param newRow the new data or null for a delete
+     *  @param newRow the new data or null for a deletion
      *  @param rollback when the operation occurred within a rollback
      */
     public void fireAfterRow(SessionLocal session, Row oldRow, Row newRow,
@@ -1280,11 +1291,9 @@ public abstract class Table extends SchemaObject {
      */
     public void setCheckForeignKeyConstraints(SessionLocal session, boolean enabled, boolean checkExisting) {
         if (enabled && checkExisting) {
-            if (constraints != null) {
-                for (Constraint c : constraints) {
-                    if (c.getConstraintType() == Type.REFERENTIAL) {
-                        c.checkExistingData(session);
-                    }
+            for (Constraint c : getConstraints()) {
+                if (c.getConstraintType() == Type.REFERENTIAL) {
+                    c.checkExistingData(session);
                 }
             }
         }
@@ -1311,24 +1320,20 @@ public abstract class Table extends SchemaObject {
      */
     public Index getIndexForColumn(Column column,
             boolean needGetFirstOrLast, boolean needFindNext) {
-        ArrayList<Index> indexes = getIndexes();
         Index result = null;
-        if (indexes != null) {
-            for (int i = 1, size = indexes.size(); i < size; i++) {
-                Index index = indexes.get(i);
-                if (needGetFirstOrLast && !index.canGetFirstOrLast()) {
-                    continue;
-                }
-                if (needFindNext && !index.canFindNext()) {
-                    continue;
-                }
-                // choose the minimal covering index with the needed first
-                // column to work consistently with execution plan from
-                // Optimizer
-                if (index.isFirstColumn(column) && (result == null ||
-                        result.getColumns().length > index.getColumns().length)) {
-                    result = index;
-                }
+        for (Index index : getIndexes()) {
+            if (needGetFirstOrLast && !index.canGetFirstOrLast()) {
+                continue;
+            }
+            if (needFindNext && !index.canFindNext()) {
+                continue;
+            }
+            // choose the minimal covering index with the needed first
+            // column to work consistently with execution plan from
+            // Optimizer
+            if (index.isFirstColumn(column) && (result == null ||
+                    result.getColumns().length > index.getColumns().length)) {
+                result = index;
             }
         }
         return result;
@@ -1359,13 +1364,11 @@ public abstract class Table extends SchemaObject {
      */
     public void removeIndexOrTransferOwnership(SessionLocal session, Index index) {
         boolean stillNeeded = false;
-        if (constraints != null) {
-            for (Constraint cons : constraints) {
-                if (cons.usesIndex(index)) {
-                    cons.setIndexOwner(index);
-                    database.updateMeta(session, cons);
-                    stillNeeded = true;
-                }
+        for (Constraint cons : getConstraints()) {
+            if (cons.usesIndex(index)) {
+                cons.setIndexOwner(index);
+                database.updateMeta(session, cons);
+                stillNeeded = true;
             }
         }
         if (!stillNeeded) {
@@ -1402,7 +1405,6 @@ public abstract class Table extends SchemaObject {
      * @return an object array with the sessions involved in the deadlock, or
      *         null
      */
-    @SuppressWarnings("unused")
     public ArrayList<SessionLocal> checkDeadlock(SessionLocal session, SessionLocal clash,
             Set<SessionLocal> visited) {
         return null;
@@ -1436,20 +1438,11 @@ public abstract class Table extends SchemaObject {
 
     /**
      * Tests if the table can be written. Usually, this depends on the
-     * database.checkWritingAllowed method, but some tables (eg. TableLink)
+     * database.checkWritingAllowed method, but some tables (e.g. TableLink)
      * overwrite this default behaviour.
      */
     public void checkWritingAllowed() {
         database.checkWritingAllowed();
-    }
-
-    @Override
-    public boolean isHidden() {
-        return isHidden;
-    }
-
-    public void setHidden(boolean hidden) {
-        this.isHidden = hidden;
     }
 
     /**
@@ -1458,14 +1451,6 @@ public abstract class Table extends SchemaObject {
      */
     public boolean isRowLockable() {
         return false;
-    }
-
-    public void setTableExpression(boolean tableExpression) {
-        this.tableExpression = tableExpression;
-    }
-
-    public boolean isTableExpression() {
-        return tableExpression;
     }
 
     /**

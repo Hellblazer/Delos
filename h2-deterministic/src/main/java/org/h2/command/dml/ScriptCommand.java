@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -23,10 +23,10 @@ import java.util.Comparator;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandInterface;
 import org.h2.constraint.Constraint;
-import org.h2.constraint.Constraint.Type;
 import org.h2.engine.Comment;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
@@ -265,9 +265,6 @@ public class ScriptCommand extends ScriptBase {
                 if (excludeTable(table)) {
                     continue;
                 }
-                if (table.isHidden()) {
-                    continue;
-                }
                 table.lock(session, Table.READ_LOCK);
                 String sql = table.getCreateSQL();
                 if (sql == null) {
@@ -311,9 +308,6 @@ public class ScriptCommand extends ScriptBase {
                 if (excludeTable(table)) {
                     continue;
                 }
-                if (table.isHidden()) {
-                    continue;
-                }
                 table.lock(session, Table.READ_LOCK);
                 String createTableSql = table.getCreateSQL();
                 if (createTableSql == null || isInvalid(table)) {
@@ -322,12 +316,9 @@ public class ScriptCommand extends ScriptBase {
                 }
                 final TableType tableType = table.getTableType();
                 add(withoutKind(table, createTableSql), false);
-                final ArrayList<Constraint> constraints = table.getConstraints();
-                if (constraints != null) {
-                    for (Constraint constraint : constraints) {
-                        if (Constraint.Type.PRIMARY_KEY == constraint.getConstraintType()) {
-                            add(constraint.getCreateSQLWithoutIndexes(), false);
-                        }
+                for (Constraint constraint : table.getConstraints()) {
+                    if (Constraint.Type.PRIMARY_KEY == constraint.getConstraintType()) {
+                        add(constraint.getCreateSQLWithoutIndexes(), false);
                     }
                 }
                 if (TableType.TABLE == tableType) {
@@ -342,9 +333,7 @@ public class ScriptCommand extends ScriptBase {
                         count = generateInsertValues(count, table);
                     }
                 }
-                final ArrayList<Index> indexes = table.getIndexes();
-                for (int j = 0; indexes != null && j < indexes.size(); j++) {
-                    Index index = indexes.get(j);
+                for (Index index : table.getIndexes()) {
                     // Delos: H2 leaves out those that constraints have added. The constraints say which they use
                     if (!index.getIndexType().isPrimaryKey() && index.getCreateSQL() != null) {
                         add(index.getCreateSQL(), false);
@@ -364,11 +353,7 @@ public class ScriptCommand extends ScriptBase {
                     if (excludeTable(constraint.getTable())) {
                         continue;
                     }
-                    Type constraintType = constraint.getConstraintType();
-                    if (constraintType != Type.DOMAIN && constraint.getTable().isHidden()) {
-                        continue;
-                    }
-                    if (constraintType != Constraint.Type.PRIMARY_KEY) {
+                    if (constraint.getConstraintType() != Constraint.Type.PRIMARY_KEY) {
                         constraints.add(constraint);
                     }
                 }
@@ -541,9 +526,9 @@ public class ScriptCommand extends ScriptBase {
     }
 
     private int generateInsertValues(int count, Table table) throws IOException {
-        PlanItem plan = table.getBestPlanItem(session, null, null, -1, null, null);
+        PlanItem plan = table.getBestPlanItem(session, null, null, -1, null, null, /*isSelectCommand*/true);
         Index index = plan.getIndex();
-        Cursor cursor = index.find(session, null, null);
+        Cursor cursor = index.find(session, null, null, false);
         Column[] columns = table.getColumns();
         boolean withGenerated = false, withGeneratedAlwaysAsIdentity = false;
         for (Column c : columns) {
@@ -557,7 +542,9 @@ public class ScriptCommand extends ScriptBase {
         }
         StringBuilder builder = new StringBuilder("INSERT INTO ");
         table.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
-        if (withGenerated || withGeneratedAlwaysAsIdentity || withColumns) {
+        // Delos: without the names, an INSERT is for the visible columns only
+        if (withGenerated || withGeneratedAlwaysAsIdentity || withColumns
+                || table.getVisibleColumns().length < columns.length) {
             builder.append('(');
             boolean needComma = false;
             for (Column column : columns) {

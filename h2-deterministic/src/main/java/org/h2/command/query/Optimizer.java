@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -100,17 +100,17 @@ public class Optimizer {
         long[] sum = new long[2];
         filter.visit(f -> {
             sum[0]++;
-            ArrayList<Index> indexes = f.getTable().getIndexes();
+            List<Index> indexes = f.getTable().getIndexes();
             sum[1] += 1 + conditions + (f.getTable().getColumns().length >> 4) + (indexes == null ? 1 : indexes.size());
         });
         return sum[0] * sum[1];
     }
 
-    private double costOf(Plan plan, TableFilter[] list, int count) {
+    private double costOf(Plan plan, TableFilter[] list, int count, boolean isSelectCommand) {
         for (int i = 0; i < count; i++) {
             work += workOf(list[i], conditions);
         }
-        return plan.calculateCost(session, allColumnsSet);
+        return plan.calculateCost(session, allColumnsSet, isSelectCommand);
     }
 
     /**
@@ -133,18 +133,18 @@ public class Optimizer {
         return i;
     }
 
-    private void calculateBestPlan() {
+    private void calculateBestPlan(boolean isSelectCommand) {
         conditions = condition == null ? 0 : condition.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length() >> 2;
         cost = -1;
         if (filters.length == 1) {
-            testPlan(filters);
+            testPlan(filters, isSelectCommand);
         } else {
             if (filters.length <= MAX_BRUTE_FORCE_FILTERS) {
-                calculateBruteForceAll();
+                calculateBruteForceAll(isSelectCommand);
             } else {
-                calculateBruteForceSome();
+                calculateBruteForceSome(isSelectCommand);
                 random = new Random(0);
-                calculateGenetic();
+                calculateGenetic(isSelectCommand);
             }
         }
     }
@@ -161,15 +161,15 @@ public class Optimizer {
                 && x > cost * PLANS_PER_COST;
     }
 
-    private void calculateBruteForceAll() {
+    private void calculateBruteForceAll(boolean isSelectCommand) {
         TableFilter[] list = new TableFilter[filters.length];
         Permutations<TableFilter> p = Permutations.create(filters, list);
         for (int x = 0; !canStop(x) && p.next(); x++) {
-            testPlan(list);
+            testPlan(list, isSelectCommand);
         }
     }
 
-    private void calculateBruteForceSome() {
+    private void calculateBruteForceSome(boolean isSelectCommand) {
         int bruteForce = getMaxBruteForceFilters(filters.length);
         TableFilter[] list = new TableFilter[filters.length];
         Permutations<TableFilter> p = Permutations.create(filters, list, bruteForce);
@@ -194,7 +194,7 @@ public class Optimizer {
                         }
                         list[i] = filters[j];
                         Plan part = new Plan(list, i+1, condition);
-                        double costNow = costOf(part, list, i + 1);
+                        double costNow = costOf(part, list, i + 1, isSelectCommand);
                         if (costPart < 0 || costNow < costPart) {
                             costPart = costNow;
                             bestPart = j;
@@ -204,11 +204,11 @@ public class Optimizer {
                 filters[bestPart].setUsed(true);
                 list[i] = filters[bestPart];
             }
-            testPlan(list);
+            testPlan(list, isSelectCommand);
         }
     }
 
-    private void calculateGenetic() {
+    private void calculateGenetic(boolean isSelectCommand) {
         TableFilter[] best = new TableFilter[filters.length];
         TableFilter[] list = new TableFilter[filters.length];
         for (int x = 0; x < MAX_GENETIC; x++) {
@@ -228,16 +228,16 @@ public class Optimizer {
                 shuffleAll(best);
                 System.arraycopy(best, 0, list, 0, filters.length);
             }
-            if (testPlan(list)) {
+            if (testPlan(list, isSelectCommand)) {
                 switched = new BitSet();
                 System.arraycopy(list, 0, best, 0, filters.length);
             }
         }
     }
 
-    private boolean testPlan(TableFilter[] list) {
+    private boolean testPlan(TableFilter[] list, boolean isSelectCommand) {
         Plan p = new Plan(list, list.length, condition);
-        double costNow = costOf(p, list, list.length);
+        double costNow = costOf(p, list, list.length, isSelectCommand);
         if (cost < 0 || costNow < cost) {
             cost = costNow;
             bestPlan = p;
@@ -292,11 +292,11 @@ public class Optimizer {
      * @param parse If we do not need to really get the best plan because it is
      *            a view parsing stage.
      */
-    void optimize(boolean parse) {
+    void optimize(boolean parse, boolean isSelectCommand) {
         if (parse) {
             calculateFakePlan();
         } else {
-            calculateBestPlan();
+            calculateBestPlan(isSelectCommand);
             bestPlan.removeUnusableIndexConditions();
         }
         TableFilter[] f2 = bestPlan.getFilters();

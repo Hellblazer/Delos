@@ -91,6 +91,15 @@ public class NestingTest {
             String query(int levels) {
                 return "select n from (".repeat(levels) + "select n from t" + ")".repeat(levels);
             }
+        }, WITH(5) {
+            @Override
+            String query(int levels) {
+                var query = new StringBuilder("with w0 as (select n from t)");
+                for (int i = 1; i <= levels; i++) {
+                    query.append(", w").append(i).append(" as (select n from w").append(i - 1).append(")");
+                }
+                return query + " select n from w" + levels;
+            }
         }, UNIONS(300) {
             @Override
             String query(int levels) {

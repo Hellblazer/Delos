@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -50,7 +50,8 @@ public class MetaIndex extends Index {
     }
 
     @Override
-    public Cursor find(SessionLocal session, SearchRow first, SearchRow last) {
+    public Cursor find(SessionLocal session, SearchRow first, SearchRow last, boolean reverse) {
+        assert !reverse;
         SenderSql.readsCatalogue(meta);
         ArrayList<Row> rows = meta.generateRows(session, first, last);
         Work.steps(100 + rows.size()); // they are made for each search
@@ -60,13 +61,13 @@ public class MetaIndex extends Index {
     @Override
     public double getCost(SessionLocal session, int[] masks,
             TableFilter[] filters, int filter, SortOrder sortOrder,
-            AllColumnsForPlan allColumnsSet) {
+            AllColumnsForPlan allColumnsSet, boolean isSelectCommand) {
         SenderSql.readsCatalogue(meta); // counting the rows of some tables does not go through find
         if (scan) {
             return 10 * MetaTable.ROW_COUNT_APPROXIMATION;
         }
         return getCostRangeIndex(masks, MetaTable.ROW_COUNT_APPROXIMATION,
-                filters, filter, sortOrder, false, allColumnsSet);
+                filters, filter, sortOrder, false, allColumnsSet, isSelectCommand);
     }
 
     @Override
@@ -122,8 +123,8 @@ public class MetaIndex extends Index {
     }
 
     @Override
-    public long getDiskSpaceUsed() {
-        return meta.getDiskSpaceUsed();
+    public long getDiskSpaceUsed(boolean approximate) {
+        return meta.getDiskSpaceUsed(false, approximate);
     }
 
     @Override

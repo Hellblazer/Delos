@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -26,7 +26,7 @@ public abstract class ModeFunction extends FunctionN {
 
     /** Delos: by the number of an object, or how and when the member runs */
     private static final Set<String> OF_ONE_MEMBER = Set.of("FROM_UNIXTIME", "PG_GET_INDEXDEF", "PG_GET_USERBYID",
-            "PG_POSTMASTER_START_TIME", "PG_RELATION_SIZE");
+            "PG_POSTMASTER_START_TIME", "PG_RELATION_SIZE", "PG_TOTAL_RELATION_SIZE");
 
     /**
      * Constant for variable number of arguments.

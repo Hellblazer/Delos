@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -10,11 +10,13 @@ import java.io.ByteArrayOutputStream;
 import java.lang.ref.SoftReference;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.IntPredicate;
 
 import org.h2.api.ErrorCode;
@@ -22,7 +24,7 @@ import org.h2.engine.SysProperties;
 import org.h2.message.DbException;
 
 /**
- * A few String utility functions.
+ * A few String-related utility functions.
  */
 public class StringUtils {
 
@@ -36,12 +38,11 @@ public class StringUtils {
     // 4 * 1024 * 2 (strings per pair) * 64 * 2 (bytes per char) = 0.5 MB
     private static final int TO_UPPER_CACHE_LENGTH = 2 * 1024;
     private static final int TO_UPPER_CACHE_MAX_ENTRY_LENGTH = 64;
-    private static final String[][] TO_UPPER_CACHE = new String[TO_UPPER_CACHE_LENGTH][];
+    private static final AtomicReferenceArray<String[]> TO_UPPER_CACHE = new AtomicReferenceArray<>(
+            TO_UPPER_CACHE_LENGTH);
 
     static {
-        for (int i = 0; i < HEX_DECODE.length; i++) {
-            HEX_DECODE[i] = -1;
-        }
+        Arrays.fill(HEX_DECODE, -1);
         for (int i = 0; i <= 9; i++) {
             HEX_DECODE[i + '0'] = i;
         }
@@ -88,15 +89,14 @@ public class StringUtils {
             return s.toUpperCase(Locale.ENGLISH);
         }
         int index = s.hashCode() & (TO_UPPER_CACHE_LENGTH - 1);
-        String[] e = TO_UPPER_CACHE[index];
+        String[] e = TO_UPPER_CACHE.get(index);
         if (e != null) {
             if (e[0].equals(s)) {
                 return e[1];
             }
         }
         String s2 = s.toUpperCase(Locale.ENGLISH);
-        e = new String[] { s, s2 };
-        TO_UPPER_CACHE[index] = e;
+        TO_UPPER_CACHE.compareAndSet(index, e, new String[] { s, s2 });
         return s2;
     }
 
@@ -211,7 +211,7 @@ public class StringUtils {
      *
      * @param s the text to convert
      * @param buff the Java representation to return
-     * @param forSQL true if we embedding this inside a STRINGDECODE SQL command
+     * @param forSQL true if we embed this inside a STRINGDECODE SQL command
      */
     public static void javaEncode(String s, StringBuilder buff, boolean forSQL) {
         int length = s.length();
@@ -444,7 +444,7 @@ public class StringUtils {
      */
     public static String urlEncode(String s) {
         try {
-            return URLEncoder.encode(s, "UTF-8");
+            return URLEncoder.encode(s, StandardCharsets.UTF_8);
         } catch (Exception e) {
             // UnsupportedEncodingException
             throw DbException.convert(e);
@@ -561,8 +561,8 @@ public class StringUtils {
      * The data is indented with 4 spaces if it contains a newline character.
      *
      * @param name the element name
-     * @param attributes the attributes (may be null)
-     * @param content the content (may be null)
+     * @param attributes the attributes (might be null)
+     * @param content the content (might be null)
      * @return the node
      */
     public static String xmlNode(String name, String attributes, String content) {
@@ -575,8 +575,8 @@ public class StringUtils {
      * parameter is set to true.
      *
      * @param name the element name
-     * @param attributes the attributes (may be null)
-     * @param content the content (may be null)
+     * @param attributes the attributes (might be null)
+     * @param content the content (might be null)
      * @param indent whether to indent the content if it contains a newline
      * @return the node
      */
@@ -779,7 +779,7 @@ public class StringUtils {
      * escaped using a double quote.
      *
      * @param s the text
-     * @return the double quoted text
+     * @return the double-quoted text
      */
     public static String quoteIdentifier(String s) {
         return quoteIdentifierOrLiteral(new StringBuilder(s.length() + 2), s, '"').toString();
@@ -889,7 +889,7 @@ public class StringUtils {
      * Create a new char array and copy all the data. If the size of the byte
      * array is zero, the same array is returned.
      *
-     * @param chars the char array (may be null)
+     * @param chars the char array (might be null)
      * @return a new char array
      */
     public static char[] cloneCharArray(char[] chars) {
@@ -1386,4 +1386,32 @@ public class StringUtils {
         return replaceAll(pattern, "\\", "\\\\");
     }
 
+    /**
+     * Case-sensitive check if a {@code  text} starts with a {@code  prefix}.
+     * It only calls {@code String.startsWith()} and is only here for API consistency
+     *
+     * @param text the full text starting with a prefix
+     * @param prefix the full text starting with a prefix
+     * @return TRUE only if text starts with the prefix
+     */
+    public static boolean startsWith(String text, String prefix) {
+        return text.startsWith(prefix);
+    }
+
+    /**
+     * Case-Insensitive check if a {@code  text} starts with a {@code  prefix}.
+     *
+     * @param text the full text starting with a prefix
+     * @param prefix the full text starting with a prefix
+     * @return TRUE only if text starts with the prefix
+     */
+    public static boolean startsWithIgnoringCase(String text, String prefix) {
+        if (text.length() < prefix.length()) {
+            return false;
+        } else {
+            Collator collator = Collator.getInstance();
+            collator.setStrength(Collator.PRIMARY);
+            return collator.equals(text.substring(0, prefix.length()), prefix);
+        }
+    }
 }

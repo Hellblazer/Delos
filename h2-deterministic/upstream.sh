@@ -32,12 +32,12 @@ usage() {
 sources() {
     local dir=$cache/$1
     if [ ! -d "$dir" ]; then
-        mkdir -p "$cache"
-        curl -fsSL -o "$cache/$1.jar" "https://repo1.maven.org/maven2/com/h2database/h2/$1/h2-$1-sources.jar" >&2
-        rm -rf "$dir.part"
-        mkdir "$dir.part"
-        (cd "$dir.part" && unzip -q "$cache/$1.jar")
-        mv "$dir.part" "$dir"
+        mkdir -p "$cache" &&
+            curl -fsSL -o "$cache/$1.jar" "https://repo1.maven.org/maven2/com/h2database/h2/$1/h2-$1-sources.jar" &&
+            rm -rf "$dir.part" &&
+            mkdir "$dir.part" &&
+            unzip -q "$cache/$1.jar" -d "$dir.part" &&
+            mv "$dir.part" "$dir" || { echo "no sources of H2 $1" >&2; return 1; }
     fi
     echo "$dir"
 }
@@ -78,7 +78,7 @@ merge)
             continue
         fi
         status=0
-        git merge-file -L delos -L "h2-$current" -L "h2-$2" "$java/$file" "$base/$file" "$next/$file" || status=$?
+        git merge-file --diff3 -L delos -L "h2-$current" -L "h2-$2" "$java/$file" "$base/$file" "$next/$file" || status=$?
         if [ $status -eq 0 ]; then
             clean=$((clean + 1))
         elif [ $status -lt 128 ]; then

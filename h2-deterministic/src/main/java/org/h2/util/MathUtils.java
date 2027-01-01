@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -238,7 +238,7 @@ public class MathUtils {
     }
 
     /**
-     * Get a pseudo random int value between 0 (including and the given value
+     * Get a pseudo random int value between 0 (including) and the given value
      * (excluding). The value is not cryptographically secure.
      *
      * @param lowerThan the value returned will be lower than this value
@@ -250,7 +250,7 @@ public class MathUtils {
 
     /**
      * Get a cryptographically secure pseudo random int value between 0
-     * (including and the given value (excluding).
+     * (including) and the given value (excluding).
      *
      * @param lowerThan the value returned will be lower than this value
      * @return the random long value

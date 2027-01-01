@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -22,7 +22,9 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.api.JavaObjectSerializer;
@@ -93,8 +95,8 @@ import org.h2.value.ValueTimestampTimeZone;
 
 /**
  * There is one database object per open database.
- *
- * The format of the meta data table is:
+ * <p>
+ * The format of the metadata table is:
  *  id int, 0, objectType int, sql varchar
  *
  * @since 2004-04-15 22:49
@@ -219,7 +221,7 @@ public final class Database implements DataHandler, CastDataProvider {
     private volatile boolean javaObjectSerializerInitialized;
     private volatile boolean queryStatistics;
     private int queryStatisticsMaxEntries = Constants.QUERY_STATISTICS_MAX_ENTRIES;
-    private QueryStatisticsData queryStatisticsData;
+    private final AtomicReference<QueryStatisticsData> queryStatisticsData = new AtomicReference<>();
     private RowFactory rowFactory = RowFactory.getRowFactory();
     private boolean ignoreCatalogs;
 
@@ -227,9 +229,9 @@ public final class Database implements DataHandler, CastDataProvider {
 
     public Database(ConnectionInfo ci, String cipher) {
         if (ASSERT) {
-            META_LOCK_DEBUGGING.set(null);
-            META_LOCK_DEBUGGING_DB.set(null);
-            META_LOCK_DEBUGGING_STACK.set(null);
+            META_LOCK_DEBUGGING.remove();
+            META_LOCK_DEBUGGING_DB.remove();
+            META_LOCK_DEBUGGING_STACK.remove();
         }
         String databaseName = ci.getName();
         this.dbSettings = ci.getDbSettings();
@@ -401,13 +403,12 @@ public final class Database implements DataHandler, CastDataProvider {
                     e.fillInStackTrace();
                 }
                 if (e instanceof DbException) {
-                    if (((DbException) e).getErrorCode() == ErrorCode.DATABASE_ALREADY_OPEN_1) {
-                        stopServer();
-                    } else {
+                    if (((DbException) e).getErrorCode() != ErrorCode.DATABASE_ALREADY_OPEN_1) {
                         // only write if the database is not already in use
                         trace.error(e, "opening {0}", databaseName);
                     }
                 }
+                stopServer();
                 traceSystem.close();
                 closeOpenFilesAndUnlock();
             } catch (Throwable ex) {
@@ -458,7 +459,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     public long getNextModificationMetaId() {
-        // if the meta data has been modified, the data is modified as well
+        // if the metadata has been modified, the data is modified as well
         // (because MetaTable returns modificationDataId)
         modificationDataId.incrementAndGet();
         return modificationMetaId.incrementAndGet() - 1;
@@ -491,7 +492,7 @@ public final class Database implements DataHandler, CastDataProvider {
         if (powerOffCount != -1) {
             try {
                 powerOffCount = -1;
-                store.closeImmediately();
+                closeFiles();
                 if (lock != null) {
                     stopServer();
                     // allow testing shutdown
@@ -533,6 +534,19 @@ public final class Database implements DataHandler, CastDataProvider {
             throw e;
         }
         return store;
+    }
+
+    public void populateInfo(BiConsumer<String, String> consumer) {
+        consumer.accept("DEFAULT_NULL_ORDERING", getDefaultNullOrdering().name());
+        consumer.accept("EXCLUSIVE", isInExclusiveMode() ? "TRUE" : "FALSE");
+        consumer.accept("MODE", getMode().getName());
+        consumer.accept("RETENTION_TIME", Integer.toString(getRetentionTime()));
+        consumer.accept("WRITE_DELAY", Integer.toString(getWriteDelay()));
+        // database settings
+        for (Map.Entry<String, String> entry : getSettings().getSortedSettings()) {
+            consumer.accept(entry.getKey(), entry.getValue());
+        }
+        getStore().getMvStore().populateInfo(consumer);
     }
 
     /**
@@ -582,13 +596,12 @@ public final class Database implements DataHandler, CastDataProvider {
         data.temporary = false;
         data.persistData = persistent;
         data.persistIndexes = persistent;
-        data.isHidden = true;
         data.session = systemSession;
         return data;
     }
 
     private void executeMeta() {
-        Cursor cursor = metaIdIndex.find(systemSession, null, null);
+        Cursor cursor = metaIdIndex.find(systemSession, null, null, false);
         ArrayList<MetaRecord> firstRecords = new ArrayList<>(), domainRecords = new ArrayList<>(),
                 middleRecords = new ArrayList<>(), constraintRecords = new ArrayList<>(),
                 lastRecords = new ArrayList<>();
@@ -631,7 +644,7 @@ public final class Database implements DataHandler, CastDataProvider {
                     for (int i = 0; i < count; i++) {
                         MetaRecord rec = domainRecords.get(i);
                         try {
-                            rec.prepareAndExecute(this, systemSession, eventListener);
+                            rec.prepareAndExecute(this, systemSession, eventListener, true);
                         } catch (DbException ex) {
                             if (exception == null) {
                                 exception = ex;
@@ -653,7 +666,7 @@ public final class Database implements DataHandler, CastDataProvider {
             if (count > 0) {
                 ArrayList<Prepared> constraints = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
-                    Prepared prepared = constraintRecords.get(i).prepare(this, systemSession, eventListener);
+                    Prepared prepared = constraintRecords.get(i).prepare(this, systemSession, eventListener, false);
                     if (prepared != null) {
                         constraints.add(prepared);
                     }
@@ -662,7 +675,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 // Create constraints in order (unique and primary key before
                 // all others)
                 for (Prepared constraint : constraints) {
-                    MetaRecord.execute(this, constraint, eventListener, constraint.getSQL());
+                    MetaRecord.execute(this, constraint, eventListener, constraint.getSQL(), false);
                 }
             }
             executeMeta(lastRecords);
@@ -675,7 +688,7 @@ public final class Database implements DataHandler, CastDataProvider {
         if (!records.isEmpty()) {
             records.sort(null);
             for (MetaRecord rec : records) {
-                rec.prepareAndExecute(this, systemSession, eventListener);
+                rec.prepareAndExecute(this, systemSession, eventListener, false);
             }
         }
     }
@@ -861,11 +874,10 @@ public final class Database implements DataHandler, CastDataProvider {
                 if (SysProperties.CHECK) {
                     verifyMetaLocked(session);
                 }
-                Cursor cursor = metaIdIndex.find(session, r, r);
+                Cursor cursor = metaIdIndex.find(session, r, r, false);
                 if (!cursor.next()) {
                     meta.addRow(session, r);
                 } else {
-                    assert starting;
                     Row oldRow = cursor.get();
                     MetaRecord rec = new MetaRecord(oldRow);
                     assert rec.getId() == obj.getId();
@@ -921,10 +933,9 @@ public final class Database implements DataHandler, CastDataProvider {
                 META_LOCK_DEBUGGING_STACK.set(new Throwable("Last meta lock granted in this stack trace, "
                         + "this is debug information for following IllegalStateException"));
             } else if (prev != session) {
-                META_LOCK_DEBUGGING_STACK.get().printStackTrace();
                 throw new IllegalStateException("meta currently locked by " + prev + ", sessionid=" + prev.getId()
                         + " and trying to be locked by different session, " + session + ", sessionid=" //
-                        + session.getId() + " on same thread");
+                        + session.getId() + " on same thread", META_LOCK_DEBUGGING_STACK.get());
             }
         }
     }
@@ -951,15 +962,15 @@ public final class Database implements DataHandler, CastDataProvider {
     static void unlockMetaDebug(SessionLocal session) {
         if (ASSERT) {
             if (META_LOCK_DEBUGGING.get() == session) {
-                META_LOCK_DEBUGGING.set(null);
-                META_LOCK_DEBUGGING_DB.set(null);
-                META_LOCK_DEBUGGING_STACK.set(null);
+                META_LOCK_DEBUGGING.remove();
+                META_LOCK_DEBUGGING_DB.remove();
+                META_LOCK_DEBUGGING_STACK.remove();
             }
         }
     }
 
     /**
-     * Remove the given object from the meta data.
+     * Remove the given object from the metadata.
      *
      * @param session the session
      * @param id the id of the object to remove
@@ -970,7 +981,7 @@ public final class Database implements DataHandler, CastDataProvider {
             r.setValue(0, ValueInteger.get(id));
             boolean wasLocked = lockMeta(session);
             try {
-                Cursor cursor = metaIdIndex.find(session, r, r);
+                Cursor cursor = metaIdIndex.find(session, r, r, false);
                 if (cursor.next()) {
                     Row found = cursor.get();
                     meta.removeRow(session, found);
@@ -1046,6 +1057,13 @@ public final class Database implements DataHandler, CastDataProvider {
             obj.getSchema().add(obj);
             addMeta(session, obj);
         }
+        clearQueryCache(id);
+    }
+
+    private void clearQueryCache(int id) {
+        if (id > 0 && !starting) {
+            getNextModificationMetaId();
+        }
     }
 
     /**
@@ -1073,6 +1091,7 @@ public final class Database implements DataHandler, CastDataProvider {
         lockMeta(session);
         addMeta(session, obj);
         map.put(name, obj);
+        clearQueryCache(id);
     }
 
     /**
@@ -1139,7 +1158,7 @@ public final class Database implements DataHandler, CastDataProvider {
      * Get user with the given name. This method throws an exception if the user
      * does not exist.
      *
-     * @param name the user name
+     * @param name the username
      * @return the user
      * @throws DbException if the user does not exist
      */
@@ -1267,7 +1286,7 @@ public final class Database implements DataHandler, CastDataProvider {
         for (SessionLocal s : all) {
             if (s != except && !s.isClosed()) {
                 try {
-                    // this will rollback outstanding transaction
+                    // this will roll back outstanding transaction
                     s.close();
                 } catch (Throwable e) {
                     trace.error(e, "disconnecting session #{0}", s.getId());
@@ -1448,7 +1467,9 @@ public final class Database implements DataHandler, CastDataProvider {
 
     private synchronized void closeFiles() {
         try {
-            store.closeImmediately();
+            if (store != null) {
+                store.closeImmediately();
+            }
         } catch (DbException e) {
             trace.error(e, "close");
         }
@@ -1457,7 +1478,7 @@ public final class Database implements DataHandler, CastDataProvider {
     private void checkMetaFree(SessionLocal session, int id) {
         SearchRow r = meta.getRowFactory().createRow();
         r.setValue(0, ValueInteger.get(id));
-        Cursor cursor = metaIdIndex.find(session, r, r);
+        Cursor cursor = metaIdIndex.find(session, r, r, false);
         if (cursor.next()) {
             throw DbException.getInternalError();
         }
@@ -1513,7 +1534,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * Get all tables and views. Meta data tables may be excluded.
+     * Get all tables and views. Metadata tables may be excluded.
      *
      * @return all objects of that type
      */
@@ -1586,9 +1607,8 @@ public final class Database implements DataHandler, CastDataProvider {
     /**
      * Get all sessions that are currently connected to the database.
      *
-     * @param includingSystemSession if the system session should also be
-     *            included
-     * @return the list of sessions
+     * @param includingSystemSession if the system session should also be included
+     * @return array of sessions
      */
     public SessionLocal[] getSessions(boolean includingSystemSession) {
         ArrayList<SessionLocal> list;
@@ -1656,6 +1676,7 @@ public final class Database implements DataHandler, CastDataProvider {
         checkWritingAllowed();
         obj.getSchema().rename(obj, newName);
         updateMetaAndFirstLevelChildren(session, obj);
+        clearQueryCache(obj.getId());
     }
 
     private synchronized void updateMetaAndFirstLevelChildren(SessionLocal session, DbObject obj) {
@@ -1731,6 +1752,7 @@ public final class Database implements DataHandler, CastDataProvider {
         obj.rename(newName);
         map.put(newName, obj);
         updateMetaAndFirstLevelChildren(session, obj);
+        clearQueryCache(obj.getId());
     }
 
     private void deleteOldTempFiles() {
@@ -1794,6 +1816,7 @@ public final class Database implements DataHandler, CastDataProvider {
         obj.removeChildrenAndResources(session);
         map.remove(objName);
         removeMeta(session, id);
+        clearQueryCache(id);
     }
 
     /**
@@ -1966,6 +1989,7 @@ public final class Database implements DataHandler, CastDataProvider {
             }
             removeMeta(session, id);
         }
+        clearQueryCache(obj.getId());
     }
 
     /**
@@ -2086,7 +2110,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * If there is a background store thread, and if there wasn an exception in
+     * If there is a background store thread, and if there was an exception in
      * that thread, throw it now.
      */
     void throwLastBackgroundException() {
@@ -2154,7 +2178,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * Set the progress of a long running operation.
+     * Set the progress of a long-running operation.
      * This method calls the {@link DatabaseEventListener} if one is registered.
      *
      * @param state the {@link DatabaseEventListener} state
@@ -2259,7 +2283,7 @@ public final class Database implements DataHandler, CastDataProvider {
 
     public boolean getIgnoreCase() {
         if (starting) {
-            // tables created at startup must not be converted to ignorecase
+            // tables created at startup must not be converted to ignore-case
             return false;
         }
         return ignoreCase;
@@ -2311,7 +2335,7 @@ public final class Database implements DataHandler, CastDataProvider {
         queryStatistics = b;
         synchronized (this) {
             if (!b) {
-                queryStatisticsData = null;
+                queryStatisticsData.set(null);
             }
         }
     }
@@ -2322,12 +2346,9 @@ public final class Database implements DataHandler, CastDataProvider {
 
     public void setQueryStatisticsMaxEntries(int n) {
         queryStatisticsMaxEntries = n;
-        if (queryStatisticsData != null) {
-            synchronized (this) {
-                if (queryStatisticsData != null) {
-                    queryStatisticsData.setMaxQueryEntries(queryStatisticsMaxEntries);
-                }
-            }
+        QueryStatisticsData statisticsData = getQueryStatisticsData();
+        if (statisticsData != null) {
+            statisticsData.setMaxQueryEntries(queryStatisticsMaxEntries);
         }
     }
 
@@ -2335,14 +2356,14 @@ public final class Database implements DataHandler, CastDataProvider {
         if (!queryStatistics) {
             return null;
         }
-        if (queryStatisticsData == null) {
-            synchronized (this) {
-                if (queryStatisticsData == null) {
-                    queryStatisticsData = new QueryStatisticsData(queryStatisticsMaxEntries);
-                }
+        QueryStatisticsData statisticsData;
+        while ((statisticsData = queryStatisticsData.get()) == null) {
+            statisticsData = new QueryStatisticsData(queryStatisticsMaxEntries);
+            if (queryStatisticsData.compareAndSet(null, statisticsData)) {
+                break;
             }
         }
-        return queryStatisticsData;
+        return statisticsData;
     }
 
     /**
@@ -2393,6 +2414,10 @@ public final class Database implements DataHandler, CastDataProvider {
 
     public SessionLocal getExclusiveSession() {
         return exclusiveSession.get();
+    }
+
+    public boolean isInExclusiveMode() {
+        return getExclusiveSession() != null;
     }
 
     /**
@@ -2459,7 +2484,7 @@ public final class Database implements DataHandler, CastDataProvider {
      *
      * @param driver the database driver or null
      * @param url the database URL
-     * @param user the user name
+     * @param user the username
      * @param password the password
      * @return the connection
      */
@@ -2481,15 +2506,17 @@ public final class Database implements DataHandler, CastDataProvider {
      * Immediately close the database.
      */
     public void shutdownImmediately() {
-        closing = true;
-        setPowerOffCount(1);
-        try {
-            checkPowerOff();
-        } catch (DbException e) {
-            // ignore
+        if (!closing) {
+            closing = true;
+            setPowerOffCount(1);
+            try {
+                checkPowerOff();
+            } catch (DbException e) {
+                // ignore
+            }
+            closeFiles();
+            powerOffCount = 0;
         }
-        closeFiles();
-        powerOffCount = 0;
     }
 
     @Override
@@ -2506,7 +2533,7 @@ public final class Database implements DataHandler, CastDataProvider {
     public Table getFirstUserTable() {
         for (Schema schema : schemas.values()) {
             for (Table table : schema.getAllTablesAndViews(null)) {
-                if (table.getCreateSQL() == null || table.isHidden()) {
+                if (table.getCreateSQL() == null) {
                     continue;
                 }
                 // exclude the LOB_MAP that the Recover tool creates
@@ -2572,8 +2599,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * Create a new hash map. Depending on the configuration, the key is case
-     * sensitive or case insensitive.
+     * Create a new hash map. Depending on the configuration, the key is case-sensitive or case-insensitive.
      *
      * @param <V> the value type
      * @return the hash map
@@ -2583,8 +2609,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * Create a new hash map. Depending on the configuration, the key is case
-     * sensitive or case insensitive.
+     * Create a new hash map. Depending on the configuration, the key is case-sensitive or case-insensitive.
      *
      * @param <V> the value type
      * @param  initialCapacity the initial capacity
@@ -2596,8 +2621,7 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     /**
-     * Create a new hash map. Depending on the configuration, the key is case
-     * sensitive or case insensitive.
+     * Create a new hash map. Depending on the configuration, the key is case-sensitive or case-insensitive.
      *
      * @param <V> the value type
      * @return the hash map

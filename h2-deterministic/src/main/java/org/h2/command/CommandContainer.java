@@ -1,5 +1,5 @@
 /*
- * Copyright 2004-2023 H2 Group. Multiple-Licensed under the MPL 2.0,
+ * Copyright 2004-2026 H2 Group. Multiple-Licensed under the MPL 2.0,
  * and the EPL 1.0 (https://h2database.com/html/license.html).
  * Initial Developer: H2 Group
  */
@@ -8,8 +8,8 @@ package org.h2.command;
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
+
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.command.ddl.CreateTable;
@@ -32,7 +32,6 @@ import org.h2.result.ResultWithGeneratedKeys;
 import org.h2.table.Column;
 import org.h2.table.DataChangeDeltaTable.ResultOption;
 import org.h2.table.Table;
-import org.h2.table.TableView;
 import org.h2.util.StringUtils;
 import org.h2.util.Utils;
 import org.h2.value.Value;
@@ -94,35 +93,6 @@ public class CommandContainer extends Command {
         return Work.start(text, prepared.getParameters().stream().map(Parameter::getParamValue).toArray(Value[]::new));
     }
 
-    /**
-     * Clears CTE views for a specified statement.
-     *
-     * @param session the session
-     * @param prepared prepared statement
-     */
-    static void clearCTE(SessionLocal session, Prepared prepared) {
-        List<TableView> cteCleanups = prepared.getCteCleanups();
-        if (cteCleanups != null) {
-            clearCTE(session, cteCleanups);
-        }
-    }
-
-    /**
-     * Clears CTE views.
-     *
-     * @param session the session
-     * @param views list of view
-     */
-    static void clearCTE(SessionLocal session, List<TableView> views) {
-        for (TableView view : views) {
-            // check if view was previously deleted as their name is set to
-            // null
-            if (view.getName() != null) {
-                session.removeLocalTempTable(view);
-            }
-        }
-    }
-
     public CommandContainer(SessionLocal session, String sql, Prepared prepared) {
         super(session, sql);
         prepared.setCommand(this);
@@ -132,7 +102,7 @@ public class CommandContainer extends Command {
     @Override
     public ArrayList<? extends ParameterInterface> getParameters() {
         ArrayList<Parameter> parameters = prepared.getParameters();
-        if (parameters.size() > 0 && prepared.isWithParamValues()) {
+        if (!parameters.isEmpty() && prepared.isWithParamValues()) {
             parameters = new ArrayList<>();
         }
         return parameters;
@@ -315,19 +285,6 @@ public class CommandContainer extends Command {
     }
 
     @Override
-    public void stop() {
-        super.stop();
-        // Clean up after the command was run in the session.
-        // Must restart query (and dependency construction) to reuse.
-        clearCTE(session, prepared);
-    }
-
-    @Override
-    public boolean canReuse() {
-        return super.canReuse() && prepared.getCteCleanups() == null;
-    }
-
-    @Override
     public boolean isReadOnly() {
         if (!readOnlyKnown) {
             readOnly = prepared.isReadOnly();
@@ -351,18 +308,15 @@ public class CommandContainer extends Command {
         return prepared.getType();
     }
 
-    /**
-     * Clean up any associated CTE.
-     */
-    void clearCTE() {
-        clearCTE(session, prepared);
-    }
-
     @Override
     public Set<DbObject> getDependencies() {
         HashSet<DbObject> dependencies = new HashSet<>();
         prepared.collectDependencies(dependencies);
         return dependencies;
+    }
+
+    public void invalidateCachedResult(Table reason) {
+        prepared.invalidateCachedResult(reason);
     }
 
     @Override
