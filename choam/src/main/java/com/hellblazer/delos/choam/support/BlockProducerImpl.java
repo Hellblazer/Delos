@@ -34,7 +34,7 @@ import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
  */
 public class BlockProducerImpl implements BlockProducer {
     private final Parameters                                     params;
-    private final BlockChainStateHolder                          blockChainState;
+    private final HashedCertifiedBlock                           view;
     private final CheckpointManager                              checkpointManager;
     private final com.hellblazer.delos.choam.membership.MembershipProvider combine;
     private final Combine.Transitions                            transitions;
@@ -46,7 +46,10 @@ public class BlockProducerImpl implements BlockProducer {
      * Constructs a BlockProducerImpl with required dependencies.
      *
      * @param params              full parameters (includes runtime + genesis data)
-     * @param blockChainState     holder for blockchain head/view state
+     * @param view                the block that began the view of the committee. The blocks name this one, whatever view the
+     *                            member is in meanwhile: one that catches up can be in the next view before the producer
+     *                            of this one has stopped, and all members have to make the same blocks. Only the
+     *                            checkpoint the view begins with comes from elsewhere, see checkpoints
      * @param checkpointManager   manager for checkpoint state
      * @param combine             membership provider for block publication via gossip
      * @param transitions         FSM transitions for error handling
@@ -54,13 +57,13 @@ public class BlockProducerImpl implements BlockProducer {
      * @param checkpoints         makes the checkpoint blocks, see {@link BlockProducer#checkpoint(BooleanSupplier)}
      * @param store               the blocks of this member's chain
      */
-    public BlockProducerImpl(Parameters params, BlockChainStateHolder blockChainState,
+    public BlockProducerImpl(Parameters params, HashedCertifiedBlock view,
                              CheckpointManager checkpointManager,
                              com.hellblazer.delos.choam.membership.MembershipProvider combine,
                              Combine.Transitions transitions, Logger log,
                              Function<BooleanSupplier, Block> checkpoints, BlockStore store) {
         this.params = params;
-        this.blockChainState = blockChainState;
+        this.view = view;
         this.checkpointManager = checkpointManager;
         this.combine = combine;
         this.transitions = transitions;
@@ -86,22 +89,20 @@ public class BlockProducerImpl implements BlockProducer {
 
     @Override
     public Block produce(ULong height, Digest prev, Assemble assemble, HashedBlock checkpoint) {
-        final HashedCertifiedBlock v = blockChainState.getView();
         return Block.newBuilder()
                     .setHeader(
                     buildHeader(params.digestAlgorithm(), assemble, prev, height, checkpoint.height(),
-                                checkpoint.hash, v.height(), v.hash))
+                                checkpoint.hash, view.height(), view.hash))
                     .setAssemble(assemble)
                     .build();
     }
 
     @Override
     public Block produce(ULong height, Digest prev, Executions executions, HashedBlock checkpoint) {
-        final HashedCertifiedBlock v = blockChainState.getView();
         var block = Block.newBuilder()
                          .setHeader(
                          buildHeader(params.digestAlgorithm(), executions, prev, height, checkpoint.height(),
-                                     checkpoint.hash, v.height(), v.hash))
+                                     checkpoint.hash, view.height(), view.hash))
                          .setExecutions(executions)
                          .build();
         log.trace("Produce block: {} height: {} on: {}", block.getBodyCase(), block.getHeader().getHeight(),
@@ -126,8 +127,7 @@ public class BlockProducerImpl implements BlockProducer {
     @Override
     public Block reconfigure(Map<Digest, Join> joining, Digest nextViewId, Digest draw,
                              HashedBlock previous, HashedBlock checkpoint) {
-        final HashedCertifiedBlock v = blockChainState.getView();
-        var block = CHOAM.reconfigure(nextViewId, joining, draw, previous, v, params, checkpoint);
+        var block = CHOAM.reconfigure(nextViewId, joining, draw, previous, view, params, checkpoint);
         log.trace("Produced block: {} height: {} on: {}", block.getBodyCase(), block.getHeader().getHeight(),
                   params.member().getId());
         return block;

@@ -76,7 +76,7 @@ class Associate extends Administration {
                   choam.params().member().getId());
         Signer signer = new SignerImpl(nextView.consensusKeyPair().getPrivate(), ULong.MIN);
         var pv = choam.pendingViews();
-        var view = new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock(),
+        var view = new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock(viewChange),
                                    choam::hasKnown);
         var values = ValueKeys.values(viewChange, view.roster(),
                                       choam.params().member().getId(), nextView.valueKeyPair(),

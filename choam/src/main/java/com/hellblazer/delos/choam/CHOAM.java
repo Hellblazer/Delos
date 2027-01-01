@@ -127,7 +127,7 @@ public class CHOAM implements ConsensusEngine {
     private final    Map<StallCause, StallRecoveryStrategy>               recoveries            = new ConcurrentHashMap<>();
     private final    BlockConsumer                                        blockConsumer;
     private final    SynchronizedBlockValidator                          syncValidator;
-    private final    BlockProducerImpl                                   blockProducer;
+    private final    Function<HashedCertifiedBlock, BlockProducer>       blockProducers; // by the block that began the view
     private final    RecoveryCoordinator                                 recoveryCoordinator;
     private final    BlockDispatcher                                     blockDispatcher;
     private final    StateRestorer                                       stateRestorer;
@@ -261,9 +261,9 @@ public class CHOAM implements ConsensusEngine {
         // Wrap concrete BoundedEpidemicGossip with MembershipProvider adapter
         var membershipProvider = new com.hellblazer.delos.choam.membership.FirefliesMembershipProvider(
             combine, params.context(), params.gossipDuration());
-        this.blockProducer = new BlockProducerImpl(params, blockChainState, checkpointManager, membershipProvider,
-                                                   transitions, log, checkpointBlockBuilder::createCheckpoint,
-                                                   store);
+        this.blockProducers = view -> new BlockProducerImpl(params, view, checkpointManager, membershipProvider,
+                                                            transitions, log, checkpointBlockBuilder::createCheckpoint,
+                                                            store);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom, threads);
         final var remover = threads.platform("Old blocks[%s on: %s]".formatted(params.context().getId(), params.member().getId()));
         final var oldBlocks = new OldBlocks(store, (CheckpointManagerImpl) checkpointManager,
@@ -936,8 +936,9 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
-    public BlockProducer constructBlock() {
-        return blockProducer;
+    /** @param view the block that began the view of the committee */
+    public BlockProducer constructBlock(HashedCertifiedBlock view) {
+        return blockProducers.apply(view);
     }
 
     private void consume(HashedCertifiedBlock next) {
@@ -1790,7 +1791,7 @@ public class CHOAM implements ConsensusEngine {
             return false;
         }
         case GENESIS -> {
-            blockProducer.publish(genesis.hash, genesis.certifiedBlock, false);
+            constructBlock(genesis).publish(genesis.hash, genesis.certifiedBlock, false);
             return startFrom(genesis);
         }
         case PAST -> transitionsBootstrap(genesis);
