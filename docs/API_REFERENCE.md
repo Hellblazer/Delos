@@ -193,7 +193,8 @@ Every replica applies the certified blocks in height order. A transaction is app
 - A transaction that its view did not execute never is. The session submits its content in the next view, as another
   transaction, and the future stays the same. View changes are routine: a view ends after `numberOfEpochs` epochs of
   `epochLength` consensus levels (`ProducerParameters.ethereal()`), by default 3 of 11, which with short batch intervals
-  is a few seconds.
+  is a few seconds. A longer one ends early, though not before 3 epochs, if a member of its
+  committee has left the group.
 - A future that ends with the timeout does not say whether the transaction was applied, or still will be. Nor does one
   that is cancelled, as when the member stops, or takes up the state of a later checkpoint without the blocks before it.
 - With `retries`, each attempt is another transaction. An attempt that timed out can be applied as well as the retry, in

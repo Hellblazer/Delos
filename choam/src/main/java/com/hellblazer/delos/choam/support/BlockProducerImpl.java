@@ -124,10 +124,10 @@ public class BlockProducerImpl implements BlockProducer {
     }
 
     @Override
-    public Block reconfigure(Map<Digest, Join> joining, Digest nextViewId, HashedBlock previous,
-                             HashedBlock checkpoint) {
+    public Block reconfigure(Map<Digest, Join> joining, Digest nextViewId, Digest draw,
+                             HashedBlock previous, HashedBlock checkpoint) {
         final HashedCertifiedBlock v = blockChainState.getView();
-        var block = CHOAM.reconfigure(nextViewId, joining, previous, v, params, checkpoint);
+        var block = CHOAM.reconfigure(nextViewId, joining, draw, previous, v, params, checkpoint);
         log.trace("Produced block: {} height: {} on: {}", block.getBodyCase(), block.getHeader().getHeight(),
                   params.member().getId());
         return block;

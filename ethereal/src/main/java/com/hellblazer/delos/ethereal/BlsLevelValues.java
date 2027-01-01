@@ -47,8 +47,8 @@ public class BlsLevelValues implements LevelValues {
      * @param secret - the key of this member
      * @param keys   - the keys of the committee by process id, null for a member without one. Their proofs of possession
      *               are to have been verified
-     * @param seed   - depends on the keys of all members, so that a member cannot search for a key with values it likes
-     *               before it knows the other keys
+     * @param seed   - known only once the keys of all members are settled, so that a member cannot search for a key with
+     *               values it likes
      */
     public BlsLevelValues(short pid, BLSSecretKey secret, BLSPublicKey[] keys, Digest seed, DigestAlgorithm algorithm,
                           BLSProvider provider) {

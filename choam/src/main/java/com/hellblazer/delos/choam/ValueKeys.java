@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.ViewMember;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSKeyPair;
@@ -70,22 +71,26 @@ final class ValueKeys {
     }
 
     /**
-     * The values of the committee that the block names. The hash of the block covers the keys of all members, so a member
-     * does not know its values before it knows all keys.
+     * The values of the committee that the block names. They depend on what was drawn for the view, see
+     * {@link CommitteeDraw}, which nobody knows before the keys of all members are settled. So a member cannot search for a
+     * key with values it likes. In the first view they depend on the hash of the genesis block, which covers all keys.
      *
      * @param roster - the process ids of the members
      * @param own    - the key of the member
      */
-    static LevelValues values(Reconfigure view, Digest block, Map<Digest, Short> roster, Digest member, BLSKeyPair own,
+    static LevelValues values(HashedBlock view, Map<Digest, Short> roster, Digest member, BLSKeyPair own,
                               DigestAlgorithm algorithm) {
+        final Reconfigure committee = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                              : view.block.getReconfigure();
         var keys = new BLSPublicKey[roster.size()];
-        for (var join : view.getJoinsList()) {
+        for (var join : committee.getJoinsList()) {
             var vm = join.getMember().getVm();
             var pid = roster.get(Digest.from(vm.getId()));
             if (pid != null) {
                 keys[pid] = of(vm);
             }
         }
-        return new BlsLevelValues(roster.get(member), own.secretKey(), keys, block, algorithm, PROVIDER);
+        return new BlsLevelValues(roster.get(member), own.secretKey(), keys, CommitteeDraw.seed(CommitteeDraw.of(view), algorithm), algorithm,
+                                  PROVIDER);
     }
 }

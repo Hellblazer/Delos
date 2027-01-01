@@ -216,19 +216,20 @@ public class BlockBuilders {
      *
      * @param nextViewId     the next view ID
      * @param joins          member joins for the new view
+     * @param draw           what the committee has drawn for the new view
      * @param head           the current head block
      * @param lastViewChange the last view change block
      * @param params         runtime parameters
      * @param lastCheckpoint the last checkpoint block
      * @return reconfiguration block
      */
-    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, HashedBlock head,
+    public static Block reconfigure(Digest nextViewId, Map<Digest, Join> joins, Digest draw, HashedBlock head,
                                     HashedBlock lastViewChange, Parameters params, HashedBlock lastCheckpoint) {
         final Block lvc = lastViewChange.block;
         int lastTarget = lvc.hasGenesis() ? lvc.getGenesis().getInitialView().getCheckpointTarget()
                                           : lvc.getReconfigure().getCheckpointTarget();
         int checkpointTarget = lastTarget == 0 ? params.checkpointBlockDelta() : lastTarget - 1;
-        var reconfigure = reconfigure(nextViewId, joins, checkpointTarget);
+        var reconfigure = reconfigure(nextViewId, joins, checkpointTarget).toBuilder().setDraw(draw.toDigeste()).build();
         return Block.newBuilder()
                     .setHeader(buildHeader(params.digestAlgorithm(), reconfigure, head.hash, head.height().add(1),
                                            lastCheckpoint.height(), lastCheckpoint.hash, lastViewChange.height(),

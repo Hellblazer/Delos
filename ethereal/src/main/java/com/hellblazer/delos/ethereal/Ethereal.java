@@ -10,6 +10,7 @@ package com.hellblazer.delos.ethereal;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.Dag.DagImpl;
 import com.hellblazer.delos.ethereal.EpochProofBuilder.epochProofImpl;
@@ -101,6 +102,8 @@ public class Ethereal {
     private volatile     IntConsumer                     beginsAction = epoch -> {
     };
     private volatile     Consumer<List<ByteString>>      lostAction   = null;
+    private volatile     BiConsumer<Integer, Supplier<Digest>> drawnAction = null;
+    private final        List<Unit>                      dealt        = new ArrayList<>(); // of the epoch handed on
     private final        Map<Digest, Unit>               unordered    = new ConcurrentHashMap<>(); // own, with data
     private final        Map<Digest, Integer>            carrying     = new ConcurrentHashMap<>(); // epochs, not ordered
     private final        Semaphore                       wake         = new Semaphore(0);
@@ -194,7 +197,13 @@ public class Ethereal {
                                         if (timing.level() >= conf.lastLevel()) {
                                             resume(timing);
                                         }
+                                        if (drawnAction != null) {
+                                            // Any of the epoch before are there still if the last of it was refused
+                                            dealt.removeIf(u -> u.epoch() != timing.epoch());
+                                            round.stream().filter(Unit::dealing).forEach(dealt::add);
+                                        }
                                         this.toPreblock.accept(timing.epoch() >= completedAt, round);
+                                        draw(timing);
                                     },
                                     this::halted, this::begins, this::record);
         this.lost = new LostEpochs(conf.toleranceLevel() + 1, conf.nProc() * (conf.lastLevel() + 1), maxSerializedSize,
@@ -303,6 +312,26 @@ public class Ethereal {
     }
 
     /**
+     * Set what is given the draw of each epoch, in the sequence of the preblocks: after the last of the epoch and before the
+     * next begins. All members get the same, also after a restart and in an epoch that others have given them.
+     * <p>
+     * It is made of the values of the members at level 0, of all whose first unit was ordered in the epoch. A correct member
+     * shows its value only once a quorum has ordered the epoch before, and there are always values of correct members in it.
+     * So nobody can know a draw, or any part of it that would be of use, before the epoch before is ordered. That holds for
+     * a member that knows its own values long before.
+     * <p>
+     * A faulty member can wait until it has seen the values of the others, and then keep back its own or not. That gives m
+     * of them the choice among 2^m draws. One that controls all delivery can also keep out the units of up to f members in
+     * all, and has far more to choose from: 4,096 draws of 13 members, 4 of them faulty.
+     * <p>
+     * The supplier checks the proofs of the values, so it is to be asked only for a draw that is needed. It answers null
+     * if there were too few values, see {@link #drawOf}. Set before {@link #start}.
+     */
+    public void whenDrawn(BiConsumer<Integer, Supplier<Digest>> action) {
+        drawnAction = Objects.requireNonNull(action);
+    }
+
+    /**
      * Set what is given the data of this member's units that an epoch ended without: no member outputs those, ever. Told
      * before the next epoch begins, in the sequence of the preblocks. Of units made after that, before the one after the
      * next begins. Not told of units from before a restart. Set before {@link #start}.
@@ -336,6 +365,46 @@ public class Ethereal {
             haltedAction.accept(epoch);
         } catch (RuntimeException e) {
             log.error("Error signalling the halt at epoch: {} on: {}", epoch, config.logLabel(), e);
+        }
+    }
+
+    /**
+     * What the first units of an epoch draw: a digest of all their values. A unit without a proof has none and is left out.
+     * What a member adds to it does not matter to the others, unless it knows theirs.
+     *
+     * @return null unless there are more values than there may be faulty members, as it could be known to those otherwise
+     */
+    static Digest drawOf(List<Unit> dealt, LevelValues values, int faulty, DigestAlgorithm algorithm) {
+        final var shown = new TreeMap<Short, Digest>();
+        for (var unit : dealt) {
+            final var value = values.value(unit);
+            if (value != null) {
+                shown.put(unit.creator(), value);
+            }
+        }
+        if (shown.size() <= faulty) {
+            return null;
+        }
+        final var parts = new ArrayList<ByteString>();
+        shown.forEach((creator, value) -> {
+            parts.add(ByteString.copyFrom(new byte[] { (byte) (creator >> 8), creator.byteValue() }));
+            parts.add(ByteString.copyFrom(value.getBytes()));
+        });
+        return algorithm.digest(ByteString.copyFrom(parts));
+    }
+
+    private void draw(Unit timing) {
+        final var action = drawnAction;
+        if (action == null || timing.level() < config.lastLevel()) {
+            return;
+        }
+        final var units = List.copyOf(dealt);
+        dealt.clear();
+        try {
+            action.accept(timing.epoch(),
+                          () -> drawOf(units, config.levelValues(), config.toleranceLevel(), config.digestAlgorithm()));
+        } catch (RuntimeException e) {
+            log.error("Error telling the draw of epoch: {} on: {}", timing.epoch(), config.logLabel(), e);
         }
     }
 

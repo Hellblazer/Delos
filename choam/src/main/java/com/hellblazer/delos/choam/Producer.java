@@ -79,6 +79,7 @@ public class Producer {
     private final        int                          maxEpoch;
     private final        AtomicBoolean                assembled          = new AtomicBoolean(false);
     private final        FinalBlock                   finalBlock;
+    private final        NextDraw                     nextDraw; // used in sequence only
     private final        AtomicInteger                epoch              = new AtomicInteger(-1);
     private final        AtomicInteger                preblocks          = new AtomicInteger();
     private final        HashedCertifiedBlock         initialBlock;
@@ -148,6 +149,7 @@ public class Producer {
         // Number of rounds we can provide data for
         final var blocks = ep.getEpochLength() - 2;
         maxEpoch = ep.getNumberOfEpochs();
+        nextDraw = new NextDraw(maxEpoch);
 
         ds = new TxDataSource(params.member(), blocks, params.metrics(), producerParams.maxBatchByteSize(),
                               producerParams.batchInterval(), producerParams.maxBatchCount(), this::isChangingViews);
@@ -178,7 +180,8 @@ public class Producer {
         var producerMetrics = params().metrics() == null ? null : params().metrics().getProducerMetrics();
 
         // Before the gossip: a member that is ahead in this view may answer to it at once, and the first epoch then begins
-        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, this::produceAssemble) {
+        assembly = new ViewAssembly(nextViewId, CommitteeDraw.cut(CommitteeDraw.of(lastBlock), params.digestAlgorithm()),
+                                    view, Producer.this::addAssembly, this::produceAssemble) {
             @Override
             public boolean complete() {
                 if (super.complete()) {
@@ -188,6 +191,11 @@ public class Producer {
                     return true;
                 }
                 return false;
+            }
+
+            @Override
+            protected void givenUp() {
+                assembled.set(false);
             }
         };
 
@@ -206,6 +214,7 @@ public class Producer {
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
         ethereal.startThreadsWith(scheduler);
         ethereal.whenEpochBegins(this::newEpoch);
+        ethereal.whenDrawn(this::drawn);
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
@@ -237,6 +246,15 @@ public class Producer {
     /** @return false if this member cannot verify the join, which may change */
     public boolean join(SignedViewMember viewMember) {
         return assembly.joined(viewMember);
+    }
+
+    /** This member knows of another view of the group. Members of this committee or of the next may be gone from it */
+    void viewChanged() {
+        inSequence(() -> {
+            if (!isReplaying()) {
+                assembly.tellOfGone();
+            }
+        });
     }
 
     /** Transactions can come from these members. Their keys are looked up, which can take a while */
@@ -385,6 +403,9 @@ public class Producer {
         }
         var aggregate = aggregate(preblock);
         processAssemblies(aggregate);
+        if (assembly.hasNews()) {
+            ds.wake(); // it counts from the next epoch on, which members that rest would be slow to come to
+        }
         processTransactions(last, aggregate);
         if (last && !finalBlock.hasPassed()) {
             finalBlock.passed();
@@ -395,11 +416,16 @@ public class Producer {
 
     /**
      * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
-     * there is data or not, and until the next committee is there no transaction is taken. They do rest once committee after
+     * there is data or not, and until the next committee is there no transaction is taken. Likewise if the epochs of the view
+     * are over, and it goes on only to draw for the next, or if it ends early. They do rest once committee after
      * committee has had too few members, as what they write down in each epoch is kept until the next view.
      */
     private boolean isChangingViews() {
-        return (!assembled.get() && !assembly.isWaitingLong()) || (finalBlock.isEnding() && !finalBlock.hasPassed());
+        if (!assembled.get()) {
+            return !assembly.isWaitingLong();
+        }
+        return (finalBlock.isEnding() || epoch.get() >= maxEpoch || assembly.hasLostSeats() || assembly.hasNews())
+        && !finalBlock.hasPassed();
     }
 
     private Digest getViewId() {
@@ -422,22 +448,43 @@ public class Producer {
     private void newEpoch(Integer e) {
         inSequence(() -> {
             this.epoch.set(e);
-            if (e + 1 >= maxEpoch) {
-                // The next epoch is the last if the committee after this one is chosen by then. The last block of a view is
-                // made as its last epoch begins, so that one carries no transactions
+            log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
+            // What the next view gets from the draw is settled once that has been made
+            assembly.newEpoch(canChooseAgain());
+            forgetPublished(e);
+            // Epochs go on after the last one of the view, until the next committee takes over. That has been drawn for in
+            // an epoch which began when the keys of the next committee were settled, so none of them was made for the draw
+            var last = nextDraw.begins(e, assembled.get(), assembly.hasLostSeats()) && !finalBlock.isEnding();
+            if (nextDraw.isNow()) {
+                // The next epoch is the last. The last block of a view is made as that begins, so it carries no transactions
                 ds.lastEpoch();
             }
-            log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
-            assembly.newEpoch();
-            forgetPublished(e);
-            // Epochs go on after the last one of the view, until the next committee takes over
-            var last = e >= maxEpoch && assembled.get() && !finalBlock.isEnding();
             if (last) {
                 finalBlock.lastEpochBegins();
                 ds.wake();
                 Producer.this.transitions.viewComplete();
             }
+            if (isChangingViews()) {
+                ds.wake();
+            }
             transitions.newEpoch(e, last);
+        });
+    }
+
+    /** Not once there is a draw for the next view, as nothing may depend on what that is */
+    private boolean canChooseAgain() {
+        return nextDraw.get() == null && !finalBlock.isEnding();
+    }
+
+    /** Consensus has the draw of the epoch, told in the sequence of the preblocks */
+    private void drawn(Integer e, Supplier<Digest> drawn) {
+        inSequence(() -> {
+            assembly.drawn(drawn);
+            nextDraw.drawn(drawn);
+            if (nextDraw.isNow()) {
+                log.warn("Nothing drawn in epoch: {} for the view after: {} on: {}", e, getViewId(),
+                         params().member().getId());
+            }
         });
     }
 
@@ -700,7 +747,7 @@ public class Producer {
         assert slate != null && !slate.isEmpty() : slate == null ? "Slate is null" : "Slate is empty";
         assert Dag.validate(slate.size()) : "Reconfigure joins: %s is not BFT".formatted(slate.size());
         var reconfiguration = new HashedBlock(params().digestAlgorithm(),
-                                              view.reconfigure(slate, nextViewId, previousBlock.get(),
+                                              view.reconfigure(slate, nextViewId, nextDraw.get(), previousBlock.get(),
                                                                checkpoint.get()));
         final var p = sign(reconfiguration);
         log.trace("Produced: {} hash: {} height: {} slate: {} on: {}", reconfiguration.block.getBodyCase(),
