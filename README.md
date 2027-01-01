@@ -6,7 +6,7 @@ Delos is a set of Java libraries for Byzantine fault-tolerant distributed system
 
 [![Build Status](https://github.com/Hellblazer/delos/actions/workflows/maven.yml/badge.svg)](https://github.com/Hellblazer/Delos/actions)
 
-**Current version**: `0.5.9-SNAPSHOT`
+**Current version**: `0.5.9`
 
 **Site**: [hellblazer.github.io/Delos](https://hellblazer.github.io/Delos/) explains the modules one by one, with figures to try
 
