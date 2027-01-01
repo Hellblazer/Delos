@@ -372,3 +372,12 @@ fireflies/ComingBack  BackLarge   holds
 fireflies/ComingBack  BackNoRule  Kept
 fireflies/ComingBack  BackLate    Kept
 fireflies/ComingBack  BackReach   NoVote
+# Observers that come back only after the others have voted for a view without them
+fireflies/LateBack  LateFour       holds
+fireflies/LateBack  LateFive       holds
+fireflies/LateBack  LateDeadFour   holds
+fireflies/LateBack  LateDeadFive   holds
+fireflies/LateBack  LateNotNeeded  AtRest
+fireflies/LateBack  LateNoTime     AtRest
+fireflies/LateBack  LateSmallView  CanGoOn
+fireflies/LateBack  LateReach      NeverVotedAgainst

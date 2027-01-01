@@ -4170,6 +4170,74 @@ public class ViewAgreementTest {
         }
     }
 
+    /** Two of four observers cannot leave out the others, whatever they have voted for */
+    @Test
+    public void observersThatTheViewNeedsAreTakenBackAfterTheVote() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = o.get(2).getNode();
+        var two = o.get(3).getNode();
+        var observer = o.getFirst();
+        giveUp(observer, one);
+        assertEquals(1, vote(observer).getChange().getLeavesCount());
+        assertHeld(ask(observer, joinAs(one.getId(), observer, "again", 0), one.getId()));
+
+        giveUp(observer, two);
+        assertFalse(observer.viewManagement.canChangeWithout(one.getId()));
+        for (var id : List.of(one.getId(), two.getId())) {
+            assertNotNull(ask(observer, joinAs(id, observer, "again", 0), id).gateway);
+        }
+        assertEquals(Set.of(), observer.getShunnedMembers());
+
+        // Both still have to come back, so neither can be left out for the other
+        assertFalse(observer.viewManagement.canChangeWithout(one.getId()));
+        assertTrue(observer.addToView(new NoteWrapper(noteAs(two.getId(), observer, "again", 200), ALGO)));
+        assertEquals(!runOf(observer, two.getId()).equals(listedRun(observer, two.getId())),
+                     !observer.viewManagement.canChangeWithout(one.getId()), "another run does not vote");
+    }
+
+    private static String listedRun(View view, Digest id) {
+        return view.viewManagement.chained.observers().stream().filter(l -> l.id().equals(id)).findFirst().orElseThrow()
+                                          .run().toStringUtf8();
+    }
+
+    /** A view of two stays as it is for ever, and nobody can join it. The one of four goes on once one more is back */
+    @Test
+    public void nobodyVotesForAViewThatCouldNotChangeAgain() {
+        for (int size : List.of(4, 5)) {
+            var views = formed(size, 0.1);
+            var o = observers(views);
+            var observer = o.getFirst();
+            giveUp(observer, o.get(2).getNode());
+            giveUp(observer, o.get(3).getNode());
+            ticks(observer, 1_000);
+            observer.viewManagement.initiateViewChange();
+            if (size == 4) {
+                assertNull(voteOf(observer));
+            } else {
+                assertEquals(2, voteOf(observer).getChange().getLeavesCount());
+            }
+        }
+    }
+
+    /** It knows of its vote, but not why it has voted so. It would have nothing to vote for if that attempt fails */
+    @Test
+    public void whoeverRefusesAMemberAfterItsOwnRestartGivesUpOnIt() throws Exception {
+        var views = formed(8, 0.1);
+        var before = observers(views).getFirst();
+        var id = other(views).getNode().getId();
+        giveUp(before, other(views).getNode());
+        vote(before);
+        var again = restarted(before, stores.get(before.getNode().getId()));
+        assertEquals(Set.of(), again.getShunnedMembers());
+        assertHeld(ask(again, joinAs(id, again, "again", 0), id));
+        for (int i = 0; i < 100 && again.getShunnedMembers().isEmpty(); i++) {
+            Thread.sleep(100); // rebuttalTime is that of a View by default
+            ticks(again, 100);
+        }
+        assertEquals(Set.of(id), again.getShunnedMembers());
+    }
+
     /** It takes an answer for another view than it has asked for as a sign that it was let in there */
     @Test
     public void aMemberThatAsksForAnEarlierViewIsRefused() {

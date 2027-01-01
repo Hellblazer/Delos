@@ -64,7 +64,7 @@ A Fireflies group changes its view only while enough of the observers of the pre
 - The gauge `ff.view.voters.missing` is above 0, if the view was given metrics, and `View.getMissingVoters()` names them
 - All members of the side say the same. They do not begin at the same moment, so wait until the others have had time to. If only one goes on saying it, that one is behind or cut off from the others, and the group itself is not stuck
 
-**If the missing members come back**, that alone does not help. The rest has given up on them and does not take them back within this view. Once they can be reached, stop all members and start all of them as one group, by the steps below. The steps are the same if they are gone for good.
+**If the missing members come back** with their `.votes` files, start them, and wait until the log stops saying this. One voter more than can be spared may be lost at once: two of four, three of seven, four of ten. If more were lost, or if those that are missing are gone for good or have lost their `.votes` files, stop all members and start one group by the steps below.
 
 **The rule**: one side at most may run. A member that cannot be reached is not known to be stopped. Go to the machine, or cut its power or network for good. If you cannot, do not go on.
 

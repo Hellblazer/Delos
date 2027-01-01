@@ -63,11 +63,13 @@ A view change needs Q of the N observers. If more than N - Q of them are gone, s
 | 7 | 5 | 3 |
 | 10 | 7 | 4 |
 
-They have to be back before the others have voted for a view without them: whoever has cast that vote refuses them in this view, and too few are left to install the next one. That vote comes once a member has not answered for the time it has to rebut, and `quietTime` after it. A member whose view was stopped while its process goes on is as good as gone here, and has that time twice: before it is accused, and to rebut.
+They can come back after the others have voted for a view without them too. Whoever has cast that vote refuses a member that asks to come back only if the other observers that it counts on are enough to install the next view. It counts on none that it has given up on, that still has to come back, or that is another run. So it takes back those that the view cannot change without, and if the vote goes through later all the same, whoever it leaves out asks to join the next view. That vote comes once a member has not answered for the time it has to rebut, and `quietTime` after it. A member whose view was stopped while its process goes on is as good as gone here, and has that time twice: before it is accused, and to rebut.
 
-So does a group that has shrunk to fewer than Q members.
+One that comes back needs the answers of so many of the other observers that the rest could not leave it out: 2 of 3, 4 of 6 or 6 of 9. So if still more than the table says are lost at once, they cannot come back, and the view stays for good.
 
-An operator then has to stop all the members that remain, and only then start a new group with one of them. If some of the old group go on, there are two groups.
+A view of fewer than Q members never changes again, and nobody can join it. So no observer casts a vote of its own for such a view, such as one of two that are left of four. A ballot that follows from the votes of others is taken as it is.
+
+If enough do not come back, an operator has to stop all the members that remain, and only then start a new group with one of them. If some of the old group go on, there are two groups.
 
 ## What it does not cover
 

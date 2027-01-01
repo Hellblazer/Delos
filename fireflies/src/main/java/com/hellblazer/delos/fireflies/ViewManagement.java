@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.fireflies;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -356,9 +357,31 @@ public class ViewManagement {
         return nextBallot.get();
     }
 
-    /** @return whether enough observers are left to vote for a view without the member */
+    /**
+     * Only observers that are there can vote. One that this member has given up on, or that has to come back itself, may
+     * never do so. And the votes of one that is another run than the view lists do not count.
+     *
+     * @return whether enough observers are left to vote for a view without the member
+     */
     boolean canChangeWithout(Digest member) {
-        return observers().stream().filter(id -> !id.equals(member)).count() >= view.viewMajority();
+        final var others = hasOtherRun().collect(Collectors.toSet());
+        if (isObserver() && !mayVote()) {
+            others.add(node.getId());
+        }
+        return observers().stream()
+                          .filter(id -> !id.equals(member) && !others.contains(id) && !view.isMissing(id))
+                          .count() >= view.viewMajority();
+    }
+
+    /**
+     * A view with fewer members than it takes votes to change it stays as it is for ever, and nobody can join it.
+     *
+     * @return whether the view that the ballot makes can change again
+     */
+    private boolean canChangeAfter(Ballot ballot) {
+        final var size = context.size() - ballot.leaving().size() + ballot.joining().size();
+        final var rings = context.ringsOf(size);
+        return size >= View.viewMajority(rings, Context.minimalQuorum(rings, context.getBias()) - 1);
     }
 
     /** @return the attempt that the present vote of this member is in, or -1 if it has none */
@@ -540,6 +563,12 @@ public class ViewManagement {
             // Sorted, as those of the ballot that is counted are
             final var ballot = again != null ? again : ballot(view.streamLeaving().sorted().toList(),
                                                               joins.keySet().stream().sorted().toList());
+            if (again == null && !ballot.leaving().isEmpty() && !canChangeAfter(ballot)) {
+                // Those that are missing can come back to this view, but could not join that one
+                log.info("Too few would be left: {} of: {} view: {} on: {}", context.size() - ballot.leaving().size(),
+                         context.size(), currentView(), node.getId());
+                return;
+            }
             final var builder = ViewChange.newBuilder()
                                           .setObserver(node.getId().toDigeste())
                                           .setCurrent(currentView().toDigeste())

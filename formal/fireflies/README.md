@@ -83,3 +83,24 @@ With the defaults a step stands for a second. The 5 and 2 steps are `rebuttalTim
 Java at `d4bfa95f`: Accuse and Shun are `View.hold`, `notRebut` and `gc`, and Answer is `roundsToAnswer` with `rebuttalTime`. TakenBack is a note for the present view that comes later than the one held. Old is `streamLeaving` with `roundsUntilLeaving`, and Due is `ViewManagement.roundsToWait` with `roundsToSettle`. `ViewAgreementTest` tests the rule in Java, `whoeverWasGivenUpOnAMomentBeforeIsNotLeftOut` among others.
 
 Assumed: Return is known, and it includes the asking and the way of the note to all observers. Not in the model: that observers may differ on who was given up on a moment ago, and then need another attempt; joins; members that are shunned for what they did, which a vote leaves out at once; the longer time of a member that a new view keeps; and rounds that take longer over a slow network.
+
+# Can observers come back after the others have voted against them?
+
+A view needs the votes of 3 of its 4 observers to change. If two stop, the other two vote for a view without them, which cannot succeed, and then the two start again with what they have said. In [LateBack.tla](LateBack.tla) each observer answers for itself whether it takes one back. One that comes back needs the answers of two others.
+
+**Result.** In the end all are in the view or in the next one (NobodyLeft), at most one next view is installed (OneView), and it has enough members to change again (CanGoOn). That takes three rules: an observer takes back whoever the view cannot change without (Rule), it casts no vote of its own for a view that could not change again (Small), and it gives a member that it refuses the time to come back too (Clock).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| LateFour, LateFive | a view of four and of five members, one attempt | NobodyLeft, OneView and CanGoOn hold |
+| LateDeadFour, LateDeadFive | two attempts, and one of the two never comes back | the same hold |
+| LateNotNeeded | whoever has voted against a member never takes it back | AtRest is violated |
+| LateNoTime | a member that is refused is given no time | AtRest is violated |
+| LateSmallView | observers vote for a view of two | CanGoOn is violated |
+| LateReach | | shows a member that is back while there is a vote against it |
+
+AtRest is NobodyLeft for the states in which nothing more happens by itself. With two attempts, and both coming back, it was checked once for four and for five members, without an error. NobodyLeft itself was not checked with these, as that takes too long.
+
+Java at `80242cbd`: Needed is `ViewManagement.canChangeWithout`, Answer, Refuse and LetsIn are `View.takesBack` with `hasSaidLeaves`, and RunsOut is `View.notIn`. Lives is `ViewManagement.canChangeAfter`. What is needed to be let in again is `Binding.present`. Out is `View.votedOut`. `LateObserversTest` has groups of four, five and eight members in which this happens.
+
+Assumed: one that gets enough answers does so in time, and one that is voted out joins again, which the Java leaves to the application. Not in the model: joins of others, a lying observer that votes, and more than two restarts.

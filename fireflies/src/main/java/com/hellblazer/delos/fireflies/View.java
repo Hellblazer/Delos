@@ -2964,8 +2964,17 @@ public class View {
         if (member == null) {
             return true;
         }
-        final var leaves = viewManagement.canChangeWithout(id); // else there will be no view without it
+        // Else there will be no view without it, whatever this member has said, and it may be one that the others wait for
+        final var leaves = viewManagement.canChangeWithout(id);
         if (leaves && hasSaidLeaves(id)) {
+            synchronized (member) {
+                // If this member has started again itself, it knows of its vote, but has no reason for another one
+                final var asking = rejoining.get(id);
+                if (!shunned.contains(id) && (asking == null || !asking.view.equals(currentView()))) {
+                    isIn(member);
+                    hasToComeBack(member, note);
+                }
+            }
             return false;
         }
         synchronized (member) {
@@ -3067,6 +3076,12 @@ public class View {
             log.info("Has not joined: {} view: {} on: {}", member.getId(), currentView(), node.getId());
             gc(member, about);
         });
+    }
+
+    /** @return whether this member has given up on the other one, or waits for it to come back */
+    boolean isMissing(Digest id) {
+        final var asking = rejoining.get(id);
+        return shunned.contains(id) || asking != null && asking.view.equals(currentView());
     }
 
     /** @return whether this member has given up on the other one as it was silent */
