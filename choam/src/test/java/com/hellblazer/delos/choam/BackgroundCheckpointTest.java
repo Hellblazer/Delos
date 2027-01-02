@@ -59,7 +59,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * - Background checkpoint creation completes successfully
  * - Thread safety with concurrent checkpoint operations
  * - Configuration parameter for async vs sync mode
- * - Latency improvement measurement
+ * - The caller does not wait for a checkpoint made in the background
  * - Proper cleanup and shutdown
  *
  * @author hal.hildebrand
@@ -278,54 +278,35 @@ public class BackgroundCheckpointTest {
     }
 
     /**
-     * Test 4: Latency improvement measurement (async vs sync).
-     * Validates that async mode reduces blocking time for transaction processing.
+     * Test 4: In async mode the caller does not wait for the checkpoint.
      */
     @Test
-    public void testLatencyImprovement() throws Exception {
-        var syncParams = buildParameters(false);
-        var asyncParams = buildParameters(true);
-
-        var syncManager = new CheckpointManagerImpl(blockStore, syncParams);
-        var asyncManager = new CheckpointManagerImpl(blockStore, asyncParams);
-
-        var numIterations = 3;
-        var syncLatencies = new long[numIterations];
-        var asyncLatencies = new long[numIterations];
-
-        // Measure synchronous latency
-        for (int i = 0; i < numIterations; i++) {
-            var state = createTestStateFile(CHECKPOINT_SIZE_BYTES);
-            var height = ULong.valueOf(i + 1);
-
-            var start = System.nanoTime();
-            syncManager.createCheckpoint(height, state);
-            syncLatencies[i] = System.nanoTime() - start;
+    @Timeout(60)
+    public void theCallerDoesNotWait() throws Exception {
+        var storing = new CountDownLatch(1);
+        var goOn = new CountDownLatch(1);
+        var slow = new MVBlockStore(digestAlgorithm, store) {
+            @Override
+            public MVMap<Integer, byte[]> putCheckpoint(ULong height, File state, Checkpoint checkpoint) {
+                storing.countDown();
+                try {
+                    goOn.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.putCheckpoint(height, state, checkpoint);
+            }
+        };
+        var manager = new CheckpointManagerImpl(slow, buildParameters(true));
+        var height = ULong.valueOf(1);
+        try {
+            manager.createCheckpoint(height, createTestStateFile(CHECKPOINT_SIZE_BYTES)); // would not return if it waited
+            assertTrue(storing.await(30, TimeUnit.SECONDS), "nobody makes the checkpoint");
+            assertNull(manager.getCheckpoint(height), "the checkpoint is not stored yet");
+        } finally {
+            goOn.countDown();
         }
-
-        // Measure asynchronous latency (call return time, not completion)
-        for (int i = 0; i < numIterations; i++) {
-            var state = createTestStateFile(CHECKPOINT_SIZE_BYTES);
-            var height = ULong.valueOf(numIterations + i + 1);
-
-            var start = System.nanoTime();
-            asyncManager.createCheckpoint(height, state);
-            asyncLatencies[i] = System.nanoTime() - start;
-        }
-
-        // Calculate averages
-        var avgSyncNanos = average(syncLatencies);
-        var avgAsyncNanos = average(asyncLatencies);
-
-        System.out.printf("Average sync latency: %.2f ms%n", avgSyncNanos / 1_000_000.0);
-        System.out.printf("Average async call latency: %.2f ms%n", avgAsyncNanos / 1_000_000.0);
-        System.out.printf("Latency reduction: %.1f%%%n",
-            (1 - avgAsyncNanos / (double) avgSyncNanos) * 100);
-
-        // Async should be significantly faster (at least 50% reduction in call latency)
-        assertTrue(avgAsyncNanos < avgSyncNanos * 0.5,
-            String.format("Async should be faster: sync=%.2fms async=%.2fms",
-                avgSyncNanos / 1_000_000.0, avgAsyncNanos / 1_000_000.0));
+        assertTrue(awaitCheckpointCreation(manager, height, Duration.ofSeconds(30)), "the checkpoint was not made");
     }
 
     /**
@@ -470,13 +451,5 @@ public class BackgroundCheckpointTest {
             Thread.sleep(10);
         }
         return false;
-    }
-
-    private double average(long[] values) {
-        var sum = 0L;
-        for (var value : values) {
-            sum += value;
-        }
-        return sum / (double) values.length;
     }
 }
